@@ -135,12 +135,6 @@ function start() {
   let dismissTimer: ReturnType<typeof setTimeout> | undefined
   const updates = createWindowsUpdater({
     refreshMenu: () => { if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible()) },
-    saveBeforeInstall: () => {
-      const { x, y } = pet.getBounds()
-      state.position = { x, y }
-      return save()
-    },
-    allowWindowClose: () => { quitting = true },
   })
 
   function playMotion(motion: PetMotion) {
@@ -339,6 +333,11 @@ function start() {
   checkReminders()
   app.on('before-quit', () => {
     quitting = true
+    if (!pet.isDestroyed()) {
+      const { x, y } = pet.getBounds()
+      state.position = { x, y }
+      save()
+    }
     updates?.dispose()
     stopWatchingTyping()
     clearInterval(timer)

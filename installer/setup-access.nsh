@@ -30,10 +30,9 @@ Var PetsAccessDlg
 ; Delay function expansion until electron-builder has registered NSIS plugins.
 !macro customHeader
 Function PetsAccessPage
-  ${If} ${isUpdated}
-    IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 +2
-    Abort
-  ${EndIf}
+  ; 覆盖安装沿用桌宠已有的本机数据和设备密钥，无需每次更新都重新填写。
+  IfFileExists "$INSTDIR\${APP_EXECUTABLE_FILENAME}" 0 +2
+  Abort
   !insertmacro MUI_HEADER_TEXT "配置桌宠更新" "先验证这台电脑的设备密钥，再继续安装"
   nsDialogs::Create 1018
   Pop $PetsAccessDlg

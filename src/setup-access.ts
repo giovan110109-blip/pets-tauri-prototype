@@ -18,11 +18,20 @@ function unprotect(encrypted: Buffer): string {
   }
   try {
     if (output.size !== 68 || !output.data) throw new Error('安装密钥格式不正确')
-    return Buffer.from(koffi.view(output.data, output.size)).toString('utf8')
+    // 按长度复制 DPAPI 数据，避免 Electron 不支持的外部 ArrayBuffer。
+    const bytes = koffi.decode(output.data, 'uint8_t', output.size) as Uint8Array
+    try {
+      return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')
+    } finally {
+      bytes.fill(0)
+    }
   } finally {
     if (output.data) {
-      if (output.size === 68) new Uint8Array(koffi.view(output.data, output.size)).fill(0)
-      free(output.data)
+      try {
+        if (output.size === 68) koffi.encode(output.data, 'uint8_t', Buffer.alloc(output.size), output.size)
+      } finally {
+        free(output.data)
+      }
     }
   }
 }
