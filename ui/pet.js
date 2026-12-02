@@ -4,6 +4,12 @@ const sheet = new Image()
 const reminderSheet = new Image()
 const reactionSheet = new Image()
 const typingSheet = new Image()
+// 以待机图集为基准，补偿其他图集在素材中的亮度差异。
+const sheetFilters = new Map([
+  [reminderSheet, 'brightness(1.05)'],
+  [reactionSheet, 'brightness(1.08)'],
+  [typingSheet, 'brightness(1.09)'],
+])
 const actionStatus = document.querySelector('#pet-action-status')
 
 const think = { row: 7, frames: [0, 1, 2, 3, 3, 3, 4, 5], delay: 200 }
@@ -82,6 +88,7 @@ function play(name, restart = false) {
   const source = typing ? typingSheet : reminder ? reminderSheet : reaction ? reactionSheet : sheet
   if (!source.naturalWidth || !isVisible) return
 
+  context.filter = sheetFilters.get(source) ?? 'none'
   const { row, frames, delay, loop } = typing ?? reminder ?? reaction ?? motions[name]
   let index = 0
   function drawNext() {
