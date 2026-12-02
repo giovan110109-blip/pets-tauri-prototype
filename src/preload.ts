@@ -1,7 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Reminder } from './schedule'
+import type { ReminderMotion } from './reminder-config'
+import type { ChatMessage, ChatSend } from './pet-chat'
 
-export type PetMotion = 'idle' | 'runLeft' | 'runRight' | 'gesture' | Reminder['id']
+export type PetMotion = 'idle' | 'runLeft' | 'runRight' | 'gesture' | ReminderMotion
 
 contextBridge.exposeInMainWorld('pet', {
   onMotion(callback: (motion: PetMotion) => void) {
@@ -16,10 +18,34 @@ contextBridge.exposeInMainWorld('pet', {
   onReminder(callback: (reminder: Reminder) => void) {
     ipcRenderer.on('pet:reminder', (_event, reminder: Reminder) => callback(reminder))
   },
+  resizeBubble(height: number) {
+    ipcRenderer.send('pet:bubble-height', height)
+  },
   dismiss() {
     ipcRenderer.send('pet:dismiss')
   },
   drag(phase: 'start' | 'move' | 'end' | 'cancel') {
     ipcRenderer.send('pet:drag', phase)
+  },
+  onChatUnread(callback: (unread: boolean) => void) {
+    ipcRenderer.on('pet:chat-unread', (_event, unread: boolean) => callback(unread))
+  },
+  onChatMessages(callback: (messages: ChatMessage[]) => void) {
+    ipcRenderer.on('pet:chat-messages', (_event, messages: ChatMessage[]) => callback(messages))
+  },
+  openChat() {
+    ipcRenderer.send('pet:chat-open')
+  },
+  closeChat() {
+    ipcRenderer.send('pet:chat-close')
+  },
+  chatHistory(before?: string) {
+    return ipcRenderer.invoke('pet:chat-history', before)
+  },
+  sendChat(draft: ChatSend) {
+    return ipcRenderer.invoke('pet:chat-send', draft)
+  },
+  readChat(id: string) {
+    return ipcRenderer.invoke('pet:chat-read', id)
   },
 })

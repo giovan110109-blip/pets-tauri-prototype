@@ -1,0 +1,83 @@
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  background: #fffcf7;
+  color: #252d37;
+  display: grid;
+  font: 13px/1.5 "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  height: 100vh;
+  margin: 0;
+}
+
+header {
+  align-items: center;
+  border-bottom: 1px solid #e8dfd2;
+  display: flex;
+  justify-content: space-between;
+  padding: 8px 12px 8px 16px;
+  -webkit-app-region: drag;
+}
+
+h1 { font-size: 15px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button, textarea { font: inherit; }
+button { cursor: pointer; }
+button:focus-visible, textarea:focus-visible { outline: 2px solid #304b68; outline-offset: 2px; }
+
+#close, #previous, #reload {
+  background: transparent;
+  border: 0;
+  color: #304b68;
+  padding: 5px 10px;
+}
+
+#close { font-size: 19px; line-height: 1.2; -webkit-app-region: no-drag; }
+#conversation { overflow-y: auto; padding: 10px 14px; }
+#previous, #reload { display: block; margin: 0 auto; }
+#empty { color: #565c66; text-align: center; }
+#messages { display: grid; gap: 8px; list-style: none; margin: 0; padding: 0; }
+
+#messages li {
+  background: #f0e9de;
+  border-radius: 11px;
+  justify-self: start;
+  max-width: 90%;
+  overflow-wrap: anywhere;
+  padding: 6px 9px;
+}
+
+#messages li.mine { background: #e2ecf6; justify-self: end; }
+#messages p { margin: 0; white-space: pre-wrap; }
+#messages time { color: #565c66; display: block; font-size: 11px; margin-top: 3px; }
+#error { color: #9a2440; margin: 0; padding: 4px 14px; }
+
+form {
+  align-items: end;
+  border-top: 1px solid #e8dfd2;
+  display: flex;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+textarea {
+  background: #fff;
+  border: 1px solid #e2d8ca;
+  border-radius: 8px;
+  color: inherit;
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  resize: none;
+}
+
+#send {
+  background: #304b68;
+  border: 0;
+  border-radius: 8px;
+  color: white;
+  min-height: 34px;
+  padding: 0 12px;
+}
+
+#send:disabled { cursor: default; opacity: .55; }

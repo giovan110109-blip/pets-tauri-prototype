@@ -6,8 +6,10 @@ import { clearSetupAccess, importSetupAccess, UPDATE_TOKEN as TOKEN } from './se
 
 type ReleaseState = 'idle' | 'checking' | 'prompting' | 'downloading'
 
-export function createWindowsUpdater(hooks: { refreshMenu: () => void }) {
-  if (!app.isPackaged || process.platform !== 'win32' || process.arch !== 'x64') return undefined
+export function createWindowsUpdater(hooks: { refreshMenu: () => void; accessChanged: () => void }) {
+  const canUpdate = app.isPackaged && process.platform === 'win32' && process.arch === 'x64'
+  const hasSecureStorage = () => safeStorage.isEncryptionAvailable() &&
+    (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
 
   let state: ReleaseState = 'idle'
   let progress = 0
@@ -29,7 +31,7 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void }) {
     }
   }
   let token: string | undefined
-  if (safeStorage.isEncryptionAvailable()) {
+  if (hasSecureStorage()) {
     try {
       const saved = safeStorage.decryptString(readFileSync(accessFile))
       if (TOKEN.test(saved)) token = saved
@@ -37,40 +39,43 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void }) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('无法读取本机更新密钥，请重新绑定')
     }
     try {
-      token = importSetupAccess(saveAccess) ?? token
+      if (canUpdate) token = importSetupAccess(saveAccess) ?? token
     } catch {
       console.warn('无法导入安装时保存的更新密钥，请从托盘重新绑定')
     }
   }
 
-  // 仅在用户主动点导入后读取剪贴板；密钥只保存在当前 Windows 用户的加密存储中。
+  // 仅在用户主动点导入后读取剪贴板，密钥使用系统加密存储。
   async function bind() {
     if (disposed || binding || state !== 'idle') return
     binding = true
     try {
       const answer = await dialog.showMessageBox({
         type: 'question',
-        title: '绑定更新密钥',
-        message: '请先复制后台为这台电脑生成的更新密钥。',
-        detail: '点击「从剪贴板绑定」后，桌宠只读取这一次，并用 Windows 加密保存在本机。',
+        title: '绑定桌宠设备密钥',
+        message: '请先复制后台为这台电脑生成的设备密钥。',
+        detail: '点击「从剪贴板绑定」后，桌宠只读取这一次，并加密保存在本机。',
         buttons: ['取消', '从剪贴板绑定'],
         defaultId: 0, cancelId: 0, noLink: true,
       })
       if (answer.response !== 1 || disposed) return
-      if (!safeStorage.isEncryptionAvailable()) {
-        await message('Windows 加密存储不可用，未保存更新密钥。', 'warning')
+      if (!hasSecureStorage()) {
+        await message('系统加密存储不可用，设备密钥未保存。', 'warning')
         return
       }
       const value = (await clipboard.readText()).trim()
       if (!TOKEN.test(value)) {
-        await message('剪贴板里不是有效的桌宠更新密钥。请重新从后台复制。', 'warning')
+        await message('剪贴板里不是有效的桌宠设备密钥。请重新从后台复制。', 'warning')
         return
       }
       saveAccess(value)
-      token = value
+      if (token !== value) {
+        token = value
+        hooks.accessChanged()
+      }
       hooks.refreshMenu()
       binding = false
-      await check(true)
+      if (canUpdate) await check(true)
     } catch {
       await message('无法绑定更新密钥，原有桌宠功能不受影响。', 'warning')
     } finally {
@@ -83,14 +88,15 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void }) {
     binding = true
     try {
       const answer = await dialog.showMessageBox({
-        type: 'question', title: '移除更新密钥', message: '停止这台电脑的在线更新？',
+        type: 'question', title: '移除桌宠设备密钥', message: '停止这台电脑的桌宠聊天、提醒同步和在线更新？',
         detail: '仅移除本机保存的密钥。如需撤销服务器端权限，请在后台操作。',
         buttons: ['取消', '移除'], defaultId: 0, cancelId: 0, noLink: true,
       })
       if (answer.response !== 1 || disposed) return
-      clearSetupAccess()
+      if (canUpdate) clearSetupAccess()
       rmSync(accessFile, { force: true })
       token = undefined
+      hooks.accessChanged()
       promptedVersion = ''
       setState('idle')
     } catch {
@@ -190,21 +196,22 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void }) {
     }
   }
 
-  const firstCheck = setTimeout(() => void check(false), 8_000)
-  const checkInterval = setInterval(() => void check(false), 4 * 60 * 60 * 1000)
-  firstCheck.unref()
-  checkInterval.unref()
+  const firstCheck = canUpdate ? setTimeout(() => void check(false), 8_000) : undefined
+  const checkInterval = canUpdate ? setInterval(() => void check(false), 4 * 60 * 60 * 1000) : undefined
+  firstCheck?.unref()
+  checkInterval?.unref()
 
   return {
+    getAccessToken: () => token,
     menu: (): MenuItemConstructorOptions => {
       if (state === 'checking') return { label: '正在检查更新…', enabled: false }
       if (state === 'prompting') return { label: '有可用更新…', enabled: false }
       if (state === 'downloading') return { label: '正在下载更新 ' + progress + '%', enabled: false }
-      if (!token) return { label: '绑定更新密钥…', click: () => void bind() }
-      return { label: '桌宠更新', submenu: [
-        { label: '检查更新…', click: () => void check(true) },
+      if (!token) return { label: '绑定桌宠设备密钥…', click: () => void bind() }
+      return { label: canUpdate ? '桌宠更新与设备密钥' : '桌宠设备密钥', submenu: [
+        ...(canUpdate ? [{ label: '检查更新…', click: () => void check(true) }] : []),
         ...(downloaded ? [{ label: '打开 ' + downloaded.version + ' 安装包所在文件夹', click: revealDownload }] : []),
-        { label: '更换更新密钥…', click: () => void bind() },
+        { label: '更换设备密钥…', click: () => void bind() },
         { label: '移除本机密钥…', click: () => void forget() },
       ] }
     },

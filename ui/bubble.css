@@ -17,6 +17,7 @@ body {
   display: grid;
   gap: 9px;
   padding: 12px 13px 10px 15px;
+  overflow-wrap: anywhere;
 }
 
 h1 {
@@ -28,6 +29,9 @@ h1 {
 p {
   color: #4e5965;
   margin: 0;
+  max-height: 135px;
+  overflow-y: auto;
+  white-space: pre-line;
 }
 
 .actions {

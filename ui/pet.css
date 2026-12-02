@@ -43,6 +43,7 @@ canvas:active {
   height: 34px;
   justify-content: center;
   padding: 0;
+  position: relative;
 }
 
 .pet-actions button:hover {
@@ -76,18 +77,13 @@ canvas:active {
   width: 19px;
 }
 
-#pet-action-status {
-  background: #252d37;
-  border-radius: 8px;
-  bottom: 56px;
-  color: #fff;
-  font: 12px/1.5 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
-  padding: 4px 9px;
-  pointer-events: none;
+#pet-unread-dot {
+  background: #d52b46;
+  border: 1px solid #fafafa;
+  border-radius: 50%;
+  height: 7px;
   position: absolute;
-  white-space: nowrap;
-}
-
-#pet-action-status:empty {
-  opacity: 0;
+  right: 13px;
+  top: 4px;
+  width: 7px;
 }

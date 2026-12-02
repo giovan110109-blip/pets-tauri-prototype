@@ -10,7 +10,9 @@ const sheetFilters = new Map([
   [reactionSheet, 'brightness(1.08)'],
   [typingSheet, 'brightness(1.09)'],
 ])
-const actionStatus = document.querySelector('#pet-action-status')
+const messageButton = document.querySelector('#pet-message')
+const heartButton = document.querySelector('#pet-heart')
+const unreadDot = document.querySelector('#pet-unread-dot')
 
 const think = { row: 7, frames: [0, 1, 2, 3, 3, 3, 4, 5], delay: 200 }
 const typingMotion = {
@@ -52,6 +54,7 @@ const clickMotions = [...gestures, ...reactions]
 const idleBlinkInterval = 11_000
 
 let currentMotion = 'idle'
+let isReminderMotion = false
 let isVisible = false
 let isTyping = false
 let dragMotion
@@ -61,7 +64,7 @@ let frameTimer
 let idleTimer
 let nextIdleBlink
 let pressedPointer
-let actionStatusTimer
+let pendingHeartId
 
 function draw(source, row, column) {
   const { width, height } = canvas
@@ -76,9 +79,10 @@ function playResting(restart = false) {
   play(isTyping ? 'typing' : dragMotion ?? 'idle', restart)
 }
 
-function play(name, restart = false) {
-  if (name === currentMotion && !restart) return
+function play(name, restart = false, reminderMotion = false) {
+  if (name === currentMotion && !restart && isReminderMotion === reminderMotion) return
   currentMotion = name
+  isReminderMotion = reminderMotion
   clearTimeout(frameTimer)
   clearTimeout(idleTimer)
   if (restart || isTyping || dragMotion) nextIdleBlink = undefined
@@ -102,7 +106,7 @@ function play(name, restart = false) {
       nextIdleBlink = performance.now() + idleBlinkInterval
     }
     index++
-    if (loop && index === frames.length) index = 0
+    if (loop && !reminderMotion && index === frames.length) index = 0
     frameTimer = setTimeout(index === frames.length ? playResting : drawNext, frameDelay)
   }
   drawNext()
@@ -118,7 +122,7 @@ function play(name, restart = false) {
 }
 
 function playGesture(candidates) {
-  if (!isVisible || isTyping || dragMotion || reminderMotions[currentMotion]) return
+  if (!isVisible || isTyping || dragMotion || isReminderMotion) return
   const available = reactionSheet.naturalWidth ? candidates : gestures
   const choices = available.filter((motion) => motion !== lastGesture)
   lastGesture = choices[Math.floor(Math.random() * choices.length)]
@@ -126,34 +130,43 @@ function playGesture(candidates) {
 }
 
 sheet.onload = () => {
-  if (!reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion, true)
+  if (!reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
 }
 reminderSheet.onload = () => {
-  if (reminderMotions[currentMotion]) play(currentMotion, true)
+  if (reminderMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
 }
 reminderSheet.onerror = () => {
   if (reminderMotions[currentMotion]) playResting()
 }
+reactionSheet.onload = () => {
+  if (reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+}
+reactionSheet.onerror = () => {
+  if (reactionMotions[currentMotion]) playResting()
+}
 typingSheet.onload = () => {
-  if (currentMotion === 'typing') play(currentMotion, true)
+  if (currentMotion === 'typing') play(currentMotion, true, isReminderMotion)
 }
 sheet.src = '../assets/spritesheet.webp'
 reminderSheet.src = '../assets/reminder-sprites.webp'
 reactionSheet.src = '../assets/reaction-sprites.webp'
 typingSheet.src = '../assets/typing-sprites.webp'
 window.pet.onMotion((name) => {
-  if (reminderMotions[name]) {
-    if (isVisible && !dragMotion && (reminderSheet.naturalWidth || !reminderSheet.complete)) play(name, true)
+  const source = reminderMotions[name] ? reminderSheet : reactionMotions[name] ? reactionSheet : sheet
+  if (source !== sheet || gestures.includes(name) || name === 'typing') {
+    // 提醒指定的表情也要完整播完，期间输入状态仍继续记录。
+    const activeSheet = name === 'typing' && typingSheet.naturalWidth ? typingSheet : source
+    if (isVisible && !dragMotion && (activeSheet.naturalWidth || !activeSheet.complete)) play(name, true, true)
     return
   }
   dragMotion = name === 'runLeft' || name === 'runRight' ? name : undefined
   if (name === 'gesture') playGesture(clickMotions)
-  else if (!reminderMotions[currentMotion] || dragMotion) playResting()
+  else if (!isReminderMotion || dragMotion) playResting()
 })
 window.pet.onTyping((typing) => {
   if (typing === isTyping) return
   isTyping = typing
-  if (!reminderMotions[currentMotion]) playResting()
+  if (!isReminderMotion) playResting()
 })
 window.pet.onVisibility((visible) => {
   if (visible === isVisible) return
@@ -179,11 +192,18 @@ canvas.addEventListener('pointerup', finishDrag)
 canvas.addEventListener('pointercancel', finishDrag)
 canvas.addEventListener('lostpointercapture', finishDrag)
 
-document.querySelector('#pet-message').addEventListener('click', () => {
-  clearTimeout(actionStatusTimer)
-  actionStatus.textContent = '正在开发中'
-  actionStatusTimer = setTimeout(() => {
-    actionStatus.textContent = ''
-  }, 2_000)
+window.pet.onChatUnread((unread) => {
+  unreadDot.hidden = !unread
+  messageButton.setAttribute('aria-label', unread ? '消息，有未读消息' : '消息')
 })
-document.querySelector('#pet-heart').addEventListener('click', () => playGesture(reactions))
+messageButton.addEventListener('click', () => window.pet.openChat())
+heartButton.addEventListener('click', async () => {
+  heartButton.disabled = true
+  try {
+    pendingHeartId ??= crypto.randomUUID()
+    const result = await window.pet.sendChat({ kind: 'heart', clientId: pendingHeartId })
+    if (result.ok) pendingHeartId = undefined
+  } finally {
+    heartButton.disabled = false
+  }
+})

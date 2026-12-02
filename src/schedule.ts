@@ -1,23 +1,25 @@
 import { createHash } from 'node:crypto'
+import type { ReminderMotion, ReminderRule } from './reminder-config'
 
-type ReminderId = 'lunch' | 'end-of-day' | 'water' | 'stretch' | 'look-away'
-export type Reminder = { id: ReminderId; time: string; title: string; body: string }
+export type Reminder = { id: string; motion: ReminderMotion; time: string; title: string; body: string }
 type ScheduledReminder = Reminder & { deduplicationId?: string }
+export type Notice = { reminder: Reminder; key?: string; extra?: boolean; expiresAt?: number }
 
 export const REMINDERS: readonly Reminder[] = [
-  { id: 'lunch', time: '11:30', title: '该吃饭了', body: '放下手头的工作，去吃个午饭吧。' },
-  { id: 'end-of-day', time: '17:00', title: '准备下班了', body: '保存工作，把今天的事情收个尾。' },
+  { id: 'good-morning', motion: 'wave', time: '09:30', title: '早上好', body: '新的一天开始啦，祝你今天顺顺利利。' },
+  { id: 'lunch', motion: 'lunch', time: '11:30', title: '该吃饭了', body: '放下手头的工作，去吃个午饭吧。' },
+  { id: 'end-of-day', motion: 'end-of-day', time: '17:00', title: '准备下班了', body: '保存工作，把今天的事情收个尾。' },
 ]
 
 const WATER_REMINDER: Omit<Reminder, 'time'> = {
-  id: 'water', title: '该喝水了', body: '喝几口水，顺便让手歇一会儿。',
+  id: 'water', motion: 'water', title: '该喝水了', body: '喝几口水，顺便让手歇一会儿。',
 }
 const WATER_REMINDER_TIMES = ['09:00', '10:00', '11:00', '13:00', '14:00', '15:00', '16:00']
 
 export const ACTIVITY_REMINDERS: readonly Omit<Reminder, 'time'>[] = [
   WATER_REMINDER,
-  { id: 'stretch', title: '起来动一动', body: '起身走几步，活动一下肩膀。' },
-  { id: 'look-away', title: '让眼睛休息一下', body: '看看远处，歇一会儿再继续。' },
+  { id: 'stretch', motion: 'stretch', title: '起来动一动', body: '起身走几步，活动一下肩膀。' },
+  { id: 'look-away', motion: 'look-away', title: '让眼睛休息一下', body: '看看远处，歇一会儿再继续。' },
 ]
 
 // 每个时段最多一条，与午饭和下班提醒至少隔开 40 分钟。
@@ -34,8 +36,8 @@ export function formatTime(hours: number, minutes: number) {
   return [hours, minutes].map((part) => String(part).padStart(2, '0')).join(':')
 }
 
-function remindersForDay(day: string, weekday: number): readonly ScheduledReminder[] {
-  if (weekday === 0 || weekday === 6) return REMINDERS
+function activitiesForDay(day: string, weekday: number): readonly ScheduledReminder[] {
+  if (weekday === 0 || weekday === 6) return []
 
   // 以本地日期决定当天顺序和时间，重启后仍按同一天的安排补提醒。
   const random = createHash('sha256').update(day).digest()
@@ -52,35 +54,76 @@ function remindersForDay(day: string, weekday: number): readonly ScheduledRemind
     // 如果旧版随机喝水提醒刚好也在这个整点，沿用它的已提醒记录。
     deduplicationId: time === previousWaterTime ? WATER_REMINDER.id : `${WATER_REMINDER.id}/${time}`,
   }))
-  return [...REMINDERS, ...waterReminders, ...activities.filter((reminder) => reminder.id !== WATER_REMINDER.id)]
+  return [...waterReminders, ...activities.filter((reminder) => reminder.id !== WATER_REMINDER.id)]
 }
 
-export function getDueReminders(now: number, lastCheck: number, shown: readonly string[]) {
-  const start = Math.max(
-    Math.floor(Math.min(lastCheck, now) / MINUTE),
-    Math.ceil((now - CATCH_UP) / MINUTE),
-  ) * MINUTE
-  const due: { key: string; reminder: Reminder }[] = []
+const minutesOfDay = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
+
+export function getDueReminders(now: number, lastCheck: number, shown: readonly string[], extras: {
+  rules: readonly ReminderRule[] | null; lastCheck: number; effectiveAt: number
+} | null) {
+  const floorToMinute = (time: number) => Math.floor(Math.min(time, now) / MINUTE) * MINUTE
+  const localStart = floorToMinute(lastCheck)
+  const extraStart = extras ? Math.max(floorToMinute(extras.lastCheck), Math.ceil(extras.effectiveAt / MINUTE) * MINUTE) : Infinity
+  const start = Math.max(Math.min(localStart, extraStart), Math.ceil((now - CATCH_UP) / MINUTE) * MINUTE)
+  const pending = new Set(shown)
+  const due: (Notice & { at: number })[] = []
+  const rules = extras?.rules?.filter((rule) => rule.enabled)
+  function add(reminder: Reminder, key: string, at: number, extra = false, expiresAt?: number) {
+    if (pending.has(key)) return
+    pending.add(key)
+    due.push({ key, reminder, at, extra, expiresAt })
+  }
+
   let cachedDay = ''
-  let reminders: readonly ScheduledReminder[] = REMINDERS
+  let activities: readonly ScheduledReminder[] = []
 
   for (let minute = start; minute <= now; minute += MINUTE) {
     const local = new Date(minute)
     const day = [local.getFullYear(), local.getMonth() + 1, local.getDate()].join('-')
-    if (day !== cachedDay) {
-      cachedDay = day
-      reminders = remindersForDay(day, local.getDay())
-    }
     const time = formatTime(local.getHours(), local.getMinutes())
-    for (const reminder of reminders) {
-      if (reminder.time !== time) continue
-
-      const key = `${day}/${reminder.deduplicationId ?? reminder.id}`
-      if (!shown.includes(key) && !due.some((item) => item.key === key)) {
-        due.push({ key, reminder })
+    if (minute >= localStart) {
+      for (const reminder of REMINDERS) {
+        if (reminder.time === time) add(reminder, `${day}/${reminder.id}`, minute)
       }
+    }
+    if (minute < extraStart) continue
+
+    if (!rules || rules.some((rule) => rule.schedule.kind === 'default')) {
+      if (day !== cachedDay) {
+        cachedDay = day
+        activities = activitiesForDay(day, local.getDay())
+      }
+      for (const activity of activities) {
+        if (activity.time !== time) continue
+        const rule = rules?.find((item) => item.id === activity.id && item.schedule.kind === 'default')
+        // 默认时段保留原触发键，首次发布配置后已经展示过的提醒不会再弹。
+        if (!rules || rule) add(rule ? { ...activity, title: rule.title, body: rule.body, motion: rule.motion } : activity,
+          `${day}/${activity.deduplicationId ?? activity.id}`, minute, true)
+      }
+    }
+
+    for (const rule of rules ?? []) {
+      const schedule = rule.schedule
+      if (schedule.kind === 'default' || schedule.kind === 'once' || !schedule.days.includes(local.getDay())) continue
+      const matches = schedule.kind === 'fixed'
+        ? schedule.times.includes(time)
+        : time >= schedule.start && time <= schedule.end &&
+          (minutesOfDay(time) - minutesOfDay(schedule.start)) % schedule.every === 0
+      if (matches) add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time },
+        `${day}/remote/${rule.id}/${time}`, minute, true)
     }
   }
 
-  return due
+  // 单次提醒按绝对时间计算，启动或同步后也能补最近 15 分钟内未展示的事项。
+  for (const rule of rules ?? []) {
+    if (rule.schedule.kind !== 'once') continue
+    const at = new Date(rule.schedule.at)
+    const expiresAt = at.getTime() + CATCH_UP
+    if (now < at.getTime() || now >= expiresAt) continue
+    const time = formatTime(at.getHours(), at.getMinutes())
+    add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time },
+      `once/${rule.id}/${rule.schedule.at}`, at.getTime(), true, expiresAt)
+  }
+  return due.sort((first, second) => first.at - second.at)
 }

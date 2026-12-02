@@ -1,28 +1,31 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
-  app, BrowserWindow, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray,
-  type MenuItemConstructorOptions, type Point, type Rectangle,
+  app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray,
+  type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Point, type Rectangle,
 } from 'electron'
-import { ACTIVITY_REMINDERS, formatTime, getDueReminders, REMINDERS, type Reminder } from './schedule'
+import { ACTIVITY_REMINDERS, formatTime, getDueReminders, REMINDERS, type Notice, type Reminder } from './schedule'
+import { fetchReminderConfig, readReminderConfig, type ReminderConfig } from './reminder-config'
+import { chatPresets, createPetChat, isChatMessageId, type ChatMessage, type ChatSend } from './pet-chat'
 import type { PetMotion } from './preload'
 import { watchTyping } from './typing'
 import { createWindowsUpdater } from './updates'
 
 const root = join(__dirname, '..')
+const BUBBLE_MIN_HEIGHT = 133
 const { displayName } = JSON.parse(readFileSync(join(root, 'assets', 'pet.json'), 'utf8')) as {
   displayName: string
 }
 
-type Notice = { reminder: Reminder; key?: string }
-type State = { position?: Point; shown: string[] }
+type State = { position?: Point; shown: string[]; reminderConfig?: ReminderConfig; chatActions?: string[] }
+type DesktopNotice = Notice & { fromChat?: boolean }
 type Drag = {
   start: Point
   position: Point
   lastX: number
   moved: boolean
   motion?: 'runLeft' | 'runRight'
-  notice?: Notice
+  notice?: DesktopNotice
 }
 
 app.setName(`${displayName}桌宠`)
@@ -52,6 +55,8 @@ function start() {
       state.position = saved.position
     }
     if (Array.isArray(saved?.shown)) state.shown = saved.shown.filter((key) => typeof key === 'string')
+    if (Array.isArray(saved?.chatActions)) state.chatActions = saved.chatActions.filter(isChatMessageId)
+    state.reminderConfig = readReminderConfig(saved?.reminderConfig)
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(error)
   }
@@ -97,7 +102,7 @@ function start() {
     acceptFirstMouse: true,
     webPreferences: { ...windowOptions.webPreferences, backgroundThrottling: false },
   })
-  const bubble = new BrowserWindow({ ...windowOptions, width: 290, height: 133 })
+  const bubble = new BrowserWindow({ ...windowOptions, width: 290, height: BUBBLE_MIN_HEIGHT })
   for (const window of [pet, bubble]) {
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -123,19 +128,105 @@ function start() {
   })
   void pet.loadFile(join(root, 'ui', 'pet.html'))
 
-  const tray = new Tray(icon.resize({ height: process.platform === 'darwin' ? 18 : 24 }))
+  const traySize = process.platform === 'darwin' ? 18 : 24
+  const trayIcon = icon.resize({ height: traySize })
+  const trayUnreadIcon = nativeImage.createFromPath(join(root, 'assets', 'icon-unread.png')).resize({ height: traySize })
+  const tray = new Tray(trayIcon)
   tray.setToolTip(displayName)
 
-  const queue: Notice[] = []
-  let active: Notice | undefined
+  const queue: DesktopNotice[] = []
+  let active: DesktopNotice | undefined
   let bubbleLoaded = false
   let quitting = false
   let typing = false
   let drag: Drag | undefined
   let dismissTimer: ReturnType<typeof setTimeout> | undefined
+  let chatWindow: BrowserWindow | undefined
+  let chatUnread = false
+  let trayHasUnread = false
   const updates = createWindowsUpdater({
     refreshMenu: () => { if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible()) },
+    accessChanged: () => {
+      reminderRequest?.abort()
+      reminderRequest = undefined
+      applyReminderConfig(undefined)
+      void syncReminders(true)
+      chatWindow?.close()
+      chat.accessChanged()
+    },
   })
+  if (!updates.getAccessToken()) state.reminderConfig = undefined
+  const chat = createPetChat({
+    getToken: updates.getAccessToken,
+    isOpen: () => Boolean(chatWindow?.isVisible()),
+    onUnread: (unread) => {
+      if (chatUnread === unread) return
+      chatUnread = unread
+      syncChatBadge()
+    },
+    onPoll: (data, live) => {
+      if (chatWindow?.isVisible() && data.messages.length) {
+        chatWindow.webContents.send('pet:chat-messages', data.messages)
+      }
+      if (!live || !pet.isVisible()) return
+      for (const message of data.messages) {
+        const sentAt = Date.parse(message.createdAt)
+        if (message.kind === 'text' || message.sender !== 'admin' ||
+          !Number.isFinite(sentAt) || data.serverTime - sentAt > 120_000) continue
+        playChatAction(message)
+      }
+    },
+    onDelivered: (ids) => {
+      const seen = state.chatActions ?? []
+      const pending = seen.filter((id) => !ids.includes(id))
+      if (pending.length !== seen.length) {
+        state.chatActions = pending
+        save()
+      }
+    },
+  })
+
+  function syncChatBadge() {
+    if (quitting || pet.isDestroyed()) return
+    const visible = pet.isVisible()
+    const trayUnread = !visible && chatUnread
+    if (trayUnread !== trayHasUnread) {
+      trayHasUnread = trayUnread
+      tray.setImage(trayUnread ? trayUnreadIcon : trayIcon)
+      tray.setToolTip(trayUnread ? displayName + ' · 有未读消息' : displayName)
+    }
+    pet.webContents.send('pet:chat-unread', visible && chatUnread)
+  }
+
+  function playChatAction(message: ChatMessage) {
+    if (message.kind === 'heart' && (active || drag)) return
+    if (message.kind === 'reminder' && (!message.preset || !Object.hasOwn(chatPresets, message.preset))) return
+    const seen = state.chatActions ?? []
+    if (seen.includes(message.id)) return
+    // 在播放前记录，避免确认请求断开或进程重启时重复播放。
+    state.chatActions = [...seen, message.id]
+    if (!save()) {
+      state.chatActions = seen
+      return
+    }
+    if (message.kind === 'heart') {
+      playMotion('loveYou')
+    } else if (message.preset) {
+      const now = new Date()
+      queue.push({
+        fromChat: true,
+        expiresAt: Date.now() + 120_000,
+        reminder: {
+          id: message.id,
+          motion: message.preset,
+          time: formatTime(now.getHours(), now.getMinutes()),
+          title: message.senderName || '对方',
+          body: `${message.senderName || '对方'} 提醒你${chatPresets[message.preset]}`,
+        },
+      })
+      showNext()
+    }
+  }
 
   function playMotion(motion: PetMotion) {
     pet.webContents.send('pet:motion', motion)
@@ -162,19 +253,28 @@ function start() {
   }
 
   function showNext() {
-    if (!bubbleLoaded || active || queue.length === 0) return
-    active = queue.shift()!
+    if (!bubbleLoaded || active) return
+    while (queue[0] && ((queue[0].expiresAt ?? Infinity) <= Date.now() || (queue[0].fromChat && !pet.isVisible()))) queue.shift()
+    active = queue.shift()
+    if (!active) return
     placeBubble()
     bubble.webContents.send('pet:reminder', active.reminder)
     bubble.showInactive()
     if (drag?.moved) drag.notice = active
-    else playMotion(active.reminder.id)
+    else playMotion(active.reminder.motion)
 
     if (active.key) {
-      state.shown = [...state.shown, active.key].slice(-64)
+      const earliestDay = Date.now() - 7 * 24 * 60 * 60 * 1000
+      // 按日期清理，避免高频提醒把仍处于补弹窗口内的已展示记录挤掉。
+      state.shown = state.shown.filter((key) => {
+        if (key.startsWith('once/')) return Date.parse(key.slice(-24)) >= earliestDay
+        const [year, month, day] = key.split('/')[0].split('-').map(Number)
+        return new Date(year, month - 1, day).getTime() >= earliestDay
+      })
+      state.shown.push(active.key)
       save()
     }
-    dismissTimer = setTimeout(dismiss, 30_000)
+    dismissTimer = setTimeout(dismiss, active.fromChat ? 6_000 : 30_000)
   }
 
   function dismiss() {
@@ -193,8 +293,84 @@ function start() {
   ipcMain.on('pet:dismiss', (event) => {
     if (event.sender === bubble.webContents && event.senderFrame === bubble.webContents.mainFrame) dismiss()
   })
+  ipcMain.on('pet:bubble-height', (event, height: unknown) => {
+    if (event.sender !== bubble.webContents || event.senderFrame !== bubble.webContents.mainFrame ||
+      typeof height !== 'number' || !Number.isInteger(height)) return
+    const bounds = bubble.getBounds()
+    const nextHeight = Math.max(BUBBLE_MIN_HEIGHT, Math.min(260, height))
+    if (nextHeight === bounds.height) return
+    bubble.setSize(bounds.width, nextHeight)
+    placeBubble()
+  })
+
+  function placeChat(window: BrowserWindow) {
+    const bounds = pet.getBounds()
+    const area = screen.getDisplayMatching(bounds).workArea
+    const chatBounds = window.getBounds()
+    const left = bounds.x - chatBounds.width - 8
+    const x = left >= area.x ? left : bounds.x + bounds.width + 8
+    const point = fit({ ...chatBounds, x, y: bounds.y + bounds.height - chatBounds.height }, area)
+    window.setPosition(point.x, point.y)
+  }
+
+  function openChat() {
+    if (quitting) return
+    if (chatWindow) {
+      if (chatWindow.isVisible()) chatWindow.focus()
+      return
+    }
+    const window = new BrowserWindow({
+      ...windowOptions,
+      width: 350,
+      height: 406,
+      transparent: false,
+      hasShadow: true,
+      backgroundColor: '#fffcf7',
+    })
+    chatWindow = window
+    placeChat(window)
+    window.webContents.on('will-navigate', (event) => event.preventDefault())
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.once('ready-to-show', () => {
+      window.show()
+      chat.refresh()
+    })
+    window.on('closed', () => { chatWindow = undefined })
+    void window.loadFile(join(root, 'ui', 'chat.html')).catch(() => window.destroy())
+  }
+
+  function fromWindow(event: IpcMainEvent | IpcMainInvokeEvent, window?: BrowserWindow) {
+    return Boolean(window && !window.isDestroyed() && event.sender === window.webContents &&
+      event.senderFrame === window.webContents.mainFrame)
+  }
+
+  const invalidChatRequest = { ok: false, message: '无效的桌宠消息请求' } as const
+  ipcMain.on('pet:chat-open', (event) => {
+    if (fromWindow(event, pet)) openChat()
+  })
+  ipcMain.on('pet:chat-close', (event) => {
+    if (fromWindow(event, chatWindow)) chatWindow?.close()
+  })
+  ipcMain.handle('pet:chat-history', (event, before: unknown) =>
+    fromWindow(event, chatWindow) && (before === undefined || isChatMessageId(before))
+      ? chat.history(before) : invalidChatRequest)
+  ipcMain.handle('pet:chat-read', (event, id: unknown) =>
+    fromWindow(event, chatWindow) && isChatMessageId(id) ? chat.read(id) : invalidChatRequest)
+  ipcMain.handle('pet:chat-send', async (event, value: Partial<ChatSend> | null) => {
+    const fromPet = fromWindow(event, pet)
+    if ((!fromPet && !fromWindow(event, chatWindow)) || !value || typeof value.clientId !== 'string' ||
+      !(value.kind === 'heart' || (!fromPet && value.kind === 'text' && typeof value.text === 'string' &&
+        value.text.trim().length > 0 && value.text.length <= 500))) return invalidChatRequest
+    const result = await chat.send({ clientId: value.clientId, kind: value.kind, text: value.text })
+    if (fromPet && !result.ok && !quitting && !pet.isDestroyed()) {
+      void dialog.showMessageBox(pet, { type: 'warning', title: '发送爱心', message: result.message }).catch(() => {})
+    }
+    return result
+  })
 
   function contextMenu(visible = pet.isVisible()) {
+    const rules = state.reminderConfig?.revision ? state.reminderConfig.rules : ACTIVITY_REMINDERS
+    const extraReminders = rules.filter((rule) => !('enabled' in rule) || rule.enabled)
     const template: MenuItemConstructorOptions[] = [
       {
         label: visible ? '隐藏小眼镜' : '显示小眼镜',
@@ -204,18 +380,22 @@ function start() {
         },
       },
       {
+        label: '桌宠聊天',
+        click: openChat,
+      },
+      {
         label: '定时提醒 · 试提醒',
         submenu: [
           ...REMINDERS.map((reminder) => ({
             label: `${reminder.time}  ${reminder.title}`,
             click: () => preview(reminder),
           })),
-          { type: 'separator' },
-          ...ACTIVITY_REMINDERS.map((reminder) => ({
+          ...(extraReminders.length ? [{ type: 'separator' as const }] : []),
+          ...extraReminders.map((reminder) => ({
             label: reminder.title,
             click: () => {
               const now = new Date()
-              preview({ ...reminder, time: formatTime(now.getHours(), now.getMinutes()) })
+              preview({ ...reminder, time: formatTime(now.getHours(), now.getMinutes()) }, true)
             },
           })),
         ],
@@ -227,15 +407,16 @@ function start() {
     return Menu.buildFromTemplate(template)
   }
 
-  function preview(reminder: Reminder) {
+  function preview(reminder: Reminder, extra = false) {
     if (active || queue.length > 0) return
-    queue.push({ reminder })
+    queue.push({ reminder, extra })
     showNext()
   }
 
   function syncPetVisibility(visible: boolean) {
     tray.setContextMenu(contextMenu(visible))
     if (!pet.webContents.isDestroyed()) pet.webContents.send('pet:visibility', visible)
+    syncChatBadge()
   }
 
   const stopWatchingTyping = watchTyping(pet, (active) => {
@@ -244,7 +425,14 @@ function start() {
   })
   syncPetVisibility(pet.isVisible())
   pet.on('show', () => syncPetVisibility(true))
-  pet.on('hide', () => syncPetVisibility(false))
+  pet.on('hide', () => {
+    chatWindow?.close()
+    for (let index = queue.length - 1; index >= 0; index--) {
+      if (queue[index].fromChat) queue.splice(index, 1)
+    }
+    if (active?.fromChat) dismiss()
+    syncPetVisibility(false)
+  })
   // Chromium 的页面可见性可能受遮挡和后台节流影响，动画以桌宠窗口自身为准。
   pet.webContents.on('did-finish-load', () => {
     pet.webContents.send('pet:typing', typing)
@@ -268,6 +456,7 @@ function start() {
 
   pet.on('move', () => {
     if (active) placeBubble()
+    if (chatWindow?.isVisible()) placeChat(chatWindow)
   })
   ipcMain.on('pet:drag', (event, phase: unknown) => {
     if (event.sender !== pet.webContents || event.senderFrame !== pet.webContents.mainFrame) return
@@ -307,30 +496,94 @@ function start() {
         save()
       }
       playMotion(phase === 'end' && !moved ? 'gesture' : 'idle')
-      if (notice && notice === active) playMotion(notice.reminder.id)
+      if (notice && notice === active) playMotion(notice.reminder.motion)
     }
   })
   const adjustPosition = () => {
     placePet(pet.getBounds())
     if (active) placeBubble()
+    if (chatWindow?.isVisible()) placeChat(chatWindow)
   }
   screen.on('display-removed', adjustPosition)
   screen.on('display-metrics-changed', adjustPosition)
 
   let lastCheck = Date.now()
+  let lastExtraCheck = lastCheck
+  let extraEffectiveAt = 0
+  let reminderRequest: AbortController | undefined
+  let waitForReminders = false
+
+  function applyReminderConfig(config: ReminderConfig | undefined) {
+    const previousRules = state.reminderConfig?.revision ? state.reminderConfig.rules : null
+    const nextRules = config?.revision ? config.rules : null
+    if (JSON.stringify(state.reminderConfig) === JSON.stringify(config)) return
+    state.reminderConfig = config
+    save()
+    if (JSON.stringify(previousRules) !== JSON.stringify(nextRules)) {
+      // 规则切换后丢弃旧的待弹事项，周期任务从同步时间起生效。
+      for (let index = queue.length - 1; index >= 0; index--) {
+        if (queue[index].extra) queue.splice(index, 1)
+      }
+      extraEffectiveAt = Date.now()
+      if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible())
+    }
+  }
+
+  async function syncReminders(wait = false) {
+    const token = updates?.getAccessToken()
+    if (!token || quitting) {
+      waitForReminders = false
+      checkReminders()
+      return
+    }
+    waitForReminders ||= wait
+    if (reminderRequest) {
+      checkReminders()
+      return
+    }
+    const request = new AbortController()
+    reminderRequest = request
+    checkReminders()
+    try {
+      const config = await fetchReminderConfig(token, request.signal)
+      if (!quitting && reminderRequest === request) applyReminderConfig(config)
+    } catch {
+      // 临时断网或异常响应时继续使用上次成功同步的配置。
+    } finally {
+      if (!quitting && reminderRequest === request) {
+        reminderRequest = undefined
+        waitForReminders = false
+        checkReminders()
+      }
+    }
+  }
+
   function checkReminders() {
     const now = Date.now()
     const pendingKeys = [...state.shown, ...queue.flatMap((item) => item.key ? [item.key] : [])]
-    queue.push(...getDueReminders(now, lastCheck, pendingKeys))
+    if (now < extraEffectiveAt) extraEffectiveAt = 0
+    const extras = waitForReminders ? null : {
+      rules: state.reminderConfig?.revision ? state.reminderConfig.rules : null,
+      lastCheck: lastExtraCheck,
+      effectiveAt: extraEffectiveAt,
+    }
+    queue.push(...getDueReminders(now, lastCheck, pendingKeys, extras))
     lastCheck = now
+    if (extras) lastExtraCheck = now
     showNext()
   }
 
   const timer = setInterval(checkReminders, 5_000)
-  powerMonitor.on('resume', checkReminders)
+  const reminderSyncTimer = setInterval(() => void syncReminders(), 60_000)
+  powerMonitor.on('suspend', chat.pause)
+  powerMonitor.on('resume', () => {
+    void syncReminders(true)
+    chat.resume()
+  })
   // 系统手动改钟后立即检查。周期检查也覆盖时区变化及错过的事件。
   if (process.platform === 'win32') pet.hookWindowMessage(0x001e, checkReminders)
-  checkReminders()
+  void syncReminders(true)
+  chat.resume()
   app.on('before-quit', () => {
     quitting = true
     if (!pet.isDestroyed()) {
@@ -339,8 +592,11 @@ function start() {
       save()
     }
     updates?.dispose()
+    chat.pause()
+    reminderRequest?.abort()
     stopWatchingTyping()
     clearInterval(timer)
+    clearInterval(reminderSyncTimer)
     clearTimeout(dismissTimer)
   })
 }
