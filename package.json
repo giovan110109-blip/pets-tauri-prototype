@@ -1,0 +1,54 @@
+{
+  "name": "glasses-pet",
+  "version": "0.1.3",
+  "private": true,
+  "description": "醒酒器桌宠与本地定时提醒",
+  "author": "Giovan",
+  "main": "build/main.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "npm run build && electron .",
+    "dist:win": "npm run build && electron-builder --win nsis --x64"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.7",
+    "electron": "45.5.0",
+    "electron-builder": "26.18.0",
+    "typescript": "5.9.3"
+  },
+  "build": {
+    "appId": "com.giovan.glasses-pet",
+    "productName": "醒酒器桌宠",
+    "asarUnpack": [
+      "node_modules/koffi/build/koffi/**/*.node"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "build/**/*",
+      "assets/**/*",
+      "ui/**/*"
+    ],
+    "win": {
+      "icon": "assets/icon.png",
+      "executableName": "GlassesPet"
+    },
+    "publish": {
+      "provider": "generic",
+      "url": "https://serve.giovan.cn/updates/pets/windows/x64/",
+      "useMultipleRangeRequest": false
+    },
+    "nsis": {
+      "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false
+    }
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12",
+    "js-yaml": "4.3.2",
+    "koffi": "2.16.4"
+  }
+}

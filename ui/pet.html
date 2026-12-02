@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小眼镜</title>
+  <link rel="stylesheet" href="pet.css">
+  <script src="pet.js" defer></script>
+</head>
+<body>
+  <canvas id="sprite" width="152" height="208" role="img" aria-label="小眼镜"></canvas>
+  <div class="pet-actions" role="group" aria-label="桌宠操作">
+    <button id="pet-message" type="button" aria-label="消息">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.6-.8L3.5 20.5l1.4-4.7a8.5 8.5 0 1 1 15.6-4.3Z"/>
+        <path d="M8.5 11.5h7"/>
+      </svg>
+    </button>
+    <button id="pet-heart" type="button" aria-label="爱心，随机播放表情">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 20.5 4.5 13a4.7 4.7 0 0 1 6.6-6.6l.9.9.9-.9a4.7 4.7 0 0 1 6.6 6.6L12 20.5Z"/>
+      </svg>
+    </button>
+  </div>
+  <div id="pet-action-status" role="status"></div>
+</body>
+</html>

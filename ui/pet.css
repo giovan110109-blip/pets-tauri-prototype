@@ -1,0 +1,93 @@
+body {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  user-select: none;
+}
+
+canvas {
+  cursor: grab;
+  height: 160px;
+  touch-action: none;
+  width: 117px;
+}
+
+canvas:active {
+  cursor: grabbing;
+}
+
+.pet-actions {
+  align-items: center;
+  background: #fafafa;
+  border: 1px solid #d8d8d8;
+  border-radius: 999px;
+  box-shadow: 0 2px 4px #11182714;
+  box-sizing: border-box;
+  display: flex;
+  height: 42px;
+  padding: 3px;
+  width: 122px;
+}
+
+.pet-actions button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  color: #252d37;
+  cursor: pointer;
+  display: flex;
+  flex: 1;
+  height: 34px;
+  justify-content: center;
+  padding: 0;
+}
+
+.pet-actions button:hover {
+  background: #ededed;
+}
+
+.pet-actions button:focus-visible {
+  outline: 2px solid #304b68;
+  outline-offset: -2px;
+}
+
+.pet-actions button + button {
+  position: relative;
+}
+
+.pet-actions button + button::before {
+  background: #e3e3e3;
+  content: '';
+  height: 20px;
+  left: 0;
+  position: absolute;
+}
+
+.pet-actions svg {
+  fill: none;
+  height: 19px;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.6;
+  width: 19px;
+}
+
+#pet-action-status {
+  background: #252d37;
+  border-radius: 8px;
+  bottom: 56px;
+  color: #fff;
+  font: 12px/1.5 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  padding: 4px 9px;
+  pointer-events: none;
+  position: absolute;
+  white-space: nowrap;
+}
+
+#pet-action-status:empty {
+  opacity: 0;
+}
