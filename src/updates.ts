@@ -1,12 +1,15 @@
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { app, autoUpdater as nativeUpdater, dialog, type MenuItemConstructorOptions } from 'electron'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { app, autoUpdater as nativeUpdater, clipboard, dialog, safeStorage, type MenuItemConstructorOptions } from 'electron'
 import { NsisUpdater } from 'electron-updater'
+import { clearSetupAccess, importSetupAccess, UPDATE_TOKEN as TOKEN } from './setup-access'
 
 const { load, JSON_SCHEMA } = require('js-yaml') as {
   load: (source: string, options: { schema: unknown }) => unknown
   JSON_SCHEMA: unknown
 }
+
+const PRIVATE_FEED = 'https://serve.giovan.cn/updates/pets/windows/x64/'
 
 type ReleaseState = 'idle' | 'checking' | 'downloading' | 'ready' | 'installing'
 type UpdateHooks = {
@@ -25,14 +28,22 @@ export function verifyPackagedUpdateConfig(source: string) {
   }
 
   const url = new URL(config.url)
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
-      !url.pathname.endsWith('/updates/pets/windows/x64/')) {
+  if (url.href !== PRIVATE_FEED) {
     throw new Error('安装包未配置有效的 HTTPS 更新地址')
   }
 
   const publishers = Array.isArray(config.publisherName) ? config.publisherName : [config.publisherName]
   if (publishers.length === 0 || !publishers.every((name) => typeof name === 'string' && name.trim())) {
     throw new Error('此安装包没有配置代码签名发布者，在线更新已停用')
+  }
+}
+
+// 更新密钥绝不能跟随清单指向第三方包；正式 feed 只提供单一同源安装包。
+export function assertPrivateUpdatePackage(info: { version: string; path?: string; files?: Array<{url: string}>; packages?: unknown }) {
+  const name = 'Pets-Setup-' + info.version + '-x64.exe'
+  if (!/^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/.test(info.version) ||
+      info.path !== name || info.files?.length !== 1 || info.files[0].url !== name || info.packages != null) {
+    throw new Error('更新清单的安装包路径不符合私有更新规则')
   }
 }
 
@@ -69,6 +80,91 @@ export function createWindowsUpdater(hooks: UpdateHooks) {
   let confirming = false
   let installTimer: ReturnType<typeof setTimeout> | undefined
   let installError = ''
+  let binding = false
+  const accessFile = join(app.getPath('userData'), 'update-access.bin')
+  function saveAccess(value: string) {
+    const protectedValue = safeStorage.encryptString(value)
+    mkdirSync(dirname(accessFile), { recursive: true })
+    const temp = accessFile + '.tmp'
+    try {
+      writeFileSync(temp, protectedValue, { mode: 0o600 })
+      renameSync(temp, accessFile)
+    } finally {
+      rmSync(temp, { force: true })
+    }
+  }
+  let token: string | undefined
+  if (safeStorage.isEncryptionAvailable()) {
+    try {
+      const saved = safeStorage.decryptString(readFileSync(accessFile))
+      if (TOKEN.test(saved)) token = saved
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('无法读取本机更新密钥，请重新绑定')
+    }
+    try {
+      token = importSetupAccess(saveAccess) ?? token
+    } catch {
+      console.warn('无法导入安装时保存的更新密钥，请从托盘重新绑定')
+    }
+  }
+
+  // 仅在用户主动点导入后读取剪贴板；密钥只保存在当前 Windows 用户的加密存储中。
+  async function bind() {
+    if (disposed || binding || confirming || state !== 'idle') return
+    binding = true
+    try {
+      const answer = await dialog.showMessageBox({
+        type: 'question',
+        title: '绑定更新密钥',
+        message: '请先复制后台为这台电脑生成的更新密钥。',
+        detail: '点击「从剪贴板绑定」后，桌宠只读取这一次，并用 Windows 加密保存在本机。',
+        buttons: ['取消', '从剪贴板绑定'],
+        defaultId: 0, cancelId: 0, noLink: true,
+      })
+      if (answer.response !== 1 || disposed) return
+      if (!safeStorage.isEncryptionAvailable()) {
+        await message('Windows 加密存储不可用，未保存更新密钥。', 'warning')
+        return
+      }
+      const value = (await clipboard.readText()).trim()
+      if (!TOKEN.test(value)) {
+        await message('剪贴板里不是有效的桌宠更新密钥。请重新从后台复制。', 'warning')
+        return
+      }
+      saveAccess(value)
+      token = value
+      hooks.refreshMenu()
+      binding = false
+      await check(true)
+    } catch {
+      await message('无法绑定更新密钥，原有桌宠功能不受影响。', 'warning')
+    } finally {
+      binding = false
+    }
+  }
+
+  async function forget() {
+    if (disposed || binding || confirming || (state !== 'idle' && state !== 'ready') || !token) return
+    binding = true
+    try {
+      const answer = await dialog.showMessageBox({
+        type: 'question', title: '移除更新密钥', message: '停止这台电脑的在线更新？',
+        detail: '仅移除本机保存的密钥。如需撤销服务器端权限，请在后台操作。',
+        buttons: ['取消', '移除'], defaultId: 0, cancelId: 0, noLink: true,
+      })
+      if (answer.response !== 1 || disposed) return
+      clearSetupAccess()
+      rmSync(accessFile, { force: true })
+      token = undefined
+      updater.requestHeaders = null
+      setState('idle')
+    } catch {
+      await message('无法移除本机更新密钥。', 'warning')
+    } finally {
+      binding = false
+    }
+  }
+
 
   function setState(value: ReleaseState) {
     state = value
@@ -78,7 +174,7 @@ export function createWindowsUpdater(hooks: UpdateHooks) {
   const onBeforeUpdateQuit = () => hooks.allowWindowClose()
   nativeUpdater.on('before-quit-for-update', onBeforeUpdateQuit)
   updater.on('error', (error) => {
-    console.warn('桌宠更新失败:', error.message)
+    console.warn('桌宠更新失败:', (error as { code?: string }).code || error.name)
     if (state === 'installing') installError = '无法启动安装程序，请稍后重试。'
   })
   updater.on('download-progress', ({ percent }) => {
@@ -99,7 +195,12 @@ export function createWindowsUpdater(hooks: UpdateHooks) {
   }
 
   async function check(manual: boolean) {
-    if (disposed || state !== 'idle') return
+    if (disposed || binding || state !== 'idle') return
+    if (!token) {
+      if (manual) await bind()
+      return
+    }
+    updater.requestHeaders = { authorization: 'Bearer ' + token }
     setState('checking')
     try {
       const result = await updater.checkForUpdates()
@@ -109,6 +210,7 @@ export function createWindowsUpdater(hooks: UpdateHooks) {
         if (manual) await message('已经是最新版本（' + app.getVersion() + '）。')
         return
       }
+      assertPrivateUpdatePackage(result.updateInfo)
       nextVersion = result.updateInfo.version
       progress = 0
       setState('downloading')
@@ -118,10 +220,14 @@ export function createWindowsUpdater(hooks: UpdateHooks) {
       setState('ready')
       if (manual) await message('已下载 ' + nextVersion + '。准备好后，在托盘点「重启并更新」。')
     } catch (error) {
-      console.warn('检查或下载更新失败', error)
+      console.warn('检查或下载更新失败', (error as { code?: string } | null)?.code || 'unknown')
       setState('idle')
       if (!manual) return
       const status = (error as { statusCode?: unknown } | null)?.statusCode
+      if (status === 401 || status === 403) {
+        await message('本机密钥无效或已被撤销，请在后台生成新的密钥再绑定。', 'warning')
+        return
+      }
       if (status === 404) {
         await message('更新服务器暂时没有可下载的版本。桌宠和提醒可照常使用。')
         return
@@ -131,7 +237,7 @@ export function createWindowsUpdater(hooks: UpdateHooks) {
   }
 
   async function install() {
-    if (disposed || confirming || state !== 'ready') return
+    if (disposed || binding || confirming || state !== 'ready') return
     confirming = true
     try {
       const answer = await dialog.showMessageBox({
@@ -175,11 +281,19 @@ export function createWindowsUpdater(hooks: UpdateHooks) {
 
   return {
     menu: (): MenuItemConstructorOptions => {
-      if (state === 'ready') return { label: '重启并更新至 ' + nextVersion + '…', click: () => void install() }
+      if (state === 'ready') return { label: '桌宠更新', submenu: [
+        { label: '重启并更新至 ' + nextVersion + '…', click: () => void install() },
+        { label: '移除本机密钥…', click: () => void forget() },
+      ] }
       if (state === 'checking') return { label: '正在检查更新…', enabled: false }
       if (state === 'downloading') return { label: '正在下载更新 ' + progress + '%', enabled: false }
       if (state === 'installing') return { label: '正在启动更新安装…', enabled: false }
-      return { label: '检查更新…', click: () => void check(true) }
+      if (!token) return { label: '绑定更新密钥…', click: () => void bind() }
+      return { label: '桌宠更新', submenu: [
+        { label: '检查更新…', click: () => void check(true) },
+        { label: '更换更新密钥…', click: () => void bind() },
+        { label: '移除本机密钥…', click: () => void forget() },
+      ] }
     },
     dispose() {
       disposed = true

@@ -41,7 +41,9 @@
     },
     "nsis": {
       "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
-      "oneClick": true,
+      "oneClick": false,
+      "allowElevation": false,
+      "include": "installer/setup-access.nsh",
       "perMachine": false,
       "deleteAppDataOnUninstall": false
     }
