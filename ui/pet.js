@@ -3,9 +3,16 @@ const context = canvas.getContext('2d')
 const sheet = new Image()
 const reminderSheet = new Image()
 const reactionSheet = new Image()
+const typingSheet = new Image()
 const actionStatus = document.querySelector('#pet-action-status')
 
 const think = { row: 7, frames: [0, 1, 2, 3, 3, 3, 4, 5], delay: 200 }
+const typingMotion = {
+  row: 0,
+  frames: [0, 1, 2, 1, 2, 0, 1, 2, 1, 2, 0, 3],
+  delay: [95, 145, 145, 145, 145, 90, 145, 145, 145, 145, 120, 480],
+  loop: true,
+}
 const motions = {
   idle: { row: 0, frames: [0, 1, 2, 3, 4, 5], delay: 240, loop: true },
   runRight: { row: 1, frames: [0, 1, 2, 3, 4, 5, 6, 7], delay: 75, loop: true },
@@ -14,7 +21,7 @@ const motions = {
   wave: { row: 3, frames: [0, 1, 2, 1, 2, 1, 2, 1, 0], delay: 145 },
   jump: { row: 4, frames: [0, 1, 2, 3, 4], delay: 115 },
   think,
-  // 两帧都保持手扶眼镜，循环时只改变思考姿势。
+  // 键盘素材加载前仍可播放原来的思考姿势。
   typing: { row: think.row, frames: [2, 3], delay: 600, loop: true },
   lookAround: { row: 8, frames: [0, 1, 2, 3, 4, 5], delay: 170 },
 }
@@ -71,10 +78,11 @@ function play(name, restart = false) {
   if (restart || isTyping || dragMotion) nextIdleBlink = undefined
   const reminder = reminderMotions[name]
   const reaction = reactionMotions[name]
-  const source = reminder ? reminderSheet : reaction ? reactionSheet : sheet
+  const typing = name === 'typing' && typingSheet.naturalWidth ? typingMotion : undefined
+  const source = typing ? typingSheet : reminder ? reminderSheet : reaction ? reactionSheet : sheet
   if (!source.naturalWidth || !isVisible) return
 
-  const { row, frames, delay, loop } = reminder ?? reaction ?? motions[name]
+  const { row, frames, delay, loop } = typing ?? reminder ?? reaction ?? motions[name]
   let index = 0
   function drawNext() {
     draw(source, row, frames[index])
@@ -119,9 +127,13 @@ reminderSheet.onload = () => {
 reminderSheet.onerror = () => {
   if (reminderMotions[currentMotion]) playResting()
 }
+typingSheet.onload = () => {
+  if (currentMotion === 'typing') play(currentMotion, true)
+}
 sheet.src = '../assets/spritesheet.webp'
 reminderSheet.src = '../assets/reminder-sprites.webp'
 reactionSheet.src = '../assets/reaction-sprites.webp'
+typingSheet.src = '../assets/typing-sprites.webp'
 window.pet.onMotion((name) => {
   if (reminderMotions[name]) {
     if (isVisible && !dragMotion && (reminderSheet.naturalWidth || !reminderSheet.complete)) play(name, true)
