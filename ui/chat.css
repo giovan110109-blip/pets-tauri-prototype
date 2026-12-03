@@ -96,12 +96,18 @@ svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width:
 #error { color: #942c3b; font-size: 12px; margin: 0; padding: 3px 13px 5px; overflow-wrap: anywhere; }
 .composer { background: var(--paper); border-top: 1px solid var(--line); display: grid; gap: 8px; padding: 8px 11px 10px; }
 .quick-reminders, form { display: grid; grid-template-columns: minmax(0,1fr) max-content; align-items: end; gap: 7px; }
+.quick-reminders { --control-height: 34px; align-items: center; }
 #preset::part(form-control) { display: grid; grid-template-columns: max-content minmax(0,1fr); align-items: center; column-gap: 7px; }
 #preset::part(form-control-label) { color: var(--muted); font-size: 12px; font-weight: 650; margin: 0; }
-#preset::part(combobox) { min-height: 32px; }
+#preset::part(combobox), #send-preset::part(button) {
+  box-sizing: border-box;
+  height: var(--control-height);
+  min-height: var(--control-height);
+  padding-block: 0;
+}
 #preset::part(listbox) { border-radius: 11px; border: 1px solid var(--line); box-shadow: 0 6px 20px #43241523; }
-#send-preset::part(base) { min-height: 32px; padding-inline: 9px; color: #75421d; border-color: #e6c6a9; }
-#send-preset::part(base):hover { background: #ffefdf; }
+#send-preset::part(button) { padding-inline: 9px; color: #75421d; border-color: #e6c6a9; }
+#send-preset::part(button):hover { background: #ffefdf; }
 #send::part(base) { min-height: 36px; padding-inline: 11px; font-weight: 650; }
 #draft::part(form-control-label) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #draft::part(textarea) { padding: 7px 9px; line-height: 1.35; }

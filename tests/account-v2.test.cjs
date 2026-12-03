@@ -278,17 +278,82 @@ test('fresh inbound quick reminders show on first poll without replaying old mes
   })
   const chat = createPetChat({
     getToken: () => token('b'), verifyAccess: async () => {}, isOpen: () => false, onUnread() {},
-    onPoll(data, live) {
-      assert.equal(live, false)
-      displayed.push(...data.messages.filter(msg => shouldPlayChatAction(msg, data.serverTime, live)))
+    onPoll(data) {
+      displayed.push(...data.messages.filter(msg => shouldPlayChatAction(msg, data.serverTime)))
     },
     onDelivered(ids) { delivered.push(...ids); complete() },
   })
   chat.resume(); scheduled(); await done
-  assert.equal(displayed.length, 1)
-  assert.equal(displayed[0].id, ID_A)
+  assert.deepEqual(displayed.map(x => x.id), [ID_A, heart.id])
   assert.equal(delivered.length, 5)
-  assert.equal(shouldPlayChatAction(heart, now, true), true)
-  assert.equal(shouldPlayChatAction({ ...reminder, createdAt: 'invalid' }, now, false), false)
+  assert.equal(shouldPlayChatAction(heart, now), true)
+  assert.equal(shouldPlayChatAction({ ...reminder, createdAt: 'invalid' }, now), false)
   chat.pause()
+})
+
+test('a reminder already delivered on another computer is still a local action, once per poll', () => {
+  const { chatActionsForPoll } = loadSource('pet-chat')
+  const now = Date.now()
+  const message = (id, age, kind = 'reminder') => ({
+    id, sender: 'admin', kind, createdAt: new Date(now - age).toISOString(),
+  })
+  const fresh = message(ID_A, 500)
+  const stale = message(ID_B, 120_001)
+  const text = message('c'.repeat(24), 100, 'text')
+  const empty = { messages: [], recentReminders: [fresh, stale, text], unread: false, serverTime: now }
+  assert.deepEqual(Array.from(chatActionsForPoll(empty), x => x.id), [ID_A])
+  assert.deepEqual(Array.from(chatActionsForPoll({ ...empty, messages: [fresh] }), x => x.id), [ID_A])
+  assert.deepEqual(Array.from(chatActionsForPoll({ ...empty, messages: [fresh], recentReminders: undefined }), x => x.id), [ID_A])
+})
+
+test('visible chat rows are only marked read while the window is focused', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'chat.js'), 'utf8')
+  let focus = false, top = 130
+  const read = [], node = { textContent: '对方', addEventListener() {}, getBoundingClientRect: () => ({ top: 30, bottom: 130 }) }
+  const ctx = vm.createContext({
+    document: { querySelector: () => node, visibilityState: 'visible', hasFocus: () => focus, addEventListener() {} },
+    window: { addEventListener() {}, pet: { onChatMessages() {}, chatHistory: () => new Promise(() => {}), readChat: async id => { read.push(id); return {ok:true} } } },
+    getBounds: () => ({ top, bottom: top + 26, height: 26 }),
+  })
+  vm.runInContext(source, ctx)
+  vm.runInContext(`messages.set('${ID_A}', { message: { id: '${ID_A}', sender: 'admin' }, row: { getBoundingClientRect: getBounds } })`, ctx)
+  const mark = () => vm.runInContext('markRead()', ctx)
+  await mark()
+  focus = true
+  await mark()
+  assert.deepEqual(read, [])
+  top = 90
+  await mark()
+  assert.deepEqual(read, [ID_A])
+  await mark()
+  assert.deepEqual(read, [ID_A])
+})
+
+test('received hearts are recovered across devices and play in order without replaying expired hearts', () => {
+  let now = Date.now()
+  let approved
+  const shown = []
+  let finished = 0
+  const { chatActionsForPoll, createReceivedHeartQueue } = loadSource('pet-chat', {}, {
+    Date: { now: () => now, parse: Date.parse },
+    setTimeout(fn, ms) { assert.equal(ms, 1600); approved = fn; return 1 },
+    clearTimeout() { approved = undefined },
+  })
+  const fresh = { id: ID_A, sender: 'admin', kind: 'heart', createdAt: new Date(now - 10).toISOString() }
+  const old = { ...fresh, id: ID_B, createdAt: new Date(now - 120_001).toISOString() }
+  const poll = { messages: [fresh], recentHearts: [fresh, old], unread: false, serverTime: now }
+  assert.deepEqual(Array.from(chatActionsForPoll(poll), x => x.id), [ID_A])
+  assert.deepEqual(Array.from(chatActionsForPoll({ ...poll, messages: [] }), x => x.id), [ID_A])
+  const queue = createReceivedHeartQueue(id => shown.push(id), () => finished++)
+  queue.enqueue(ID_A, now + 5000)
+  queue.enqueue(ID_A, now + 5000)
+  queue.enqueue(ID_B, now + 10000)
+  assert.deepEqual(shown, [])
+  queue.playNext(); queue.playNext()
+  assert.deepEqual(shown, [ID_A])
+  assert.equal(queue.isPlaying(), true)
+  approved(); assert.equal(finished, 1)
+  now += 1700
+  queue.playNext(); assert.deepEqual(shown, [ID_A, ID_B])
+  queue.clear(); assert.equal(queue.isPlaying(), false)
 })

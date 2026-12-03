@@ -22,6 +22,7 @@ let sending = false
 let loading = false
 let lastRead
 let readInFlight
+let readFrame = 0
 let draft
 let reminderDraft
 
@@ -95,9 +96,16 @@ function addMessages(items, position) {
 }
 
 async function markRead() {
-  if (readInFlight || document.visibilityState !== 'visible') return
-  const latest = [...messages.values()].filter(({ message }) => message.sender === 'admin').map(({ message }) => message.id).sort().at(-1)
-  if (!latest || latest === lastRead) return
+  if (readInFlight || document.visibilityState !== 'visible' || !document.hasFocus()) return
+  const viewport = conversation.getBoundingClientRect()
+  let latest
+  for (const { message, row } of messages.values()) {
+    if (message.sender !== 'admin' || (lastRead && message.id <= lastRead) || (latest && message.id <= latest)) continue
+    const bounds = row.getBoundingClientRect()
+    const visible = Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top)
+    if (bounds.height > 0 && visible >= Math.min(bounds.height, 24)) latest = message.id
+  }
+  if (!latest) return
   readInFlight = latest
   try {
     const result = await window.pet.readChat(latest)
@@ -109,6 +117,14 @@ async function markRead() {
       if (receivedLater) void markRead()
     }
   }
+}
+
+function scheduleMarkRead() {
+  if (readFrame) return
+  readFrame = requestAnimationFrame(() => {
+    readFrame = 0
+    void markRead()
+  })
 }
 
 async function loadHistory(before) {
@@ -151,7 +167,9 @@ window.pet.onChatMessages((items) => {
   addMessages(items)
   void markRead()
 })
-document.addEventListener('visibilitychange', () => void markRead())
+document.addEventListener('visibilitychange', scheduleMarkRead)
+window.addEventListener('focus', scheduleMarkRead)
+conversation.addEventListener('scroll', scheduleMarkRead, { passive: true })
 document.querySelector('#close').addEventListener('click', () => window.pet.closeChat())
 previous.addEventListener('click', () => void loadHistory(historyBefore))
 reload.addEventListener('click', () => void loadHistory())

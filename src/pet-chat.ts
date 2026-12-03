@@ -1,5 +1,6 @@
 import { PRODUCTION_ORIGIN } from './backend-config'
 const MESSAGE_ID = /^[0-9a-f]{24}$/
+export const CHAT_REMINDER_WINDOW_MS = 120_000
 
 export const chatPresets = {
   water: '喝水啦',
@@ -20,17 +21,58 @@ export type ChatMessage = {
   preset?: ChatPreset
   createdAt: string
 }
-export function shouldPlayChatAction(message: ChatMessage, serverTime: number, live: boolean) {
+export function shouldPlayChatAction(message: ChatMessage, serverTime: number) {
   if (message.sender !== 'admin' || message.kind === 'text') return false
   const age = serverTime - Date.parse(message.createdAt)
-  if (!Number.isFinite(age) || age < 0 || age > 120_000) return false
-  // 首轮轮询也可能刚收到提醒，确认送达前需要让本次提醒有机会弹出。
-  return message.kind === 'reminder' || (message.kind === 'heart' && live)
+  if (!Number.isFinite(age) || age < 0 || age > CHAT_REMINDER_WINDOW_MS) return false
+  return message.kind === 'reminder' || message.kind === 'heart'
 }
 
 type ChatParticipants = Record<ChatMessage['sender'], { nickname?: string; avatar: string }>
 type ChatPage = { messages: ChatMessage[]; more: boolean; participants?: ChatParticipants }
-type ChatPoll = ChatPage & { unread: boolean; serverTime: number }
+type ChatPoll = ChatPage & { unread: boolean; serverTime: number; recentReminders?: ChatMessage[]; recentHearts?: ChatMessage[] }
+export function chatActionsForPoll(data: ChatPoll) {
+  const actions = new Map<string, ChatMessage>()
+  for (const message of data.messages) {
+    if (shouldPlayChatAction(message, data.serverTime)) actions.set(message.id, message)
+  }
+  for (const message of data.recentReminders ?? []) {
+    if (message.kind === 'reminder' && shouldPlayChatAction(message, data.serverTime)) actions.set(message.id, message)
+  }
+  for (const message of data.recentHearts ?? []) {
+    if (message.kind === 'heart' && shouldPlayChatAction(message, data.serverTime)) actions.set(message.id, message)
+  }
+  return [...actions.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
+}
+// 比心不打断正在显示的提醒，也不因拖动或隐藏而丢失。
+export function createReceivedHeartQueue(onPlay: (id: string) => void, onFinish: () => void) {
+  const waiting = new Map<string, number>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return {
+    enqueue(id: string, expiresAt: number) {
+      if (waiting.has(id)) return
+      if (waiting.size >= 60) waiting.delete(waiting.keys().next().value!)
+      waiting.set(id, expiresAt)
+    },
+    isPlaying: () => timer !== undefined,
+    playNext() {
+      if (timer !== undefined) return
+      for (const [id, expiresAt] of waiting) {
+        waiting.delete(id)
+        if (expiresAt <= Date.now()) continue
+        timer = setTimeout(() => { timer = undefined; onFinish() }, 1_600)
+        onPlay(id)
+        break
+      }
+    },
+    clear() {
+      waiting.clear()
+      clearTimeout(timer)
+      timer = undefined
+    },
+  }
+}
+
 type ChatRead = { unread: boolean }
 export type ChatSend = { kind: 'text' | 'heart' | 'reminder'; text?: string; preset?: ChatPreset; clientId: string }
 export type ChatResult<T> = { ok: true; data: T } | { ok: false; message: string }
@@ -50,9 +92,9 @@ export function createPetChat(options: {
   getToken: () => string | undefined
   verifyAccess: () => Promise<void>
   isOpen: () => boolean
-  onPoll: (result: ChatPoll, live: boolean) => void
+  onPoll: (result: ChatPoll) => void
   onUnread: (unread: boolean) => void
-  onDelivered: (ids: string[]) => void
+  onDelivered?: (ids: string[]) => void
 }) {
   const origin = options.origin ?? PRODUCTION_ORIGIN
   let session = new AbortController()
@@ -61,7 +103,6 @@ export function createPetChat(options: {
   let suspended = false
   let repeat = false
   let failures = 0
-  let live = false
   let pendingRead: string | undefined
   let participants: ChatParticipants | undefined
 
@@ -114,25 +155,24 @@ export function createPetChat(options: {
       const data = await api<ChatPoll>('/poll', undefined, current.signal)
       if (request !== current) return
       if (!Array.isArray(data.messages) || typeof data.unread !== 'boolean' || !Number.isFinite(data.serverTime) ||
-        data.messages.some(({ id }) => !isChatMessageId(id))) throw new Error('桌宠消息响应无效')
+        data.messages.some((row) => !isChatMessageId(row?.id)) || [data.recentReminders, data.recentHearts].some((recent) =>
+          recent !== undefined && (!Array.isArray(recent) || recent.length > 30 ||
+            recent.some((row) => !isChatMessageId(row?.id))))) throw new Error('桌宠消息响应无效')
       options.onUnread(data.unread)
-      options.onPoll(data, live && !data.more)
+      options.onPoll(data)
       const ids = data.messages.map((message) => message.id)
       const readThrough = pendingRead
       if (ids.length || readThrough) {
         const ack = await api<ChatRead>('/ack', { received: ids, readThrough }, current.signal)
         if (request !== current) return
         if (pendingRead === readThrough) pendingRead = undefined
-        options.onDelivered(ids)
+        options.onDelivered?.(ids)
         options.onUnread(ack.unread)
       }
-      // 爱心等即时互动只在正常轮询阶段播放；提醒另按发送时间判断。
-      live = !data.more
       failures = 0
       delay = data.more ? 1_000 : options.isOpen() ? 10_000 : 30_000
     } catch (error) {
       if (request !== current) return
-      live = false
       failures = Math.min(failures + 1, 3)
       delay = 15_000 * 2 ** failures
       if (error instanceof ChatError && (error.status === 401 || error.status === 403)) options.onUnread(false)
@@ -152,7 +192,6 @@ export function createPetChat(options: {
     },
     pause() {
       suspended = true
-      live = false
       repeat = false
       clearTimeout(timer)
       request?.abort()
@@ -160,7 +199,6 @@ export function createPetChat(options: {
     },
     resume() {
       suspended = false
-      live = false
       failures = 0
       if (!request) schedule(0)
     },
@@ -169,7 +207,6 @@ export function createPetChat(options: {
       request = undefined
       session.abort()
       session = new AbortController()
-      live = false
       failures = 0
       repeat = false
       pendingRead = undefined

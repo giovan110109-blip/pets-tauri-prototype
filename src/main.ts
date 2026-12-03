@@ -6,7 +6,7 @@ import {
 } from 'electron'
 import { formatTime, getDueReminders, type Notice } from './schedule'
 import { fetchReminderConfig, readReminderConfig, ReminderAccessError, type ReminderConfig } from './reminder-config'
-import { chatPresets, createPetChat, isChatMessageId, shouldPlayChatAction, type ChatMessage, type ChatSend } from './pet-chat'
+import { chatPresets, createPetChat, isChatMessageId, chatActionsForPoll, createReceivedHeartQueue, CHAT_REMINDER_WINDOW_MS, type ChatMessage, type ChatSend } from './pet-chat'
 import type { PetMotion } from './preload'
 import { AuthError, createAccountSession } from './account-session'
 import { resolveAccountRole } from './roles'
@@ -152,8 +152,15 @@ function start(origin: string) {
     webPreferences: { ...windowOptions.webPreferences, backgroundThrottling: false },
   })
   for (const window of [pet, bubble]) {
+    if (process.platform === 'darwin') {
+      // 浮层跟随用户切换 Space / 全屏应用，而不是停在首次打开的桌面。
+      window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+    }
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  }
+  if (process.platform === 'darwin') {
+    bubble.setAlwaysOnTop(true, 'floating', 1)
   }
 
   const workArea = screen.getPrimaryDisplay().workArea
@@ -203,6 +210,10 @@ function start(origin: string) {
     login: openAccount,
     verify: session.verify,
   })
+  const receivedHearts = createReceivedHeartQueue((id) => {
+    recordChatAction(id)
+    playMotion('loveYou')
+  }, showNext)
   const chat = createPetChat({
     origin,
     getToken: session.getToken,
@@ -213,22 +224,14 @@ function start(origin: string) {
       chatUnread = unread
       syncChatBadge()
     },
-    onPoll: (data, live) => {
+    onPoll: (data) => {
       if (chatWindow?.isVisible() && data.messages.length) {
         chatWindow.webContents.send('pet:chat-messages', data.messages)
       }
-      if (!pet.isVisible()) return
-      for (const message of data.messages) {
-        if (shouldPlayChatAction(message, data.serverTime, live)) playChatAction(message)
+      for (const message of chatActionsForPoll(data)) {
+        playChatAction(message, data.serverTime)
       }
-    },
-    onDelivered: (ids) => {
-      const seen = state.chatActions ?? []
-      const pending = seen.filter((id) => !ids.includes(id))
-      if (pending.length !== seen.length) {
-        state.chatActions = pending
-        save()
-      }
+      showNext()
     },
   })
 
@@ -242,6 +245,7 @@ function start(origin: string) {
     extraEffectiveAt = lastCheck
     waitForReminders = false
     queue.length = 0
+    receivedHearts.clear()
     active = undefined
     drag = undefined
     clearTimeout(dismissTimer)
@@ -289,24 +293,22 @@ function start(origin: string) {
     pet.webContents.send('pet:chat-unread', visible && chatUnread)
   }
 
-  function playChatAction(message: ChatMessage) {
-    if (message.kind === 'heart' && (active || drag)) return
-    if (message.kind === 'reminder' && (!message.preset || !Object.hasOwn(chatPresets, message.preset))) return
-    const seen = state.chatActions ?? []
-    if (seen.includes(message.id)) return
-    // 在播放前记录，避免确认请求断开或进程重启时重复播放。
-    state.chatActions = [...seen, message.id]
-    if (!save()) {
-      state.chatActions = seen
-      return
-    }
+  function recordChatAction(id: string) {
+    state.chatActions = [...(state.chatActions ?? []).slice(-255), id]
+    save()
+  }
+
+  function playChatAction(message: ChatMessage, serverTime: number) {
+    if (state.chatActions?.includes(message.id) || (active?.fromChat && active.reminder.id === message.id) ||
+        queue.some((item) => item.fromChat && item.reminder.id === message.id)) return
+    const expiresAt = Date.now() + CHAT_REMINDER_WINDOW_MS - (serverTime - Date.parse(message.createdAt))
     if (message.kind === 'heart') {
-      playMotion('loveYou')
-    } else if (message.preset) {
+      receivedHearts.enqueue(message.id, expiresAt)
+    } else if (message.preset && Object.hasOwn(chatPresets, message.preset)) {
       const now = new Date()
       queue.push({
         fromChat: true,
-        expiresAt: Date.now() + 120_000,
+        expiresAt,
         reminder: {
           id: message.id,
           motion: message.preset,
@@ -315,7 +317,6 @@ function start(origin: string) {
           body: `${message.senderName || '对方'} 提醒你${chatPresets[message.preset]}`,
         },
       })
-      showNext()
     }
   }
 
@@ -344,14 +345,23 @@ function start(origin: string) {
   }
 
   function showNext() {
-    if (!bubbleLoaded || active) return
-    while (queue[0] && ((queue[0].expiresAt ?? Infinity) <= Date.now() || (queue[0].fromChat && !pet.isVisible()))) queue.shift()
-    active = queue.shift()
-    if (!active) return
+    if (quitting || !bubbleLoaded || active || receivedHearts.isPlaying()) return
+    const now = Date.now()
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if ((queue[i].expiresAt ?? Infinity) <= now) queue.splice(i, 1)
+    }
+    // 隐藏时保留未过期的快捷提醒，同时不挡住本地定时提醒。
+    const next = queue.findIndex((item) => !item.fromChat || pet.isVisible())
+    if (next < 0) {
+      if (pet.isVisible() && !drag) receivedHearts.playNext()
+      return
+    }
+    active = queue.splice(next, 1)[0]
     placeBubble()
     bubble.webContents.send('pet:reminder', active.reminder)
     bubble.showInactive()
     bubble.moveTop() // 保持弹窗在桌宠和聊天窗口上方，不抢键盘焦点。
+    if (active.fromChat) recordChatAction(active.reminder.id)
     if (drag?.moved) drag.notice = active
     else playMotion(active.reminder.motion)
 
@@ -366,7 +376,7 @@ function start(origin: string) {
       state.shown.push(active.key)
       save()
     }
-    dismissTimer = setTimeout(dismiss, active.fromChat ? 6_000 : 30_000)
+    dismissTimer = setTimeout(dismiss, active.fromChat ? 10_000 : 30_000)
   }
 
   function dismiss() {
@@ -478,7 +488,7 @@ function start(origin: string) {
     }
   })
   ipcMain.handle('pet:chat-read', (event, id: unknown) =>
-    fromWindow(event, chatWindow) && isChatMessageId(id) ? chat.read(id) : invalidChatRequest)
+    fromWindow(event, chatWindow) && chatWindow?.isFocused() && isChatMessageId(id) ? chat.read(id) : invalidChatRequest)
   ipcMain.handle('pet:chat-send', async (event, value: Partial<ChatSend> | null) => {
     const fromPet = fromWindow(event, pet)
     if ((!fromPet && !fromWindow(event, chatWindow)) || !value || typeof value.clientId !== 'string' ||
@@ -535,12 +545,12 @@ function start(origin: string) {
     if (!pet.webContents.isDestroyed()) pet.webContents.send('pet:typing', typing)
   })
   syncPetVisibility(pet.isVisible())
-  pet.on('show', () => syncPetVisibility(true))
+  pet.on('show', () => {
+    syncPetVisibility(true)
+    showNext()
+  })
   pet.on('hide', () => {
     chatWindow?.close()
-    for (let index = queue.length - 1; index >= 0; index--) {
-      if (queue[index].fromChat) queue.splice(index, 1)
-    }
     if (active?.fromChat) dismiss()
     syncPetVisibility(false)
   })
@@ -609,6 +619,7 @@ function start(origin: string) {
       }
       playMotion(phase === 'end' && !moved ? 'gesture' : 'idle')
       if (notice && notice === active) playMotion(notice.reminder.motion)
+      showNext()
     }
   })
   const adjustPosition = () => {
@@ -700,6 +711,7 @@ function start(origin: string) {
   chat.resume()
   app.on('before-quit', () => {
     quitting = true
+    receivedHearts.clear()
     if (!pet.isDestroyed()) {
       const { x, y } = pet.getBounds()
       state.position = { x, y }
