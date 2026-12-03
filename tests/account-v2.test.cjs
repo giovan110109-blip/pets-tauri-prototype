@@ -200,7 +200,7 @@ test('cloud installer requires the fixed origin and expected content path and ne
   assert.equal(calls.length, 1)
 })
 
-test('development .env routes login, chat and reminder requests to one loopback backend', async (t) => {
+test('development .env routes login and chat requests to one loopback backend', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-backend-test-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const paths = []
@@ -209,7 +209,7 @@ test('development .env routes login, chat and reminder requests to one loopback 
     req.resume()
     const data = req.url === '/api/pets/auth/login'
       ? { account: account(ID_A, 'test-user', 'jingjing'), token: token('a') }
-      : req.url.startsWith('/api/pets/chat/') ? { messages: [], more: false } : { revision: 0, rules: [] }
+      : { messages: [], more: false }
     res.setHeader('Content-Type', 'application/json')
     res.end(JSON.stringify({ success: true, data }))
   })
@@ -239,9 +239,7 @@ test('development .env routes login, chat and reminder requests to one loopback 
     isOpen: () => false, onUnread: () => {}, onDelivered: () => {}, onPoll: () => {} })
   chat.pause()
   assert.equal((await chat.history()).ok, true)
-  const { fetchReminderConfig } = loadSource('reminder-config', {}, { fetch })
-  assert.equal((await fetchReminderConfig(session.getToken(), new AbortController().signal, origin)).revision, 0)
-  assert.deepEqual(paths, ['/api/pets/auth/login', '/api/pets/chat/messages', '/api/pets/reminders'])
+  assert.deepEqual(paths, ['/api/pets/auth/login', '/api/pets/chat/messages'])
 })
 
 test('the offline guest can play every action used by the built-in reminder schedule', () => {

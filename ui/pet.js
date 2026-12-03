@@ -12,7 +12,6 @@ const sheetFilters = new Map([
 ])
 const messageButton = document.querySelector('#pet-message')
 const heartButton = document.querySelector('#pet-heart')
-const heartFeedback = document.querySelector('#pet-heart-feedback')
 const unreadDot = document.querySelector('#pet-unread-dot')
 const incomingHeart = document.querySelector('#incoming-heart-effect')
 let incomingHeartTimer
@@ -40,7 +39,6 @@ let nextIdleBlink
 let pressedPointer
 let heartLitTimer
 let heartLitUntil = 0
-let heartFeedbackTimer
 let pendingHeartId
 let heartRetryAt = 0
 let role
@@ -453,22 +451,8 @@ function clearHeartFeedback() {
   heartLitUntil = 0
   heartButton.classList.remove('is-lit', 'is-pulsing')
 }
-function displayHeartFeedback(message) {
-  if (!heartFeedback || typeof message !== 'string' || !message) return
-  clearTimeout(heartFeedbackTimer)
-  heartFeedback.textContent = message
-  heartFeedback.hidden = false
-  heartFeedbackTimer = setTimeout(() => {
-    heartFeedback.hidden = true
-    heartFeedback.textContent = ''
-  }, heartLitDuration)
-}
-
 heartButton.addEventListener('click', async () => {
-  if (heartRetryAt > performance.now()) {
-    displayHeartFeedback('请等 ' + Math.ceil((heartRetryAt - performance.now()) / 1000) + ' 秒再试。')
-    return
-  }
+  if (heartRetryAt > performance.now()) return
   if (heartButton.classList.contains('is-pulsing')) {
     heartButton.classList.remove('is-pulsing')
     void heartButton.offsetWidth
@@ -488,10 +472,9 @@ heartButton.addEventListener('click', async () => {
       if (!result.ok && Number.isSafeInteger(result.retryAfterSeconds) && result.retryAfterSeconds > 0) {
         heartRetryAt = performance.now() + result.retryAfterSeconds * 1000
       }
-      if (result.ok || result.retryAfterSeconds) displayHeartFeedback(result.message)
     }
   } catch {
-    if (generation === roleGeneration) displayHeartFeedback('发送失败，请稍后重试。')
+    // 透明桌宠不弹发送文案；重试保留原请求 ID，避免断网时重复发送。
   } finally {
     if (generation === roleGeneration) heartButton.disabled = false
   }

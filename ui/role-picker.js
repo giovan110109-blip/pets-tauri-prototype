@@ -1,5 +1,6 @@
 const list = document.querySelector('#roles')
 const status = document.querySelector('#status')
+const statusText = document.querySelector('#status-text')
 const importButton = document.querySelector('#import')
 const heroCanvas = document.querySelector('#selected-sprite')
 const heroTag = document.querySelector('#current-tag')
@@ -9,21 +10,42 @@ const selectedActions = document.querySelector('#selected-actions')
 const cloud = document.querySelector('#cloud-roles')
 const cloudNote = document.querySelector('#cloud-note')
 const cloudMore = document.querySelector('#cloud-more')
+// 只取滚动区域附近的预览，不为展示列表下载角色图集。
+const cloudPreviews = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue
+    cloudPreviews.unobserve(target)
+    void (async () => {
+      try {
+        const src = await window.pet.publicRoleThumbnail(target.dataset.assetId)
+        if (!src || !target.isConnected) return
+        const image = new Image()
+        image.alt = ''
+        image.src = src
+        await image.decode()
+        target.replaceChildren(image)
+      } catch { /* 缺图保留名称占位，不影响下载 */ }
+    })()
+  }
+}, { root: cloud.closest('main'), rootMargin: '72px 0px' })
 let cloudNext
 let cloudLoading = false
 let currentRoles = new Set()
 let selectedRoleId
 let busy = false
+let importing = false
 let generation = 0
 const expectedErrors = /^Error invoking remote method '[^']+': (?:Error: )?/
-function say(text, error = false) {
-  status.dataset.error = String(error)
-  status.textContent = text
+function say(text, state = 'info') {
+  if (text) status.dataset.state = state
+  else delete status.dataset.state
+  statusText.textContent = text
 }
 function setBusy(next) {
   busy = next
   importButton.disabled = next
   selectedActions.disabled = next
+  list.setAttribute('aria-busy', String(next))
   for (const button of [...list.querySelectorAll('button'), ...cloud.querySelectorAll('button')]) button.disabled = next || button.dataset.cached === 'true'
 }
 async function preview(canvas, id, currentGeneration, isSelected) {
@@ -54,7 +76,7 @@ async function preview(canvas, id, currentGeneration, isSelected) {
     else canvas.parentElement.querySelector('.badge').textContent = '预览不可用'
   }
 }
-async function render(focusedRole) {
+async function render() {
   const run = ++generation
   const roles = await window.pet.listRoles()
   if (run !== generation) return
@@ -92,23 +114,24 @@ async function render(focusedRole) {
     button.addEventListener('click', async () => {
       if (busy || role.selected) return
       setBusy(true)
-      say('正在切换角色…')
+      say('正在切换为「' + role.displayName + '」…', 'pending')
       try {
         await window.pet.selectRole(role.id)
-        setBusy(false)
-        await render(role.id)
-        say('已切换为' + role.displayName)
+        const selected = await render()
+        if (selected?.id !== role.id) throw new Error('未能确认角色已切换，请重试。')
+        say('已切换为「' + selected.displayName + '」，桌面已更新。', 'success')
       } catch (error) {
-        await render(role.id).catch(() => {})
-        say(String(error.message ?? error).replace(expectedErrors, ''), true)
+        await render().catch(() => {})
+        say(String(error.message ?? error).replace(expectedErrors, ''), 'error')
+      } finally {
+        setBusy(false)
+        focusRole(role.id)
       }
-      finally { setBusy(false) }
     })
     previews.push({ canvas, id: role.id, selected: role.selected })
     return li
   })
   list.replaceChildren(...items)
-  if (focusedRole) items.find((item) => item.firstElementChild.dataset.roleId === focusedRole)?.firstElementChild.focus()
   // Load one preview at a time rather than decoding every imported role's atlas concurrently.
   void (async () => {
     previews.sort((a, b) => Number(b.selected) - Number(a.selected))
@@ -117,6 +140,10 @@ async function render(focusedRole) {
       await preview(canvas, id, run, selected)
     }
   })()
+  return selected
+}
+function focusRole(id) {
+  ;[...list.querySelectorAll('button')].find((button) => button.dataset.roleId === id)?.focus({ preventScroll: true })
 }
 function markCached(button) {
   const has = currentRoles.has(button.dataset.roleId)
@@ -132,12 +159,20 @@ async function loadPublic(append = false) {
   cloudNote.textContent = '正在获取公开角色…'
   try {
     const page = await window.pet.listPublicRoles(append ? cloudNext : undefined)
-    if (!append) cloud.replaceChildren()
+    if (!append) {
+      cloudPreviews.disconnect()
+      cloud.replaceChildren()
+    }
     for (const role of page.items) {
       const item = document.createElement('li')
       const name = document.createElement('span')
       name.className = 'name'
       name.textContent = role.name
+      const thumbnail = document.createElement('span')
+      thumbnail.className = 'cloud-thumbnail'
+      thumbnail.dataset.assetId = role.id
+      thumbnail.setAttribute('aria-hidden', 'true')
+      thumbnail.textContent = Array.from(role.name.trim())[0] ?? '宠'
       const button = document.createElement('button')
       button.type = 'button'
       button.dataset.roleId = role.roleId
@@ -147,14 +182,15 @@ async function loadPublic(append = false) {
         setBusy(true)
         cloudNote.textContent = '正在下载「' + role.name + '」…'
         try {
-          const id = await window.pet.installPublicRole(role.id)
-          await render(id)
+          await window.pet.installPublicRole(role.id)
+          await render()
           cloudNote.textContent = '已缓存，可在「我的角色」中使用。'
         } catch (error) { cloudNote.textContent = String(error.message ?? error).replace(expectedErrors, '') }
         finally { setBusy(false) }
       })
-      item.append(name, button)
+      item.append(thumbnail, name, button)
       cloud.append(item)
+      cloudPreviews.observe(thumbnail)
     }
     cloudNext = page.next
     cloudNote.textContent = cloud.children.length ? '' : '还没有公开角色。'
@@ -170,34 +206,55 @@ async function loadPublic(append = false) {
 document.querySelector('#cloud-refresh').addEventListener('click', () => void loadPublic())
 cloudMore.addEventListener('click', () => void loadPublic(true))
 
+const importStages = {
+  validating: '正在检查角色素材…',
+  publishing: '正在上传并公开角色…',
+  caching: '角色已公开，正在保存到本机…',
+}
+window.pet.onRoleImportProgress?.((stage) => {
+  if (importing && Object.hasOwn(importStages, stage)) say(importStages[stage], 'pending')
+})
 importButton.addEventListener('click', async () => {
   if (busy) return
+  importing = true
   setBusy(true)
-  say('')
+  say('请选择要导入并公开的角色文件夹…', 'pending')
   try {
     const id = await window.pet.importRole()
-    if (id) {
-      setBusy(false)
-      await render(id)
-      say('已公开并缓存。点击「我的角色」中的角色即可使用。')
-      void loadPublic()
-    } else {
-      await render()
+    if (!id) {
+      say('已取消导入，未上传文件。')
+      return
     }
-  } catch (error) { say(String(error.message ?? error).replace(expectedErrors, ''), true) }
-  finally { setBusy(false) }
+    try { await render() }
+    catch {
+      say('角色已公开并缓存，角色列表暂未刷新。请重新打开本页。', 'success')
+      return
+    }
+    say('已公开并缓存。点击「我的角色」中的新角色即可使用。', 'success')
+    void loadPublic()
+  } catch (error) {
+    say(String(error.message ?? error).replace(expectedErrors, ''), 'error')
+  } finally {
+    importing = false
+    setBusy(false)
+    importButton.focus({ preventScroll: true })
+  }
 })
 selectedActions.addEventListener('click', async () => {
   if (!busy && selectedRoleId) {
     try { await window.pet.openActions(selectedRoleId) }
-    catch (error) { say(String(error.message ?? error).replace(expectedErrors, ''), true) }
+    catch (error) { say(String(error.message ?? error).replace(expectedErrors, ''), 'error') }
   }
+})
+document.querySelector('#download-role-skill').addEventListener('click', async () => {
+  try { await window.pet.downloadRoleSkill() }
+  catch { say('无法打开角色 Skill 下载链接，请重试。', 'error') }
 })
 document.querySelector('#close').addEventListener('click', () => window.pet.closeRolePicker())
 window.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') window.pet.closeRolePicker()
 })
-render().catch((error) => say(String(error.message ?? error).replace(expectedErrors, ''), true))
+render().catch((error) => say(String(error.message ?? error).replace(expectedErrors, ''), 'error'))
 
 void loadPublic()
 

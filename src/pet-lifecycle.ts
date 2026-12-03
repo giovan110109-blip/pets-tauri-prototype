@@ -95,19 +95,29 @@ export function createPetLifecycle(app: App) {
       guardian.send({ kind: 'init', session: id, config }, error => { if (error) fail(); });
     });
   }
-  function loginSettings() {
-    return process.platform === 'win32' ? { name: windowsStartupName, path: process.execPath, args: [] as string[] } : {};
+  function loginOptions() {
+    return process.platform === 'win32' ? { path: process.execPath, args: [] as string[] } : {};
+  }
+  function readLoginItem() {
+    const result = app.getLoginItemSettings(loginOptions());
+    if (process.platform === 'win32') {
+      // openAtLogin 只读取 AppUserModelID，而桌宠用自定义的 GiovanPets 键写入。
+      // launchItems 已按可执行文件筛选，这里只接受自己注册的当前用户条目。
+      const item = result.launchItems.find((entry) =>
+        entry.scope === 'user' && entry.name.toLowerCase() === windowsStartupName.toLowerCase() && !entry.args.length);
+      return { enabled: item?.enabled === true, notice: item && !item.enabled ? 'Windows 启动应用中已停用桌宠' : '' };
+    }
+    return { enabled: result.openAtLogin, notice: result.status === 'requires-approval' ? '需在 macOS「系统设置 → 登录项」内允许' : '' };
   }
   function menuItems(refresh?: () => void): MenuItemConstructorOptions[] {
     let login: boolean | null = null;
+    let loginNotice = '';
     if (supported) {
       try {
-        const result = app.getLoginItemSettings(loginSettings());
-        login = process.platform === 'win32' && result.openAtLogin ? result.executableWillLaunchAtLogin : result.openAtLogin;
-        if (process.platform === 'darwin' && result.status === 'requires-approval') {
-          loginError = '需在 macOS「系统设置 → 登录项」内允许';
-        }
-      } catch { loginError = '无法读取系统登录项'; }
+        const state = readLoginItem();
+        login = state.enabled;
+        loginNotice = state.notice;
+      } catch { loginNotice = '无法读取系统登录项'; }
     }
     const recover = supported && allowsRecovery(config);
     const status = !supported ? '仅支持 Windows 和 macOS 安装版' : failed ? '崩溃恢复助手不可用' :
@@ -118,7 +128,13 @@ export function createPetLifecycle(app: App) {
         click: item => {
           try {
             loginError = '';
-            app.setLoginItemSettings({ ...loginSettings(), openAtLogin: item.checked });
+            const enabled = item.checked;
+            app.setLoginItemSettings({
+              ...loginOptions(), openAtLogin: enabled,
+              ...(process.platform === 'win32' ? { name: windowsStartupName, enabled } : {}),
+            });
+            const state = readLoginItem();
+            if (enabled !== state.enabled && !state.notice) loginError = '系统未确认自启设置，请在系统启动应用中检查';
           } catch { loginError = '无法修改系统登录项'; }
           finally { refresh?.(); }
         } },
@@ -131,7 +147,7 @@ export function createPetLifecycle(app: App) {
           } catch { recoveryError = '无法保存崩溃恢复设置'; }
           finally { refresh?.(); }
         } },
-      ...[loginError, recoveryError, status, prior].filter(Boolean).map(label => ({label, enabled: false}))
+      ...[loginError || loginNotice, recoveryError, status, prior].filter(Boolean).map(label => ({label, enabled: false}))
     ] }];
   }
   return { start, stop, menuItems };

@@ -65,7 +65,7 @@ export type GroupInvitation = {
   status: string; createdAt: string; expiresAt: string
 }
 export type GroupInviteResult = { results: Array<{ userId: string; status: string; invitationId?: string }> }
-export type ChatFriends = { friendProfiles?: boolean; groupInvitations?: GroupInvitation[]; code: string; friendships: ChatFriend[]; requests: ChatFriendRequest[]; groups?: ChatGroup[]; legacy?: boolean; interactions?: boolean; pushVersion?: number; mentionsVersion?: number }
+export type ChatFriends = { friendProfiles?: boolean; groupInvitations?: GroupInvitation[]; code: string; friendships: ChatFriend[]; requests: ChatFriendRequest[]; groups?: ChatGroup[]; legacy?: boolean; interactions?: boolean; pushVersion?: number; mentionsVersion?: number; personalReminderVersion?: number }
 export const isGroupChatId = (value: unknown): value is string => typeof value === 'string' && /^pet-group:[a-f0-9]{24}$/.test(value)
 export type ChatPoll = ChatPage & { sync?: { cursor: number; reset: boolean; more: boolean; messages: ChatMessage[]; directory?: boolean; social?: boolean }; conversations?: ChatConversation[]; incomingRequests?: string[]; unread: boolean; serverTime: number; recentReminders?: ChatMessage[]; recentHearts?: ChatMessage[]; recentKnocks?: ChatMessage[]; recentConfirmations?: ChatMessage[] }
 export function chatActionsForPoll(data: ChatPoll) {
@@ -569,14 +569,6 @@ export function createPetChat(options: {
       options.onUnread(false)
       schedule(0)
     },
-    quickReminders: (conversationId?: string) => result(async () => {
-      try {
-        return await api<{ items: Array<{ id: string; label: string; text: string; order: number }> }>(conversationId ? '?conversationId=' + encodeURIComponent(conversationId) : '', undefined, undefined, '/quick-reminders')
-      } catch (error) {
-        if (error instanceof ChatError && [404, 405].includes(error.status)) return { items: [], legacy: true }
-        throw error
-      }
-    }),
     friends: (force = false) => result(async () => {
       if (!options.getToken()) throw new ChatError('请先登录桌宠账号。', 401)
       const saved = cache?.get()

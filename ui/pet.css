@@ -1,3 +1,9 @@
+/* 桌宠窗口是固定尺寸透明浮层，阴影和动作超出边缘时不能生成原生滚动条。 */
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
 body {
   align-items: center;
   display: flex;
@@ -127,25 +133,6 @@ canvas:active {
   right: 13px;
   top: 4px;
   width: 7px;
-}
-
-#pet-heart-feedback {
-  background: #fff8ee;
-  border: 1px solid #eac9a7;
-  border-radius: 999px;
-  bottom: 49px;
-  color: #753b23;
-  font: 12px/1.4 system-ui, sans-serif;
-  left: 50%;
-  max-width: 128px;
-  overflow: hidden;
-  padding: 3px 8px;
-  pointer-events: none;
-  position: absolute;
-  text-overflow: ellipsis;
-  transform: translateX(-50%);
-  white-space: nowrap;
-  z-index: 2;
 }
 
 #incoming-heart-effect {

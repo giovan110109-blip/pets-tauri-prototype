@@ -63,14 +63,16 @@ const groupManage = document.querySelector('#group-manage')
 const quickReminders = document.querySelector('.quick-reminders')
 let groupTarget
 let groupBusy = false
-const presets = new Map()
-const builtinPresets = new Map([['water', '喝水'], ['stretch', '伸展'], ['look-away', '休息眼睛'], ['lunch', '吃饭'], ['end-of-day', '下班']])
+const builtinPresets = new Map([['water', ['喝水', '喝水啦']], ['stretch', ['伸展', '起来动一动啦']],
+  ['look-away', ['休息眼睛', '休息一下眼睛']], ['lunch', ['吃饭', '去吃饭啦']], ['end-of-day', ['下班', '准备下班啦']]])
 const quickDialog = document.querySelector('#quick-dialog')
 const quickOptions = document.querySelector('#quick-options')
-const preferenceKey = 'pets-quick-reminder-presets-v1'
-let quickPreference = sanitizeQuickPrefs()
-try { quickPreference = sanitizeQuickPrefs(JSON.parse(localStorage.getItem(preferenceKey))) } catch {}
-let quickLoad = 0
+const quickEditor = document.querySelector('#quick-editor')
+const quickFeedback = document.querySelector('#quick-feedback')
+let quickPreference = defaultQuickPrefs()
+let quickDraft
+let quickSaving = false
+const QUICK_MAX = 24
 let selection = 0
 let selected
 let friends
@@ -756,7 +758,6 @@ function switchConversation(entry, force = false) {
   updateView()
   restorePendingReminders()
   if (entry || friends?.legacy) void loadHistory()
-  void loadQuickReminders(true)
 }
 
 function row(personNode, ...controls) {
@@ -911,6 +912,7 @@ function renderContacts() {
 }
 
 function toggleReminders(show) {
+  if (show) renderQuickSelection()
   if (!show && !quickReminders.hidden && quickReminders.contains(document.activeElement) && !reminderToggle.hidden) {
     reminderToggle.focus({ preventScroll: true })
   }
@@ -1102,7 +1104,7 @@ function stageReminder(item, key, value, existing) {
   const draft = existing ?? pendingReminders.get(id) ?? {
     item, key, value,
     message: { id, conversationId: item.conversationId, createdAt: new Date().toISOString(), sender: 'pet',
-      kind: 'reminder', localDelivery: true, text: value.label || builtinPresets.get(value.preset) || '快捷提醒' },
+      kind: 'reminder', localDelivery: true, text: value.text || builtinPresets.get(value.preset)?.[1] || value.label || '快捷提醒' },
   }
   draft.error = undefined
   pendingReminders.set(id, draft)
@@ -1119,7 +1121,7 @@ async function sendCurrent(value, retry) {
   if (retry && (retry.item.conversationId !== selected?.conversationId ||
       pendingReminders.get(retry.message.id) !== retry || !retry.error)) return
   const { key, item } = retry ?? savedDraft(selected?.conversationId, 'chat',
-    value.kind === 'reminder' ? { kind: 'reminder', ...(value.reminderId ? { reminderId: value.reminderId } : { preset: value.preset }) } : value)
+    value.kind === 'reminder' ? { kind: 'reminder', ...(value.preset ? { preset: value.preset } : { text: value.text }) } : value)
   const recipient = conversationLabel(selected)
   sending = true
   enableSend()
@@ -1153,7 +1155,6 @@ async function sendCurrent(value, retry) {
     if (!sameConversation) return
     if (!result.ok) {
       if (!draft) showError('未能发给' + recipient + '：' + result.message)
-      if (value.reminderId) void loadQuickReminders()
       if (!friends?.legacy) void refreshFriends()
       return
     }
@@ -1175,72 +1176,105 @@ async function sendCurrent(value, retry) {
   }
 }
 
-function sanitizeQuickPrefs(value) {
-  const keys = [...builtinPresets.keys()]
-  const clean = (items) => Array.isArray(items) ? [...new Set(items.filter((id) => builtinPresets.has(id)))] : []
-  return {
-    order: [...new Set([...clean(value?.order), ...keys])],
-    hidden: clean(value?.hidden),
-  }
+function defaultQuickPrefs() {
+  return [...builtinPresets].map(([id, [title, text]]) => ({ id, title, text, enabled: true }))
 }
 
 function renderQuickSelection() {
   const focused = presetOptions.contains(document.activeElement) ? document.activeElement.dataset.preset : undefined
-  const visible = quickPreference.order.filter((id) => !quickPreference.hidden.includes(id))
-  const choices = [...visible.map((id) => [id, builtinPresets.get(id), { preset: id }]),
-    ...Array.from(presets, ([id, item]) => [id, item.label, { reminderId: id }])]
-  const buttons = choices.map(([id, title, value]) => {
-    const button = document.createElement('button')
-    button.type = 'button'
-    button.dataset.preset = id
-    button.textContent = title
-    button.title = title
-    button.addEventListener('click', () => {
-      if (quickReminders.hidden || !canSend() || sending || mode || isGroup(selected)) return
+  const choices = quickPreference.filter((row) => row.enabled)
+  const personalSupported = friends?.personalReminderVersion === 1
+  let limited = false
+  const buttons = choices.map(({ id, title, text }) => {
+    const builtin = builtinPresets.get(id)?.[1] === text
+    const control = document.createElement('button')
+    control.type = 'button'
+    control.dataset.preset = id
+    control.textContent = title
+    control.title = text
+    control.disabled = !builtin && !personalSupported
+    limited ||= control.disabled
+    control.addEventListener('click', () => {
+      if (quickReminders.hidden || !canSend() || sending || mode || isGroup(selected) ||
+          (!builtin && friends?.personalReminderVersion !== 1)) return
       toggleReminders(false)
-      void sendCurrent({ kind: 'reminder', ...value, label: title })
+      void sendCurrent({ kind: 'reminder', ...(builtin ? { preset: id } : { text }), label: title })
     })
-    return button
+    return control
   })
   presetOptions.replaceChildren(...buttons)
   presetEmpty.hidden = buttons.length > 0
-  if (focused) (buttons.find((button) => button.dataset.preset === focused) ?? buttons[0] ?? quickSettings).focus({ preventScroll: true })
+  document.querySelector('#preset-limited').hidden = !limited
+  if (focused) (buttons.find((item) => item.dataset.preset === focused && !item.disabled) ??
+    buttons.find((item) => !item.disabled) ?? quickSettings).focus({ preventScroll: true })
 }
 
-function updateQuickPreference(value) {
-  quickPreference = sanitizeQuickPrefs(value)
-  try { localStorage.setItem(preferenceKey, JSON.stringify(quickPreference)) } catch {}
-  renderQuickSelection()
-  renderQuickSettings()
+function setQuickFeedback(note = '') {
+  quickFeedback.hidden = !note
+  quickFeedback.textContent = note
 }
 
-function renderQuickSettings() {
+function enableQuickEditor() {
+  document.querySelector('#quick-add').disabled = quickSaving || quickDraft?.length >= QUICK_MAX
+  document.querySelector('#quick-save').disabled = document.querySelector('#quick-close').disabled =
+    document.querySelector('#quick-reset').disabled = quickSaving
+  quickOptions.inert = quickSaving
+}
+
+function renderQuickSettings(focusIndex, focusControl = 'title') {
   quickOptions.replaceChildren()
-  quickPreference.order.forEach((id, index) => {
-    const label = document.createElement('label')
+  quickDraft.forEach((item, index) => {
+    const card = document.createElement('div')
+    card.className = 'quick-card'
+    const field = (labelText, key, length) => {
+      const label = document.createElement('label')
+      const input = document.createElement('input')
+      input.type = 'text'
+      input.value = item[key]
+      input.required = true
+      input.maxLength = length
+      input.dataset.control = key
+      input.addEventListener('input', () => { item[key] = input.value; setQuickFeedback() })
+      label.append(labelText, input)
+      return label
+    }
+    const actions = document.createElement('div')
+    actions.className = 'quick-card-actions'
+    const enabledLabel = document.createElement('label')
     const checkbox = document.createElement('input')
     checkbox.type = 'checkbox'
-    checkbox.checked = !quickPreference.hidden.includes(id)
-    checkbox.addEventListener('change', () => {
-      updateQuickPreference({ ...quickPreference, hidden: checkbox.checked
-        ? quickPreference.hidden.filter((entry) => entry !== id) : [...quickPreference.hidden, id] })
-      quickOptions.children[index]?.querySelector('input')?.focus()
-    })
-    label.append(checkbox, builtinPresets.get(id))
-    const move = (position) => {
-      const next = [...quickPreference.order]
-      ;[next[index], next[position]] = [next[position], next[index]]
-      updateQuickPreference({ ...quickPreference, order: next })
-      quickOptions.children[position]?.querySelector('input')?.focus()
+    checkbox.checked = item.enabled
+    checkbox.addEventListener('change', () => { item.enabled = checkbox.checked; setQuickFeedback() })
+    enabledLabel.append(checkbox, '启用')
+    const move = (position, control) => {
+      const [entry] = quickDraft.splice(index, 1)
+      quickDraft.splice(position, 0, entry)
+      renderQuickSettings(position, control)
     }
-    const up = button('上移', () => move(index - 1))
-    up.disabled = index === 0
-    up.setAttribute('aria-label', builtinPresets.get(id) + '上移')
-    const down = button('下移', () => move(index + 1))
-    down.disabled = index === quickPreference.order.length - 1
-    down.setAttribute('aria-label', builtinPresets.get(id) + '下移')
-    quickOptions.append(row(label, up, down))
+    const control = (label, key, run, disabled = false) => {
+      const b = button(label, run)
+      b.dataset.control = key
+      b.setAttribute('aria-label', label + (item.title.trim() || '提醒') + '（第 ' + (index + 1) + ' 项）')
+      b.disabled = disabled
+      return b
+    }
+    actions.append(enabledLabel,
+      control('上移', 'up', () => move(index - 1, 'up'), index === 0),
+      control('下移', 'down', () => move(index + 1, 'down'), index === quickDraft.length - 1),
+      control('移除', 'remove', () => {
+        quickDraft.splice(index, 1)
+        renderQuickSettings(Math.min(index, quickDraft.length - 1))
+      }))
+    card.append(field('按钮名称', 'title', 24), field('发送文字', 'text', 100), actions)
+    quickOptions.append(card)
   })
+  enableQuickEditor()
+  if (focusIndex !== undefined) {
+    const focus = quickOptions.children[focusIndex]
+    const control = focus?.querySelector('[data-control="' + focusControl + '"]:not(:disabled)') ??
+      focus?.querySelector('[data-control="title"]')
+    ;(control ?? document.querySelector('#quick-add')).focus()
+  }
 }
 
 function groupNote(message = '') {
@@ -1399,29 +1433,65 @@ document.querySelector('#group-close').addEventListener('click', () => { if (!gr
 groupDialog.addEventListener('cancel', (event) => { if (groupBusy) event.preventDefault() })
 groupDialog.addEventListener('close', scheduleMarkRead)
 
-let lastQuickRefresh = 0
-async function loadQuickReminders(reset = false) {
-  const scope = ++quickLoad
-  const id = selected?.conversationId
-  lastQuickRefresh = Date.now()
-  if (reset) { presets.clear(); renderQuickSelection() }
-  if (isGroup(selected) || (!id && !friends?.legacy)) return
-  const result = await window.pet.chatQuickReminders?.(id)
-  if (scope !== quickLoad || !result?.ok || result.data.legacy || !Array.isArray(result.data.items)) return
-  const next = result.data.items.filter((entry) =>
-    typeof entry.id === 'string' && typeof entry.label === 'string' && !builtinPresets.has(entry.id))
-  if (JSON.stringify(next) === JSON.stringify([...presets.values()])) return
-  presets.clear()
-  for (const entry of next) presets.set(entry.id, entry)
-  renderQuickSelection()
+async function loadQuickReminders() {
+  if (!window.pet.chatQuickReminders) return
+  try {
+    const result = await window.pet.chatQuickReminders()
+    if (!result?.ok || !Array.isArray(result.data)) return
+    quickPreference = result.data
+    renderQuickSelection()
+  } catch { /* 本地文件不可用时仍可使用默认提醒。 */ }
 }
 
 quickSettings.addEventListener('click', () => {
+  quickDraft = quickPreference.map((item) => ({ ...item }))
+  setQuickFeedback()
   renderQuickSettings()
   quickDialog.showModal()
 })
-document.querySelector('#quick-close').addEventListener('click', () => quickDialog.close())
-document.querySelector('#quick-reset').addEventListener('click', () => updateQuickPreference(undefined))
+document.querySelector('#quick-close').addEventListener('click', () => { if (!quickSaving) quickDialog.close() })
+quickDialog.addEventListener('cancel', (event) => { if (quickSaving) event.preventDefault() })
+quickDialog.addEventListener('close', () => {
+  quickDraft = undefined
+  const openControl = quickReminders.hidden ? reminderToggle : quickSettings
+  openControl.focus({ preventScroll: true })
+})
+document.querySelector('#quick-add').addEventListener('click', () => {
+  if (!quickDraft || quickSaving || quickDraft.length >= QUICK_MAX) return
+  quickDraft.push({ id: 'custom-' + crypto.randomUUID(), title: '', text: '', enabled: true })
+  renderQuickSettings(quickDraft.length - 1)
+})
+document.querySelector('#quick-reset').addEventListener('click', () => {
+  if (quickSaving) return
+  quickDraft = defaultQuickPrefs()
+  renderQuickSettings()
+  setQuickFeedback()
+})
+quickEditor.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  if (!quickDraft || quickSaving) return
+  const items = quickDraft.map((row) => ({ ...row, title: row.title.trim(), text: row.text.trim() }))
+  if (items.some((row) => !row.title || !row.text)) {
+    setQuickFeedback('请填写每条提醒的名称和发送文字。')
+    return
+  }
+  quickSaving = true
+  enableQuickEditor()
+  setQuickFeedback()
+  try {
+    const result = await window.pet.saveChatQuickReminders(items)
+    if (!result?.ok || !Array.isArray(result.data)) throw new Error(result?.message || '未能保存本机提醒，请重试。')
+    quickPreference = result.data
+    renderQuickSelection()
+    quickDialog.close()
+  } catch (error) {
+    setQuickFeedback(error.message || '未能保存本机提醒，请重试。')
+  } finally {
+    quickSaving = false
+    enableQuickEditor()
+    if (quickDialog.open) document.querySelector('#quick-save').focus()
+  }
+})
 
 window.pet.onChatSyncReset?.(() => { if (!mode) void loadHistory(undefined, true, true) })
 window.pet.onChatConfirmations?.((items) => {
@@ -1451,7 +1521,6 @@ window.pet.onChatConversations?.((items) => {
     const group = items.find((row) => row.conversationId === selected.conversationId)
     if (Number.isSafeInteger(group?.latestSeq) && group.latestSeq > lastGroupSeq()) void loadHistory(undefined, true, true)
   }
-  if (selected && Date.now() - lastQuickRefresh >= 30_000) void loadQuickReminders()
 })
 window.pet.onChatDirectoryChanged?.(() => { if (!contactBusy && !groupBusy) void refreshFriends() })
 window.pet.onProfileChanged?.(() => {
@@ -1468,7 +1537,7 @@ window.pet.onChatMode?.((view) => {
   }
 })
 document.addEventListener('visibilitychange', scheduleMarkRead)
-window.addEventListener('focus', () => { scheduleMarkRead(); if (selected) void loadQuickReminders() })
+window.addEventListener('focus', scheduleMarkRead)
 conversation.addEventListener('scroll', scheduleMarkRead, { passive: true })
 document.querySelector('#close').addEventListener('click', () => window.pet.closeChat())
 contactsOpen.addEventListener('click', () => void setMode('contacts'))
@@ -1488,7 +1557,7 @@ addContact.addEventListener('click', () => {
 reminderToggle.addEventListener('click', () => {
   const open = quickReminders.hidden
   toggleReminders(open)
-  if (open) (presetOptions.querySelector('button') ?? quickSettings).focus({ preventScroll: true })
+  if (open) (presetOptions.querySelector('button:not(:disabled)') ?? quickSettings).focus({ preventScroll: true })
 })
 document.addEventListener('pointerdown', (event) => {
   if (quickReminders.hidden || quickDialog.open || event.composedPath().includes(reminderToggle) ||
@@ -1513,7 +1582,7 @@ quickReminders.addEventListener('keydown', (event) => {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
   if (!keys.includes(event.key)) return
   event.preventDefault()
-  const items = [...presetOptions.querySelectorAll('button'), quickSettings]
+  const items = [...presetOptions.querySelectorAll('button:not(:disabled)'), quickSettings]
   const current = items.indexOf(document.activeElement)
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
     (current + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
@@ -1548,3 +1617,4 @@ if (window.pet.socialCapabilities) void window.pet.socialCapabilities().then((ca
   updateView()
 }).catch(() => {})
 renderQuickSelection()
+void loadQuickReminders()

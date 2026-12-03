@@ -74,6 +74,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     setContextMenu(menu) { this.menu = menu }
   }
   const sent = []
+  const externalPages = []
   let chatOptions
   let cooldownResult
   const chat = {
@@ -84,6 +85,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   }
   const electron = {
     app, BrowserWindow: Window, Tray,
+    shell: { openExternal: async (url) => { externalPages.push(url) } },
     dialog: { async showMessageBox(_, opts) { dialogCalls.push(opts) } },
     Menu: { buildFromTemplate: (m) => m }, nativeImage: { createFromPath: () => ({ resize: () => ({}) }) },
     ipcMain: { on: listeners.on.bind(listeners), handle: (name, fn) => handlers.set(name, fn) },
@@ -107,13 +109,12 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
       getToken: () => currentAccount ? 'fixture-token' : undefined,
       getAccount: () => currentAccount, verify: async () => {}, dispose() {},
       logout: () => { currentAccount = undefined; changed() },
-      login: async () => { currentAccount = owner; changed(); return true },
+      login: async (username) => { currentAccount = username === 'fixture-other' ? { ...owner, id: bid } : owner; changed(); return true },
     }) },
     './pet-lifecycle': { createPetLifecycle: () => ({ start: async () => false, stop() {}, menuItems: () => [] }) },
     './official-actions': { createOfficialActions: () => ({ reportRole: async () => {}, clear() {} }) },
     './updates': { createWindowsUpdater: () => ({ menu() {}, dispose() {}, accessChanged() {} }) },
     './typing': { watchTyping: () => () => {} },
-    './reminder-config': { readReminderConfig: () => undefined, fetchReminderConfig: async () => undefined },
     './pet-chat': {
       chatPresets: { water: '喝水' }, createPetChat: (opts) => { chatOptions = opts; return chat }, createTextMessageNudge, chatActionsForPoll, isChatMessageId: () => true, isGroupChatId: (id) => typeof id === 'string' && /^pet-group:[a-f0-9]{24}$/.test(id), chatActionTimeLeft,
       createReceivedHeartQueue,
@@ -214,7 +215,8 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   const reply = await write(pet.event(), heart)
   assert.equal(sent.length, 1)
   assert.equal(sent[0].conversationId, friends[0].conversationId)
-  assert.match(reply.message, /已发给.*好友 B/)
+  assert.equal(reply.ok, true)
+  assert.equal(reply.message, undefined, 'desktop heart does not produce visible success prose')
   assert.equal(dialogCalls.length, 0)
   friends = [makeFriend(bid,'好友 B')]
   cooldownResult = {ok:false, message:'发送太快了，请等 3 秒再试。', retryAfterSeconds:3}
@@ -235,22 +237,52 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     reopened = windows.findLast((window) => window.name === 'chat.html')
     assert.equal(chatModes.at(-1), view)
   }
-  const features = ['桌宠聊天', '角色选择…', '动作']
+  const reminderMenu = '我的定时提醒…'
+  tray.menu.find((item) => item.label === reminderMenu).click()
+  await wait()
+  const personal = windows.findLast((window) => window.name === 'personal-reminders.html')
+  const readLocal = handlers.get('pet:personal-reminders-list')
+  const saveLocal = handlers.get('pet:personal-reminders-save')
+  assert.equal(readLocal(personal.event()).rules.length, 6)
+  assert.equal(saveLocal(pet.event(), []).ok, false, 'other desktop windows cannot edit reminders')
+  assert.equal(saveLocal(personal.event(), [null]).ok, false, 'invalid snapshots are rejected')
+  assert.equal(saveLocal(personal.event(), []).ok, true)
+  assert.equal(readLocal(personal.event()).rules.length, 0, 'an empty list explicitly silences all personal reminders')
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).accounts[aid].localReminderRules, [])
+  const features = ['桌宠聊天', '角色选择…', '动作', reminderMenu]
   const labels = () => tray.menu.map((item) => item.label)
   assert.ok(features.every((label) => labels().includes(label)))
   const staleMenu = tray.menu
   staleMenu.find((item) => item.label?.startsWith('账号 · ')).submenu.find((item) => item.label === '退出登录').click()
   assert.ok(features.every((label) => !labels().includes(label)))
+  const menuLabels = labels()
+  const aboutIndex = menuLabels.indexOf('关于醒酒器')
+  assert.equal(aboutIndex, menuLabels.indexOf('退出') - 1)
+  assert.deepEqual(externalPages, [], 'building menu does not open the site')
+  tray.menu[aboutIndex].click()
+  assert.deepEqual(externalPages, ['https://www.giovan.cn'])
+
   const beforeGuestClick = windows.length
   staleMenu.find((item) => item.label === '角色选择…').click()
   staleMenu.find((item) => item.label === '动作').submenu.find((item) => item.label === '打开动作库…').click()
   staleMenu.find((item) => item.label === '桌宠聊天').click()
+  staleMenu.find((item) => item.label === reminderMenu).click()
+  assert.equal(readLocal(personal.event()).ok, false, 'logged-out windows lose access')
   assert.equal(windows.length, beforeGuestClick, 'old native menu items cannot reopen gated windows')
   tray.menu.find((item) => item.label === '登录桌宠账号…').click()
   await wait()
   const loginWindow = windows.findLast((window) => window.name === 'account.html')
   assert.equal((await handlers.get('pet:login')(loginWindow.event(), 'fixture', 'fixture-password')).ok, true)
   assert.ok(features.every((label) => labels().includes(label)), 'logged-in features return immediately')
+  tray.menu.find((item) => item.label === reminderMenu).click()
+  await wait()
+  assert.equal(readLocal(windows.findLast((window) => window.name === 'personal-reminders.html').event()).rules.length, 0)
+  assert.equal((await handlers.get('pet:login')(loginWindow.event(), 'fixture-other', 'fixture-password')).ok, true)
+  assert.equal(saveLocal(personal.event(), []).ok, false, 'the previous account window cannot submit after switching')
+  tray.menu.find((item) => item.label === reminderMenu).click()
+  await wait()
+  assert.equal(readLocal(windows.findLast((window) => window.name === 'personal-reminders.html').event()).rules.length, 6)
+
 
   app.emit('before-quit')
 

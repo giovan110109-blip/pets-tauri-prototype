@@ -11,6 +11,7 @@
   --soft: #f8e6dc;
   --muted: #725e51;
   --error: #a12637;
+  --success: #356147;
   --hero: radial-gradient(ellipse at center, #fff5e3, #efddc8);
 }
 @media (prefers-color-scheme: dark) {
@@ -25,6 +26,7 @@
     --soft: #492d24;
     --muted: #d3b8a7;
     --error: #ffa0aa;
+    --success: #a8dab9;
     --hero: radial-gradient(ellipse at center, #4a3527, #3d2c23);
   }
 }
@@ -32,14 +34,15 @@
 [hidden] { display: none !important; }
 body { display: flow-root; margin: 0; height: 100vh; overflow: hidden; background: transparent; }
 .role-shell {
-  display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden;
+  display: grid; grid-template-rows: auto auto minmax(0, 1fr); overflow: hidden;
   height: calc(100vh - 10px); margin: 5px;
   border: 1px solid var(--frame); border-radius: 19px; background: var(--paper);
   box-shadow: 0 2px 5px #42241630;
 }
 header { display: flex; justify-content: space-between; padding: 9px 13px; align-items: center; border-bottom: 1px solid var(--edge); -webkit-app-region: drag; }
-.window-title { display: flex; align-items: center; gap: 8px; }
-.window-title img { display: block; object-fit: contain; border-radius: 8px; }
+.window-title { display: flex; align-items: center; min-width: 0; gap: 9px; }
+.window-title img { display: block; flex: none; width: clamp(68px, 22vw, 88px); height: auto; }
+.window-title h1, header #close { flex: none; }
 h1, h2, p { margin: 0; }
 h1 { font-size: 15px; font-weight: 720; }
 h2 { font-size: 13px; }
@@ -60,7 +63,20 @@ button:disabled { cursor: default; }
 #close:hover { color: var(--accent); background: var(--soft); }
 .status { margin: 8px 0; color: var(--muted); }
 .status:empty { display: none; }
-.status[data-error="true"] { color: var(--error); }
+.operation-status {
+  display: flex; align-items: center; gap: 8px; margin: 8px 16px 0; padding: 7px 9px;
+  border: 1px solid var(--edge); border-radius: 9px; background: var(--card);
+  color: var(--muted); overflow-wrap: anywhere;
+}
+.operation-status:not([data-state]) { height: 0; padding: 0; margin: 0; border: 0; overflow: hidden; }
+.operation-status[data-state="error"] { color: var(--error); }
+.operation-status[data-state="success"] { color: var(--success); }
+.operation-status[data-state="pending"]::before {
+  content: ""; flex: 0 0 13px; height: 13px; border: 2px solid var(--edge);
+  border-top-color: var(--accent); border-radius: 50%; animation: role-progress 750ms linear infinite;
+}
+@keyframes role-progress { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .operation-status::before { animation: none !important; } }
 ul { margin: 9px 0 0; padding: 0; list-style: none; }
 #roles { display: grid; gap: 7px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #roles li { min-width: 0; }
@@ -74,8 +90,16 @@ button[aria-pressed="true"] .badge { color: var(--accent); }
 #selected-actions { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; border-color: transparent; background: transparent; font-weight: 650; }
 #selected-actions:hover { color: var(--accent); background: var(--soft); }
 .cloud-help { margin-top: 5px; color: var(--muted); font-size: 11px; }
+.skill-link { padding: 2px 4px; color: var(--accent); font-weight: 650; background: transparent; border-color: transparent; }
+.skill-link:hover:not(:disabled) { border-color: transparent; text-decoration: underline; }
 .cloud-library { border-top: 1px solid var(--edge); margin-top: 10px; padding-top: 12px; }
 #cloud-roles { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 8px; }
 #cloud-roles > li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; background: var(--card); border: 1px solid var(--edge); border-radius: 11px; }
+#cloud-roles > li > .name { flex: 1; }
+.cloud-thumbnail {
+  display: grid; place-items: center; flex: 0 0 36px; height: 36px;
+  background: var(--soft); color: var(--muted); border-radius: 9px; overflow: hidden;
+}
+.cloud-thumbnail img { display: block; width: 100%; height: 100%; object-fit: contain; }
 #cloud-roles > li > button { width: auto; padding: 4px 9px; flex: none; }
 @media (max-width: 300px) { #roles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

@@ -1,11 +1,10 @@
-import { PRODUCTION_ORIGIN } from './backend-config'
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
-const MOTIONS = [
+export const REMINDER_MOTIONS = [
   'wave', 'water', 'stretch', 'look-away', 'lunch', 'end-of-day',
   'missYou', 'loveYou', 'hug', 'cheer', 'shy', 'think', 'jump', 'lookAround', 'typing',
 ] as const
 
-export type ReminderMotion = typeof MOTIONS[number]
+export type ReminderMotion = typeof REMINDER_MOTIONS[number]
 type Schedule = { kind: 'default' }
   | { kind: 'once'; at: string }
   | { kind: 'fixed'; days: number[]; times: string[] }
@@ -21,15 +20,23 @@ export type ReminderRule = {
 }
 export type ReminderConfig = { revision: number; rules: ReminderRule[] }
 
+export const MAX_LOCAL_REMINDER_RULES = 27
+
 export function readReminderConfig(value: unknown): ReminderConfig | undefined {
   const config = value as Partial<ReminderConfig> | null
-  if (!config || typeof config.revision !== 'number' || !Number.isSafeInteger(config.revision) || config.revision < 0 ||
-    !Array.isArray(config.rules) || config.rules.length > 24 || (config.revision === 0 && config.rules.length)) return
+  if (!config || typeof config.revision !== 'number' || !Number.isSafeInteger(config.revision) || config.revision < 0) return
+  const rules = readReminderRules(config.rules)
+  if (!rules || rules.length > 24 || (config.revision === 0 && rules.length)) return
+  return { revision: config.revision, rules }
+}
 
+export function readReminderRules(value: unknown): ReminderRule[] | undefined {
+  if (!Array.isArray(value) || value.length > MAX_LOCAL_REMINDER_RULES) return
+  const rules = value as ReminderRule[]
   const ids = new Set<string>()
-  for (const rule of config.rules) {
+  for (const rule of rules) {
     if (!rule || typeof rule.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(rule.id) || ids.has(rule.id) ||
-      typeof rule.enabled !== 'boolean' || !MOTIONS.includes(rule.motion) ||
+      typeof rule.enabled !== 'boolean' || !REMINDER_MOTIONS.includes(rule.motion) ||
       typeof rule.title !== 'string' || !rule.title.trim() || rule.title.length > 24 ||
       typeof rule.body !== 'string' || !rule.body.trim() || rule.body.length > 100) return
     ids.add(rule.id)
@@ -52,24 +59,12 @@ export function readReminderConfig(value: unknown): ReminderConfig | undefined {
         !Number.isInteger(schedule.every) || schedule.every < 15 || schedule.every > 720) return
     } else return
   }
-  return { revision: config.revision, rules: config.rules }
-}
-
-export class ReminderAccessError extends Error {}
-
-export async function fetchReminderConfig(token: string, signal: AbortSignal, origin = PRODUCTION_ORIGIN) {
-  const response = await fetch(`${origin}/api/pets/reminders?motionVersion=3`, {
-    redirect: 'error', cache: 'no-store',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
-    headers: { Authorization: `Bearer ${token}`, 'x-request-timestamp': String(Date.now()) },
-  })
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {})
-    if (response.status === 401 || response.status === 403) throw new ReminderAccessError('提醒同步权限已失效')
-    throw new Error(`提醒配置请求失败（${response.status}）`)
-  }
-  const result = await response.json()
-  const config = result?.success === true && readReminderConfig(result.data)
-  if (!config) throw new Error('提醒配置响应无效')
-  return config
+  // 不保存或转发渲染器额外提交的字段。
+  return rules.map(({ id, title, body, enabled, motion, schedule }) => ({
+    id, title: title.trim(), body: body.trim(), enabled, motion,
+    schedule: schedule.kind === 'default' ? { kind: 'default' } :
+      schedule.kind === 'once' ? { kind: 'once', at: schedule.at } :
+      schedule.kind === 'fixed' ? { kind: 'fixed', days: [...new Set(schedule.days)], times: [...new Set(schedule.times)].sort() } :
+      { kind: 'interval', days: [...new Set(schedule.days)], start: schedule.start, end: schedule.end, every: schedule.every },
+  }))
 }

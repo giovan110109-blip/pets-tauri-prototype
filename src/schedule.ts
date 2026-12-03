@@ -57,10 +57,25 @@ function activitiesForDay(day: string, weekday: number): readonly ScheduledRemin
   return [...waterReminders, ...activities.filter((reminder) => reminder.id !== WATER_REMINDER.id)]
 }
 
+// 迁移旧版缓存时保留原账户的额外规则，同时让以前硬编码的晨间／午餐／下班提醒也能编辑。
+export function initialPersonalReminderRules(legacy?: readonly ReminderRule[]): ReminderRule[] {
+  // 旧配置允许自定义 ID；发生冲突时另给原内置规则一个 ID，不覆盖用户的时间表。
+  const used = new Set(legacy?.map((row) => row.id))
+  const baseline = REMINDERS.map(({ id, time, ...reminder }): ReminderRule => {
+    while (used.has(id)) id = 'base-' + id
+    used.add(id)
+    return { id, ...reminder, enabled: true, schedule: { kind: 'fixed', days: [0, 1, 2, 3, 4, 5, 6], times: [time] } }
+  })
+  return [...baseline, ...(legacy ?? ACTIVITY_REMINDERS.map((row) => ({
+    ...row, enabled: true, schedule: { kind: 'default' } as const,
+  })))]
+}
+
 const minutesOfDay = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3))
 
 export function getDueReminders(now: number, lastCheck: number, shown: readonly string[], extras: {
   rules: readonly ReminderRule[] | null; lastCheck: number; effectiveAt: number
+  replaceBuiltins?: boolean; onceEffectiveAt?: number
 } | null) {
   const floorToMinute = (time: number) => Math.floor(Math.min(time, now) / MINUTE) * MINUTE
   const localStart = floorToMinute(lastCheck)
@@ -82,7 +97,7 @@ export function getDueReminders(now: number, lastCheck: number, shown: readonly 
     const local = new Date(minute)
     const day = [local.getFullYear(), local.getMonth() + 1, local.getDate()].join('-')
     const time = formatTime(local.getHours(), local.getMinutes())
-    if (minute >= localStart) {
+    if (minute >= localStart && !extras?.replaceBuiltins) {
       for (const reminder of REMINDERS) {
         if (reminder.time === time) add(reminder, `${day}/${reminder.id}`, minute)
       }
@@ -110,8 +125,13 @@ export function getDueReminders(now: number, lastCheck: number, shown: readonly 
         ? schedule.times.includes(time)
         : time >= schedule.start && time <= schedule.end &&
           (minutesOfDay(time) - minutesOfDay(schedule.start)) % schedule.every === 0
-      if (matches) add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time },
-        `${day}/remote/${rule.id}/${time}`, minute, true)
+      if (matches) {
+        const baseline = extras?.replaceBuiltins && REMINDERS.find((reminder) => reminder.time === time &&
+          rule.id.replace(/^(base-)+/, '') === reminder.id)
+        // 与旧版原始时间一致的内置提醒沿用已展示标记，避免升级后同一分钟重复提醒。
+        const key = baseline ? `${day}/${baseline.id}` : `${day}/remote/${rule.id}/${time}`
+        add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time }, key, minute, true)
+      }
     }
   }
 
@@ -120,7 +140,7 @@ export function getDueReminders(now: number, lastCheck: number, shown: readonly 
     if (rule.schedule.kind !== 'once') continue
     const at = new Date(rule.schedule.at)
     const expiresAt = at.getTime() + CATCH_UP
-    if (now < at.getTime() || now >= expiresAt) continue
+    if (now < at.getTime() || now >= expiresAt || at.getTime() < (extras?.onceEffectiveAt ?? 0)) continue
     const time = formatTime(at.getHours(), at.getMinutes())
     add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time },
       `once/${rule.id}/${rule.schedule.at}`, at.getTime(), true, expiresAt)

@@ -66,22 +66,21 @@ test('only a missing friends endpoint enables the legacy path', async () => {
 })
 
 
-test('official reminders query the selected recipient without modifying built-in reminder sends', async () => {
+test('built-in and personal reminders send only the selected message with no catalog request', async () => {
   const calls = []
   const { createPetChat } = load(async (url, request) => {
     calls.push({ url, request })
-    return reply({ items: [{ id: 'coffee', label: '喝咖啡', order: 1 }] })
+    return reply({ id: msg, kind: 'reminder' })
   })
   const chat = createPetChat({ getToken: () => 'test', verifyAccess: async () => {}, isOpen: () => true, onPoll: () => {}, onUnread: () => {} })
   const selected = 'pet-friends:A:B'
-  const list = await chat.quickReminders(selected)
-  assert.equal(list.ok, true)
-  assert.equal(list.data.items[0].id, 'coffee')
-  assert.equal(new URL(calls[0].url).searchParams.get('conversationId'), selected)
+  assert.equal(chat.quickReminders, undefined)
   await chat.send({ kind: 'reminder', preset: 'water', clientId: 'w', conversationId: selected })
-  await chat.send({ kind: 'reminder', reminderId: 'coffee', clientId: 'c', conversationId: selected })
-  assert.equal(JSON.parse(calls[1].request.body).preset, 'water')
-  assert.equal(JSON.parse(calls[2].request.body).reminderId, 'coffee')
+  await chat.send({ kind: 'reminder', text: '给猫添水', clientId: 'c', conversationId: selected })
+  assert.equal(calls.length, 2)
+  assert.ok(calls.every((call) => new URL(call.url).pathname === '/api/pets/chat/messages'))
+  assert.deepEqual(JSON.parse(calls[0].request.body), { kind: 'reminder', preset: 'water', clientId: 'w', conversationId: selected })
+  assert.deepEqual(JSON.parse(calls[1].request.body), { kind: 'reminder', text: '给猫添水', clientId: 'c', conversationId: selected })
 })
 
 test('opt-in group traffic reuses messages and ack, and cannot fan out private heart/reminder actions', async () => {

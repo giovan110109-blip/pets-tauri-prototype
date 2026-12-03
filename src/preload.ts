@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Reminder } from './schedule'
-import type { ReminderMotion } from './reminder-config'
+import type { ReminderMotion, ReminderRule } from './reminder-config'
 import type { RoleVisual } from './roles'
 import type { ChatMessage, ChatSend } from './pet-chat'
 
@@ -22,8 +22,13 @@ contextBridge.exposeInMainWorld('pet', {
   previewRole(id: string) { return ipcRenderer.invoke('pet:roles-preview', id) },
   selectRole(id: string) { return ipcRenderer.invoke('pet:roles-select', id) },
   importRole() { return ipcRenderer.invoke('pet:roles-import') },
+  onRoleImportProgress(callback: (stage: 'validating' | 'publishing' | 'caching') => void) {
+    ipcRenderer.on('pet:roles-import-progress', (_event, stage) => callback(stage))
+  },
   listPublicRoles(before?: string) { return ipcRenderer.invoke('pet:roles-cloud-list', before) },
+  publicRoleThumbnail(id: string) { return ipcRenderer.invoke('pet:roles-cloud-thumbnail', id) },
   installPublicRole(id: string) { return ipcRenderer.invoke('pet:roles-cloud-install', id) },
+  downloadRoleSkill() { return ipcRenderer.invoke('pet:roles-skill-download') },
   closeRolePicker() { ipcRenderer.send('pet:roles-close') },
   openActions(id: string) { ipcRenderer.send('pet:actions-open', id) },
   idleActionIds(roleId: string) { return ipcRenderer.invoke('pet:idle-action-ids', roleId) },
@@ -31,6 +36,9 @@ contextBridge.exposeInMainWorld('pet', {
   onLocalAction(callback: (action: unknown) => void) {
     ipcRenderer.on('pet:local-action', (_event, action) => callback(action))
   },
+  listPersonalReminders() { return ipcRenderer.invoke('pet:personal-reminders-list') },
+  savePersonalReminders(rules: ReminderRule[]) { return ipcRenderer.invoke('pet:personal-reminders-save', rules) },
+  closePersonalReminders() { ipcRenderer.send('pet:personal-reminders-close') },
   login(username: string, password: string) {
     return ipcRenderer.invoke('pet:login', username, password)
   },
@@ -104,7 +112,8 @@ contextBridge.exposeInMainWorld('pet', {
     ipcRenderer.on('pet:chat-conversations', (_event, conversations, incomingRequests) => callback(conversations, incomingRequests))
   },
   onChatDirectoryChanged(callback: () => void) { ipcRenderer.on('pet:chat-directory-changed', () => callback()) },
-  chatQuickReminders(conversationId?: string) { return ipcRenderer.invoke('pet:chat-quick-reminders', conversationId) },
+  chatQuickReminders() { return ipcRenderer.invoke('pet:chat-quick-reminders') },
+  saveChatQuickReminders(value: unknown) { return ipcRenderer.invoke('pet:chat-quick-reminders-save', value) },
   chatFriends(fresh = false) { return ipcRenderer.invoke('pet:chat-friends', fresh) },
   chatPresence(userIds: string[], conversationId?: string) { return ipcRenderer.invoke('pet:chat-presence', userIds, conversationId) },
   createChatGroup(name: string, memberIds: string[]) { return ipcRenderer.invoke('pet:chat-group-create', name, memberIds) },

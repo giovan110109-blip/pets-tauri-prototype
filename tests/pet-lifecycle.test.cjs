@@ -96,3 +96,53 @@ test('manual quit, unknown exit, opt-out, and a shutdown intent prevent relaunch
   const results = await Promise.all(['clean', 'unknown', 'optOut', 'manual-marker', 'manual-ipc'].map(fixture));
   assert.deepEqual(results, [[1, 'not-restarted-on-exit'], [1, 'not-restarted-on-exit'], [1, 'stopped'], [1, 'stopped'], [1, 'stopped']]);
 });
+
+test('Windows checkbox reads the named per-user launch item, not the legacy AppUserModelID flag', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'pet-login-item-test-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const nodePath = require('node:path');
+  const vm = require('node:vm');
+  const folder = resolve(process.env.LIFECYCLE_BUILD || 'build');
+  const file = join(folder, 'pet-lifecycle.js');
+  const mod = { exports: {} };
+  const execPath = 'C:\\Program Files\\Giovan Pets\\GlassesPet.exe';
+  const calls = [];
+  let target, failWrite = false, refreshed = 0;
+  const other = { name: 'OtherEntry', args: [], scope: 'machine', enabled: true };
+  const app = {
+    isPackaged: true, getPath: () => root,
+    getLoginItemSettings(options) {
+      assert.equal(options.path, execPath);
+      assert.equal(options.name, undefined);
+      return { openAtLogin: false, executableWillLaunchAtLogin: true, launchItems: target ? [other, target] : [other] };
+    },
+    setLoginItemSettings(options) {
+      calls.push(options);
+      if (!failWrite) target = options.openAtLogin
+        ? { name: options.name, args: [], scope: 'user', enabled: options.enabled } : undefined;
+    },
+  };
+  vm.runInNewContext(readFileSync(file, 'utf8'), {
+    exports: mod.exports, module: mod,
+    require: (id) => id.startsWith('.') ? require(nodePath.resolve(folder, id)) : require(id),
+    process: { execPath, platform: 'win32', env: {}, pid: process.pid },
+  }, { filename: file });
+  const lifecycle = mod.exports.createPetLifecycle(app);
+  const menu = () => lifecycle.menuItems(() => refreshed++)[0].submenu;
+  assert.equal(menu()[0].checked, false, 'machine entry must not mark this user setting');
+  menu()[0].click({ checked: true });
+  assert.equal(calls.at(-1).name, 'GiovanPets');
+  assert.equal(calls.at(-1).enabled, true);
+  assert.equal(menu()[0].checked, true, 'custom per-user key must be recognized even if openAtLogin is false');
+  target.enabled = false;
+  assert.equal(menu()[0].checked, false);
+  assert.ok(menu().some((item) => item.label.includes('已停用')));
+  menu()[0].click({ checked: false });
+  assert.equal(calls.at(-1).openAtLogin, false);
+  assert.equal(menu()[0].checked, false);
+  failWrite = true;
+  menu()[0].click({ checked: true });
+  assert.equal(menu()[0].checked, false);
+  assert.ok(menu().some((item) => item.label.startsWith('系统未确认')));
+  assert.equal(refreshed, 3);
+});

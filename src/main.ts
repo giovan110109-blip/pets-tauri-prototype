@@ -3,11 +3,11 @@ import { basename, dirname, join } from 'node:path'
 import { createPetLifecycle, type PetLifecycle } from './pet-lifecycle'
 import { isPhotoRoleFrame, isSocialPose, readSocialPhoto, socialRole, type SocialRecord } from './pet-social-contract'
 import {
-  app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray,
+  app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, shell, Tray,
   type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Point, type Rectangle,
 } from 'electron'
-import { formatTime, getDueReminders, type Notice } from './schedule'
-import { fetchReminderConfig, readReminderConfig, ReminderAccessError, type ReminderConfig } from './reminder-config'
+import { formatTime, getDueReminders, initialPersonalReminderRules, type Notice } from './schedule'
+import { MAX_LOCAL_REMINDER_RULES, REMINDER_MOTIONS, readReminderConfig, readReminderRules, type ReminderConfig, type ReminderRule } from './reminder-config'
 import { chatPresets, createPetChat, isChatMessageId, isGroupChatId, chatActionsForPoll, createTextMessageNudge, createReceivedHeartQueue, chatActionTimeLeft, type ChatMessage, type ChatSend } from './pet-chat'
 import type { PetMotion } from './preload'
 import { AuthError, createAccountSession } from './account-session'
@@ -22,6 +22,7 @@ import { createChatAvatarCache } from './chat-avatar-cache'
 import { createChatDataCache } from './chat-data-cache'
 import { readProfileAvatar } from './profile-avatar'
 import { fetchPetPresence, presenceScope } from './pet-presence'
+import { createQuickReminderPrefs, isPersonalReminderText } from './quick-reminder-prefs'
 import { createPublicAssets, publicActionLocalId } from './public-assets'
 
 const root = join(__dirname, '..')
@@ -31,7 +32,7 @@ const { displayName } = JSON.parse(readFileSync(join(root, 'assets', 'pet.json')
   displayName: string
 }
 
-type AccountState = { shown: string[]; reminderConfig?: ReminderConfig; chatActions?: string[] }
+type AccountState = { shown: string[]; localReminderRules?: ReminderRule[]; reminderEffectiveAt?: number; chatActions?: string[] }
 type State = AccountState & { position?: Point }
 const safeStrings = (value: unknown): string[] => Array.isArray(value) ? value.filter((x) => typeof x === 'string').slice(-12_000) : []
 type DesktopNotice = Notice & { fromChat?: boolean; official?: boolean; action?: ChatMessage['reminderAction']; confirmConversation?: string }
@@ -42,7 +43,6 @@ const isPrivateConversation = (value: unknown): value is string => isConversatio
 const isSocialClientId = (value: unknown): value is string => typeof value === 'string' &&
   /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
 const isFriendshipId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{24}:[a-f0-9]{24}$/.test(value)
-const isQuickReminderId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value)
 const isFriendCode = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{16}$/i.test(value)
 type Drag = {
   start: Point
@@ -98,6 +98,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   const roles = new RoleLibrary(dataDir, root)
   const actions = new LocalActionLibrary(dataDir)
   const publicAssets = createPublicAssets(origin)
+  const quickReminderPrefs = createQuickReminderPrefs(dataDir)
   let actionCloudBusy = false
   const official = createOfficialActions(origin, readWebpDimensions)
   let officialScope = new AbortController()
@@ -106,14 +107,21 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let local: AccountState = { shown: [] }
   let accountId: string | undefined
   try {
-    const saved = JSON.parse(readFileSync(stateFile, 'utf8')) as (Partial<State> & { local?: Partial<AccountState>; accounts?: Record<string, Partial<AccountState>> }) | null
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8')) as (Partial<State> & { local?: Partial<AccountState>; accounts?: Record<string, Partial<AccountState> & { reminderConfig?: ReminderConfig }> }) | null
     if (saved?.position && Number.isInteger(saved.position.x) && Number.isInteger(saved.position.y)) {
       state.position = saved.position
     }
     local = { shown: safeStrings(saved?.local?.shown ?? saved?.shown) }
     for (const [id, record] of Object.entries(saved?.accounts ?? {}).slice(0, 50)) {
-      if (/^[a-f0-9]{24}$/.test(id) && record && typeof record === 'object') accountCache[id] = {
-        shown: safeStrings(record.shown), reminderConfig: readReminderConfig(record.reminderConfig),
+      if (!/^[a-f0-9]{24}$/.test(id) || !record || typeof record !== 'object') continue
+      const legacy = readReminderConfig(record.reminderConfig)
+      // 仅迁移已下载到这台电脑上的旧缓存；新版不会再向服务端查询规则。
+      const previousRules = readReminderRules(record.localReminderRules)
+      accountCache[id] = {
+        shown: safeStrings(record.shown),
+        localReminderRules: previousRules ?? (legacy?.revision ? initialPersonalReminderRules(legacy.rules) : undefined),
+        reminderEffectiveAt: previousRules && typeof record.reminderEffectiveAt === 'number' &&
+          Number.isSafeInteger(record.reminderEffectiveAt) && record.reminderEffectiveAt >= 0 ? record.reminderEffectiveAt : undefined,
         chatActions: safeStrings(record.chatActions).filter(isChatMessageId),
       }
     }
@@ -125,12 +133,14 @@ function start(origin: string, lifecycle: PetLifecycle) {
     accountId = id
     const value = id ? accountCache[id] : local
     state.shown = value?.shown ?? []
-    state.reminderConfig = value?.reminderConfig
+    state.localReminderRules = value?.localReminderRules
+    state.reminderEffectiveAt = value?.reminderEffectiveAt
     state.chatActions = value?.chatActions
   }
 
   function save() {
-    const selected = { shown: state.shown, reminderConfig: state.reminderConfig, chatActions: state.chatActions }
+    const selected = { shown: state.shown, localReminderRules: state.localReminderRules, reminderEffectiveAt: state.reminderEffectiveAt, chatActions: state.chatActions }
+    const priorAccount = accountId ? accountCache[accountId] : undefined
     if (accountId) accountCache[accountId] = selected
     else local = { shown: state.shown }
     try {
@@ -140,6 +150,10 @@ function start(origin: string, lifecycle: PetLifecycle) {
       renameSync(temporary, stateFile)
       return true
     } catch (error) {
+      if (accountId) {
+        if (priorAccount) accountCache[accountId] = priorAccount
+        else delete accountCache[accountId]
+      }
       console.error('桌宠配置保存失败', error)
       return false
     }
@@ -235,6 +249,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let chatMode: ChatMode | undefined
   // null means the legacy single conversation is visible; undefined means directory/contacts.
   let accountWindow: BrowserWindow | undefined
+  let reminderWindow: { window: BrowserWindow; accountId: string } | undefined
   let profileWindow: BrowserWindow | undefined
   let profileBusy = false
   let rolePicker: BrowserWindow | undefined
@@ -403,6 +418,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
 
   function accountChanged() {
     profileWindow?.close()
+    reminderWindow?.window.close()
     closeVisitor()
     socialCheckedAt = 0
     socialAvailable = undefined
@@ -415,11 +431,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     queuedLocalAction = undefined
     menuActions = []
     void refreshActions()
-    reminderRequest?.abort()
-    reminderRequest = undefined
-    lastCheck = lastExtraCheck = Date.now()
-    extraEffectiveAt = lastCheck
-    waitForReminders = false
+    lastCheck = accountReminderSince = Date.now()
     queue.length = 0
     clearTimeout(incomingAction?.timer)
     incomingAction = undefined
@@ -438,7 +450,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     updates.accessChanged()
     if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible())
     void restoreAccountRole()
-    void syncReminders(true)
+    checkReminders()
   }
 
   function openRolePicker() {
@@ -553,6 +565,60 @@ function start(origin: string, lifecycle: PetLifecycle) {
     }
   }
 
+  function openPersonalReminders() {
+    const owner = session.getAccount()?.id
+    if (quitting || !owner || owner !== accountId) return
+    if (reminderWindow?.accountId === owner) { reminderWindow.window.focus(); return }
+    reminderWindow?.window.close()
+    const area = screen.getDisplayMatching(pet.getBounds()).workArea
+    const window = new BrowserWindow({
+      ...windowOptions, width: Math.min(398, Math.floor(area.width)), height: Math.min(500, Math.floor(area.height)),
+      transparent: true, hasShadow: false, backgroundColor: '#00000000',
+    })
+    reminderWindow = { window, accountId: owner }
+    configureMacOverlay(window)
+    placeChat(window)
+    window.webContents.on('will-navigate', (event) => event.preventDefault())
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.once('ready-to-show', () => window.show())
+    window.on('closed', () => { if (reminderWindow?.window === window) reminderWindow = undefined })
+    void window.loadFile(join(root, 'ui', 'personal-reminders.html')).catch(() => window.destroy())
+  }
+
+  function isPersonalReminderWindow(event: IpcMainEvent | IpcMainInvokeEvent) {
+    return Boolean(accountId && reminderWindow?.accountId === accountId && session.getAccount()?.id === accountId &&
+      !quitting && fromWindow(event, reminderWindow.window))
+  }
+
+  ipcMain.on('pet:personal-reminders-close', (event) => {
+    if (isPersonalReminderWindow(event)) reminderWindow?.window.close()
+  })
+  ipcMain.handle('pet:personal-reminders-list', (event) => {
+    if (!isPersonalReminderWindow(event)) return { ok: false, message: '请重新登录后打开定时提醒。' }
+    return { ok: true, rules: state.localReminderRules ?? initialPersonalReminderRules(),
+      motions: REMINDER_MOTIONS, limit: MAX_LOCAL_REMINDER_RULES }
+  })
+  ipcMain.handle('pet:personal-reminders-save', (event, raw: unknown) => {
+    if (!isPersonalReminderWindow(event)) return { ok: false, message: '请重新登录后打开定时提醒。' }
+    const rules = readReminderRules(raw)
+    if (!rules) return { ok: false, message: '提醒内容或时间不符合要求，请检查后重试。' }
+    const previousRules = state.localReminderRules
+    const previousEffectiveAt = state.reminderEffectiveAt
+    if (JSON.stringify(rules) === JSON.stringify(previousRules ?? initialPersonalReminderRules())) return { ok: true, rules }
+    state.localReminderRules = rules
+    state.reminderEffectiveAt = Date.now()
+    if (!save()) {
+      state.localReminderRules = previousRules
+      state.reminderEffectiveAt = previousEffectiveAt
+      return { ok: false, message: '无法保存到本机，请检查磁盘后重试。' }
+    }
+    // 只移除未弹出的本地定时提醒；好友发来的提醒不受个人设置影响。
+    for (let index = queue.length - 1; index >= 0; index--) {
+      if (!queue[index].fromChat) queue.splice(index, 1)
+    }
+    return { ok: true, rules }
+  })
+
   function openProfile() {
     if (quitting) return
     if (!session.getAccount()) { openAccount(); return }
@@ -638,12 +704,12 @@ function start(origin: string, lifecycle: PetLifecycle) {
     } else {
       const preset = message.preset && Object.hasOwn(chatPresets, message.preset) ? message.preset : undefined
       const knock = message.interaction === 'knock'
-      const text = message.reminderId && typeof message.text === 'string' ? message.text.trim().slice(0, 150) : ''
+      const text = message.kind === 'reminder' && typeof message.text === 'string' ? message.text.trim().slice(0, 150) : ''
       if (!preset && !text && !knock) return
       const now = new Date()
       const title = message.senderName || '对方'
       queue.push({
-        fromChat: true, expiresAt, official: !preset && !knock, action: message.reminderAction,
+        fromChat: true, expiresAt, official: !!message.reminderId && !preset && !knock, action: message.reminderAction,
         confirmConversation: message.kind === 'reminder' && !message.confirmedAt &&
           isConversationId(message.conversationId) && !isGroupChatId(message.conversationId) ? message.conversationId : undefined,
         reminder: {
@@ -898,6 +964,10 @@ function start(origin: string, lifecycle: PetLifecycle) {
   ipcMain.on('pet:role-checked', (event, requestId: unknown, ok: unknown) => {
     if (fromWindow(event, pet) && roleCheck && roleCheck.id === requestId) roleCheck.finish(ok === true)
   })
+  ipcMain.handle('pet:roles-skill-download', (event) => {
+    if (!fromWindow(event, rolePicker)) throw new Error('无效的角色 Skill 下载请求')
+    return shell.openExternal('https://github.com/giovan110109-blip/generate-giovan-pet/raw/refs/heads/main/generate-giovan-pet.zip')
+  })
   ipcMain.on('pet:roles-close', (event) => { if (fromWindow(event, rolePicker)) rolePicker?.close() })
   ipcMain.handle('pet:roles-list', (event) =>
     fromWindow(event, rolePicker) ? roles.list(session.getAccount(), rolePainted ? role.id : '') : [])
@@ -926,6 +996,10 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (!fromWindow(event, rolePicker) || (before !== undefined && typeof before !== 'string')) throw new Error('无效的公开角色请求')
     return publicAssets.list('role', before)
   })
+  ipcMain.handle('pet:roles-cloud-thumbnail', (event, id: unknown) => {
+    if (!fromWindow(event, rolePicker) || typeof id !== 'string') throw new Error('无效的缩略图请求')
+    return publicAssets.roleThumbnail(id)
+  })
   ipcMain.handle('pet:roles-cloud-install', async (event, id: unknown) => {
     if (!fromWindow(event, rolePicker) || typeof id !== 'string' || roleOperation) throw new Error('暂时不能下载角色')
     roleOperation = true
@@ -936,17 +1010,25 @@ function start(origin: string, lifecycle: PetLifecycle) {
     } finally { roleOperation = false }
   })
   ipcMain.handle('pet:roles-import', async (event) => {
-    if (!fromWindow(event, rolePicker) || !rolePicker || roleOperation) throw new Error('暂时不能导入角色')
+    const owner = rolePicker
+    if (!fromWindow(event, owner) || !owner || roleOperation) throw new Error('暂时不能导入角色')
     const token = session.getToken()
     if (!token) throw new Error('请先登录桌宠。导入后素材会向所有用户公开。')
+    const report = (stage: 'validating' | 'publishing' | 'caching') => {
+      if (owner === rolePicker && fromWindow(event, owner)) owner.webContents.send('pet:roles-import-progress', stage)
+    }
     roleOperation = true
     try {
-      const choice = await dialog.showOpenDialog(rolePicker, { title: '选择要上传并公开的角色文件夹', properties: ['openDirectory'] })
+      const choice = await dialog.showOpenDialog(owner, { title: '选择要上传并公开的角色文件夹', properties: ['openDirectory'] })
       if (choice.canceled || !choice.filePaths[0]) return
+      if (owner !== rolePicker || !fromWindow(event, owner) || session.getToken() !== token) return
+      report('validating')
       const pkg = await roles.readForPublish(choice.filePaths[0], verifyRoleVisual)
-      if (!fromWindow(event, rolePicker) || session.getToken() !== token) return
+      if (owner !== rolePicker || !fromWindow(event, owner) || session.getToken() !== token) return
+      report('publishing')
       const metadata = { kind: 'role' as const, manifest: pkg.manifest }
       const entry = await publicAssets.publish(token, metadata, pkg.parts)
+      report('caching')
       try { return await cachePublicRole(entry) }
       catch { throw new Error('角色已公开，但本地缓存未完成；可从公开角色库重新下载。') }
     } finally { roleOperation = false }
@@ -1307,9 +1389,17 @@ function start(origin: string, lifecycle: PetLifecycle) {
       return { ok: true }
     } catch { return { ok: false, message: '保存失败，请换个位置重试。' } }
   })
-  ipcMain.handle('pet:chat-quick-reminders', (event, conversationId: unknown) =>
-    fromWindow(event, chatWindow) && (conversationId === undefined || (isConversationId(conversationId) && !isGroupChatId(conversationId)))
-      ? chat.quickReminders(conversationId) : invalidChatRequest)
+  ipcMain.handle('pet:chat-quick-reminders', (event) => {
+    const account = session.getAccount()
+    if (!fromWindow(event, chatWindow) || !account) return invalidChatRequest
+    return { ok: true, data: quickReminderPrefs.read(account.id) }
+  })
+  ipcMain.handle('pet:chat-quick-reminders-save', (event, value: unknown) => {
+    const account = session.getAccount()
+    if (!fromWindow(event, chatWindow) || !account) return invalidChatRequest
+    try { return { ok: true, data: quickReminderPrefs.save(account.id, value) } }
+    catch { return { ok: false, message: '未能保存本机提醒，请检查内容后重试。' } }
+  })
   ipcMain.handle('pet:chat-friends', async (event, fresh: unknown) => {
     if (!fromWindow(event, chatWindow)) return invalidChatRequest
     const selfId = session.getAccount()?.id
@@ -1385,7 +1475,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
       !/^[a-f0-9-]{36}$/i.test(value.clientId) ||
       !(value.kind === 'heart' || (!fromPet && ((value.kind === 'text' && typeof value.text === 'string' &&
         value.text.trim().length > 0 && value.text.length <= 500) ||
-        (value.kind === 'reminder' && (isQuickReminderId(value.reminderId) || (typeof value.preset === 'string' && Object.hasOwn(chatPresets, value.preset)))) ||
+        (value.kind === 'reminder' && value.reminderId === undefined &&
+          ((value.text === undefined && typeof value.preset === 'string' && Object.hasOwn(chatPresets, value.preset)) ||
+           (value.preset === undefined && isPersonalReminderText(value.text)))) ||
         (value.kind === 'knock' && isConversationId(value.conversationId) && !isGroupChatId(value.conversationId) &&
           value.text === undefined && value.preset === undefined && value.reminderId === undefined))))) return invalidChatRequest
     if (!session.getToken()) {
@@ -1394,15 +1486,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
     }
     const token = session.getToken()
     let conversationId = value.conversationId
-    let recipient = ''
     if (conversationId !== undefined && (!isConversationId(conversationId) || fromPet)) return invalidChatRequest
     if (fromPet) {
       const contacts = await chat.friends(true)
       if (token !== session.getToken() || quitting) return invalidChatRequest
-      if (!contacts.ok) {
-        void dialog.showMessageBox(pet, { type: 'warning', title: '发送爱心', message: contacts.message }).catch(() => {})
-        return contacts
-      }
+      if (!contacts.ok) return contacts
       if (!contacts.data.legacy) {
         const available = contacts.data.friendships.filter((friend) => friend.canSend && friend.status === 'active')
         if (available.length !== 1) {
@@ -1410,7 +1498,6 @@ function start(origin: string, lifecycle: PetLifecycle) {
           return { ok: false, message: available.length ? '请选择收件人' : '请先添加好友' }
         }
         conversationId = available[0].conversationId
-        recipient = available[0].peer.nickname || available[0].peer.username || '好友'
       }
     }
     if (isGroupChatId(conversationId) && value.kind !== 'text') return invalidChatRequest
@@ -1421,11 +1508,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
         mentionIds.some((id) => typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id) || id === ownId) ||
         new Set(mentionIds).size !== mentionIds.length)) return invalidChatRequest
     const result = await chat.send({ clientId: value.clientId, kind: value.kind, text: value.text, preset: value.preset,
-      conversationId, reminderId: value.kind === 'reminder' ? value.reminderId : undefined, ...(mentionIds ? { mentionIds } : {}) })
-    if (fromPet && token === session.getToken() && !quitting && !pet.isDestroyed()) {
-      if (!result.ok && !result.retryAfterSeconds) void dialog.showMessageBox(pet, { type: 'warning', title: '发送爱心', message: result.message }).catch(() => {})
-      else if (result.ok && recipient) return { ...result, message: '已发给 ' + recipient }
-    }
+      conversationId, ...(mentionIds ? { mentionIds } : {}) })
     return result
   })
 
@@ -1454,8 +1537,15 @@ function start(origin: string, lifecycle: PetLifecycle) {
         { label: '切换账号…', click: openAccount },
         { label: '退出登录', click: () => { accountWindow?.close(); session.logout() } },
       ] } : { label: '登录桌宠账号…', click: openAccount },
+      ...(account ? [{ label: '我的定时提醒…', click: openPersonalReminders }] : []),
       ...lifecycle.menuItems(() => syncPetVisibility(pet.isVisible())),
       ...(updateMenu ? [updateMenu] : []),
+      { label: '关于醒酒器', click: () => {
+        void shell.openExternal('https://www.giovan.cn').catch(() => {
+          void dialog.showMessageBox({ type: 'warning', title: '关于醒酒器',
+            message: '无法打开默认浏览器，请手动访问 www.giovan.cn。' }).catch(() => {})
+        })
+      } },
       { label: '退出', click: () => app.quit() },
     ]
     return Menu.buildFromTemplate(template)
@@ -1570,73 +1660,26 @@ function start(origin: string, lifecycle: PetLifecycle) {
   screen.on('display-metrics-changed', adjustPosition)
 
   let lastCheck = Date.now()
-  let lastExtraCheck = lastCheck
-  let extraEffectiveAt = 0
-  let reminderRequest: AbortController | undefined
-  let waitForReminders = false
-
-  function applyReminderConfig(config: ReminderConfig | undefined) {
-    const previousRules = state.reminderConfig?.revision ? state.reminderConfig.rules : null
-    const nextRules = config?.revision ? config.rules : null
-    if (JSON.stringify(state.reminderConfig) === JSON.stringify(config)) return
-    state.reminderConfig = config
-    save()
-    if (JSON.stringify(previousRules) !== JSON.stringify(nextRules)) {
-      // 规则切换后丢弃旧的待弹事项，周期任务从同步时间起生效。
-      for (let index = queue.length - 1; index >= 0; index--) {
-        if (queue[index].extra) queue.splice(index, 1)
-      }
-      extraEffectiveAt = Date.now()
-    }
-  }
-
-  async function syncReminders(wait = false) {
-    const token = session.getToken()
-    if (!token || quitting) {
-      waitForReminders = false
-      checkReminders()
-      return
-    }
-    waitForReminders ||= wait
-    if (reminderRequest) {
-      checkReminders()
-      return
-    }
-    const request = new AbortController()
-    reminderRequest = request
-    checkReminders()
-    try {
-      const config = await fetchReminderConfig(token, request.signal, origin)
-      if (!quitting && reminderRequest === request) applyReminderConfig(config)
-    } catch (error) {
-      // 临时断网或异常响应时继续使用当前账号上次成功同步的配置。
-      if (error instanceof ReminderAccessError && reminderRequest === request) void session.verify()
-    } finally {
-      if (!quitting && reminderRequest === request) {
-        reminderRequest = undefined
-        waitForReminders = false
-        checkReminders()
-      }
-    }
-  }
+  let accountReminderSince = 0
 
   function checkReminders() {
+    if (quitting) return
     const now = Date.now()
     const pendingKeys = [...state.shown, ...queue.flatMap((item) => item.key ? [item.key] : [])]
-    if (now < extraEffectiveAt) extraEffectiveAt = 0
-    const extras = waitForReminders ? null : {
-      rules: accountId && state.reminderConfig?.revision ? state.reminderConfig.rules : null,
-      lastCheck: lastExtraCheck,
-      effectiveAt: extraEffectiveAt,
-    }
-    queue.push(...getDueReminders(now, lastCheck, pendingKeys, extras))
+    if (now < accountReminderSince) accountReminderSince = 0
+    // 时钟回退后，已弹规则仍由已展示标记去重，不因旧保存时间阻塞后续提醒。
+    const savedAt = Math.min(state.reminderEffectiveAt ?? 0, now)
+    const rules = accountId ? state.localReminderRules : undefined
+    queue.push(...getDueReminders(now, lastCheck, pendingKeys, {
+      rules: rules ?? null, lastCheck, effectiveAt: Math.max(savedAt, accountReminderSince),
+      replaceBuiltins: rules !== undefined, onceEffectiveAt: Math.max(savedAt, accountReminderSince),
+    }))
     lastCheck = now
-    if (extras) lastExtraCheck = now
     showNext()
   }
 
   const timer = setInterval(checkReminders, 5_000)
-  const reminderSyncTimer = setInterval(() => { void session.verify(); void syncReminders() }, 60_000)
+  const sessionVerifyTimer = setInterval(() => { void session.verify() }, 60_000)
   powerMonitor.on('suspend', () => { closeVisitor(); chat.pause() })
   if (process.platform === 'darwin') powerMonitor.on('shutdown', () => lifecycle.stop('shutdown'))
   if (process.platform === 'win32') {
@@ -1647,13 +1690,13 @@ function start(origin: string, lifecycle: PetLifecycle) {
   screen.on('display-metrics-changed', closeVisitor)
   powerMonitor.on('resume', () => {
     void session.verify()
-    void syncReminders(true)
+    checkReminders()
     chat.resume()
   })
   // 系统手动改钟后立即检查。周期检查也覆盖时区变化及错过的事件。
   if (process.platform === 'win32') pet.hookWindowMessage(0x001e, checkReminders)
   void session.verify()
-  void syncReminders(true)
+  checkReminders()
   chat.resume()
   app.on('before-quit', () => {
     quitting = true
@@ -1674,10 +1717,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
     loginRequest?.abort()
     session.dispose()
     chat.pause()
-    reminderRequest?.abort()
     stopWatchingTyping()
     clearInterval(timer)
-    clearInterval(reminderSyncTimer)
+    clearInterval(sessionVerifyTimer)
     clearTimeout(dismissTimer)
   })
 }

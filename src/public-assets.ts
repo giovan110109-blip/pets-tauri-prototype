@@ -81,6 +81,20 @@ export function createPublicAssets(origin: string, request: typeof fetch = (...a
           (data.next !== undefined && (typeof data.next !== 'string' || !ID.test(data.next)))) throw new Error('公开素材列表无效')
       return { items: data.items as PublicSummary[], next: data.next as string | undefined }
     },
+    async roleThumbnail(id: string) {
+      if (!ID.test(id)) throw new Error('素材 ID 无效')
+      const response = await request(origin + '/api/pets/assets/' + id + '/thumbnail', {
+        redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(8_000),
+        headers: { 'x-request-timestamp': String(Date.now()) },
+      })
+      if (!response.ok || response.headers.get('Content-Type')?.split(';')[0] !== 'image/webp') {
+        await response.body?.cancel()
+        return undefined
+      }
+      const bytes = await readBounded(response, 64 * 1024)
+      if (bytes.subarray(0, 4).toString() !== 'RIFF' || bytes.subarray(8, 12).toString() !== 'WEBP') return undefined
+      return 'data:image/webp;base64,' + bytes.toString('base64')
+    },
     async manifest(id: string, kind: AssetKind) {
       if (!ID.test(id)) throw new Error('素材 ID 无效')
       const result = detail(await api('/api/pets/assets/' + id))

@@ -80,6 +80,7 @@
             <section id="reminder-tools" class="quick-reminders" aria-label="快捷提醒" hidden>
               <div id="preset-options" class="reminder-options"></div>
               <p id="preset-empty" hidden>暂无可用提醒</p>
+              <p id="preset-limited" hidden>当前服务暂不支持发送自定义提醒。</p>
               <button id="quick-settings" type="button" class="toolbar-button">提醒设置</button>
             </section>
           </div>
@@ -109,10 +110,19 @@
       <div id="contact-profile-actions"></div>
     </dialog>
     <dialog id="quick-dialog" aria-labelledby="quick-settings-title">
-      <div class="contacts-bar"><strong id="quick-settings-title">快捷提醒设置</strong><button id="quick-close" class="contact-control" type="button">完成</button></div>
-      <p>设置本机内置提醒的顺序和显示。不会修改对方的设置。</p>
-      <div id="quick-options"></div>
-      <button id="quick-reset" class="contact-control" type="button">恢复默认</button>
+      <div class="contacts-bar"><strong id="quick-settings-title">聊天快捷提醒</strong><button id="quick-close" class="contact-control" type="button" aria-label="关闭快捷提醒设置">关闭</button></div>
+      <p class="quick-explain">只保存在这台电脑的当前账号。点选提醒时，对方才会收到该条文字。</p>
+      <form id="quick-editor">
+        <div id="quick-options"></div>
+        <div class="quick-footer">
+          <p id="quick-feedback" role="status" hidden></p>
+          <div class="quick-toolbar">
+            <button id="quick-add" class="contact-control" type="button">新增提醒</button>
+            <button id="quick-reset" class="contact-control" type="button">恢复默认</button>
+            <button id="quick-save" class="contact-control quick-primary" type="submit">保存</button>
+          </div>
+        </div>
+      </form>
     </dialog>
   </main>
 </body>
