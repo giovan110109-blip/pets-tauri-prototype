@@ -151,16 +151,18 @@ function start(origin: string) {
     height: BUBBLE_MIN_HEIGHT,
     webPreferences: { ...windowOptions.webPreferences, backgroundThrottling: false },
   })
+  function configureMacOverlay(window: BrowserWindow, relativeLevel = 0) {
+    if (process.platform !== 'darwin') return
+    // 置顶不等于跨 Space；所有浮层都要在第一次显示前允许加入全屏空间。
+    window.setAlwaysOnTop(true, 'floating', relativeLevel)
+    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+  }
+
+  configureMacOverlay(pet)
+  configureMacOverlay(bubble, 1)
   for (const window of [pet, bubble]) {
-    if (process.platform === 'darwin') {
-      // 浮层跟随用户切换 Space / 全屏应用，而不是停在首次打开的桌面。
-      window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
-    }
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-  }
-  if (process.platform === 'darwin') {
-    bubble.setAlwaysOnTop(true, 'floating', 1)
   }
 
   const workArea = screen.getPrimaryDisplay().workArea
@@ -267,6 +269,7 @@ function start(origin: string) {
       ...windowOptions, width: 382, height: 326, transparent: false, hasShadow: true, backgroundColor: '#fffcf7',
     })
     accountWindow = window
+    configureMacOverlay(window)
     placeChat(window)
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -432,6 +435,7 @@ function start(origin: string) {
       backgroundColor: '#00000000',
     })
     chatWindow = window
+    configureMacOverlay(window)
     placeChat(window)
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
