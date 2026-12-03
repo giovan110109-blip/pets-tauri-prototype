@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>角色选择</title>
+  <link rel="stylesheet" href="role-picker.css">
+  <script src="role-picker.js" defer></script>
+</head>
+<body>
+  <div class="role-shell">
+  <header>
+    <div class="window-title"><img src="../assets/brand/homepage-logo-compact.png" alt="" width="26" height="26"><h1>角色选择</h1></div>
+    <button id="close" type="button" aria-label="关闭">×</button>
+  </header>
+  <main>
+    <section class="selected-preview" id="selected-preview" aria-label="当前角色预览">
+      <span id="current-tag" class="current-tag" hidden>正在使用</span>
+      <canvas id="selected-sprite" width="260" height="272" aria-hidden="true"></canvas>
+      <p id="current-name" class="current-name"></p>
+      <p id="preview-note" class="preview-note" hidden>预览暂不可用</p>
+    </section>
+    <div class="toolbar"><h2>我的角色</h2><button id="import" type="button">＋ 导入并公开</button></div>
+    <p class="cloud-help">导入后，所有桌宠用户都能看到和下载。请只上传你有权公开的素材。</p>
+    <p class="status" id="status" role="status"></p>
+    <ul id="roles" aria-label="可选角色"></ul>
+    <div class="actions-row"><button id="selected-actions" type="button" hidden>
+      <svg width="15" height="15" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 2.75c.72 4.17 2.22 5.67 6.4 6.4-4.18.73-5.68 2.23-6.4 6.4-.73-4.17-2.23-5.67-6.4-6.4C7.77 8.42 9.27 6.92 10 2.75Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>
+      查看动作库
+    </button></div>
+    <section class="cloud-library" aria-labelledby="cloud-heading">
+      <div class="toolbar"><h2 id="cloud-heading">公开角色库</h2><button id="cloud-refresh" type="button">刷新</button></div>
+      <p id="cloud-note" class="status" role="status"></p>
+      <ul id="cloud-roles" aria-label="公开角色"></ul>
+      <button id="cloud-more" type="button" hidden>加载更多</button>
+    </section>
+  </main>
+  </div>
+</body>
+</html>

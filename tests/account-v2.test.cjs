@@ -11,7 +11,7 @@ function loadSource(name, substitutions = {}, globals = {}) {
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
   vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (id === './backend-config' ? loadSource('backend-config') : require(id)),
-    process, Buffer, URL, AbortController, AbortSignal, setTimeout, clearTimeout, console, ...globals })
+    process, Buffer, URL, FormData, Blob, AbortController, AbortSignal, setTimeout, clearTimeout, console, ...globals })
   return module.exports
 }
 const ID_A = 'a'.repeat(24)
@@ -79,7 +79,7 @@ test('late account-login completion cannot replace a newly selected account', as
   assert.deepEqual(calls, ['Bearer '+token('a'),'Bearer '+token('b')])
 })
 
-test('known assets use role manifests, malformed or unknown roles fall back to 小眼镜', () => {
+test('known assets use role manifests, malformed or unknown roles fall back to 阿强', () => {
   const { resolveRole, resolveAccountRole }=loadSource('roles')
   const root=path.join(__dirname,'..')
   const jingjing=resolveRole(root,'jingjing')
@@ -138,6 +138,7 @@ test('private installer download uses the current account and only exposes check
   const { downloadManualRelease } = loadSource('manual-update',{},{
     fetch: async (url,req) => {
       requests.push({url,req})
+      if (req.method === 'HEAD') return new Response(null)
       return new Response(corrupt ? Buffer.from([77, 90, 1, 2, 3, 5]) : artifact)
     },
   })
@@ -154,7 +155,49 @@ test('private installer download uses the current account and only exposes check
   await assert.rejects(() => downloadManualRelease(release,token('b'),dir,controller.signal,()=>{},async file=>{ mark.push(file) }),/完整性校验失败/)
   assert.equal(mark.length,1)
   assert.equal(fs.readdirSync(path.dirname(path.dirname(output))).length,1)
-  assert.equal(requests[1].req.headers.Authorization,'Bearer '+token('b'))
+  assert.equal(requests[2].req.headers.Authorization,'Bearer '+token('b'))
+})
+
+test('cloud installer requires the fixed origin and expected content path and never receives account headers', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-cloud-test-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const artifact = Buffer.from([77, 90, 1, 2, 3, 4])
+  const sha512 = require('node:crypto').createHash('sha512').update(artifact).digest('base64')
+  const release = { version: '0.2.0', fileName: 'Pets-Setup-0.2.0-x64.exe', size: artifact.length, sha512, notes: '' }
+  const signedUrl = 'https://pets-updates.giovan.cn/pets/windows/x64/' + Buffer.from(sha512, 'base64').toString('hex') +
+    '/' + release.fileName + '?e=2000000000&token=example-access:' + 'a'.repeat(27) + '='
+  let header = signedUrl, cloudFails = false, unauthenticated = false
+  const calls = []
+  const { downloadManualRelease } = loadSource('manual-update', {}, {
+    fetch: async (url, options) => {
+      calls.push({ url, options })
+      if (options.method === 'HEAD') return new Response(null, { status: unauthenticated ? 401 : 200, headers: { 'X-Pets-Download-Url': header } })
+      if (url.startsWith('https://pets-updates.')) return new Response(cloudFails ? null : artifact, { status: cloudFails ? 503 : 200 })
+      return new Response(artifact)
+    },
+  })
+  const run = () => downloadManualRelease(release, token('a'), dir, new AbortController().signal, () => {}, async () => {})
+  assert.deepEqual(fs.readFileSync(await run()), artifact)
+  assert.equal(calls[1].url, signedUrl)
+  assert.deepEqual(Object.keys(calls[1].options.headers), ['Accept-Encoding'])
+  assert.equal(calls[1].options.redirect, 'error')
+  for (const bad of [signedUrl.replace('pets-updates.giovan.cn', 'evil.example'), signedUrl.replace(release.fileName, 'other.exe'), signedUrl + '&untrusted=1']) {
+    calls.length = 0
+    header = bad
+    await run()
+    assert.equal(calls.length, 2)
+    assert.ok(calls[1].url.startsWith('https://serve.giovan.cn/'))
+  }
+  calls.length = 0
+  header = signedUrl
+  cloudFails = true
+  await run()
+  assert.equal(calls.length, 3)
+  assert.ok(calls[2].url.startsWith('https://serve.giovan.cn/'))
+  calls.length = 0
+  unauthenticated = true
+  await assert.rejects(run, /HTTP 401/)
+  assert.equal(calls.length, 1)
 })
 
 test('development .env routes login, chat and reminder requests to one loopback backend', async (t) => {
@@ -309,14 +352,14 @@ test('a reminder already delivered on another computer is still a local action, 
 test('visible chat rows are only marked read while the window is focused', async () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'chat.js'), 'utf8')
   let focus = false, top = 130
-  const read = [], node = { textContent: '对方', addEventListener() {}, getBoundingClientRect: () => ({ top: 30, bottom: 130 }) }
+  const read = [], node = { textContent: '对方', addEventListener() {}, querySelector: () => null, contains: () => false, replaceChildren() {}, getBoundingClientRect: () => ({ top: 30, bottom: 130 }) }
   const ctx = vm.createContext({
-    document: { querySelector: () => node, visibilityState: 'visible', hasFocus: () => focus, addEventListener() {} },
+    document: { querySelector: () => node, createElement: () => ({ dataset: {}, addEventListener() {} }), visibilityState: 'visible', hasFocus: () => focus, addEventListener() {} },
     window: { addEventListener() {}, pet: { onChatMessages() {}, chatHistory: () => new Promise(() => {}), readChat: async id => { read.push(id); return {ok:true} } } },
     getBounds: () => ({ top, bottom: top + 26, height: 26 }),
   })
   vm.runInContext(source, ctx)
-  vm.runInContext(`messages.set('${ID_A}', { message: { id: '${ID_A}', sender: 'admin' }, row: { getBoundingClientRect: getBounds } })`, ctx)
+  vm.runInContext(`mode = undefined; messages.set('${ID_A}', { message: { id: '${ID_A}', sender: 'admin' }, row: { getBoundingClientRect: getBounds } })`, ctx)
   const mark = () => vm.runInContext('markRead()', ctx)
   await mark()
   focus = true
@@ -327,6 +370,85 @@ test('visible chat rows are only marked read while the window is focused', async
   assert.deepEqual(read, [ID_A])
   await mark()
   assert.deepEqual(read, [ID_A])
+})
+
+test('opening a writable private chat recovers fresh incoming hearts even before polling', async () => {
+  const current = new Date()
+  const date = current.toUTCString()
+  const heart = (id, sender, age, conversationId = 'private-a') => ({
+    id, sender, kind: 'heart', conversationId, createdAt: new Date(current - age).toISOString(),
+  })
+  const recovered = []
+  let writable = true
+  const { createPetChat } = loadSource('pet-chat', {}, {
+    fetch: async (url) => {
+      const pathname = new URL(url).pathname
+      if (pathname.endsWith('/friends')) return reply({friendships: [
+        { conversationId: 'private-a', canSend: writable, peer: {avatar:''} },
+      ], requests: []})
+      assert.ok(pathname.endsWith('/messages'))
+      return Response.json({success:true, data:{more:false,messages:[
+        heart(ID_A, 'admin', 0), heart(ID_B, 'admin', 125_000),
+        heart('c'.repeat(24), 'pet', 100), heart('d'.repeat(24),'admin',100,'private-b'),
+      ]}}, {headers:{Date:date}})
+    },
+  })
+  const chat = createPetChat({getToken:()=>token('a'), verifyAccess:async()=>{}, isOpen:()=>true,
+    onPoll(){}, onUnread(){}, onHistoryActions:(messages)=>recovered.push(...messages.map(x=>x.id))})
+  chat.pause()
+  assert.equal((await chat.friends()).ok, true)
+  assert.equal((await chat.history(undefined,'private-a')).ok, true)
+  assert.deepEqual(recovered,[ID_A])
+  await chat.history(ID_A,'private-a')
+  await chat.history(undefined,'private-b')
+  writable = false
+  await chat.friends()
+  await chat.history(undefined,'private-a')
+  assert.deepEqual(recovered,[ID_A])
+})
+
+test('text notices follow unread conversation, deduplicate and coalesce bursts without swallowing messages', () => {
+  const { createTextMessageNudge } = loadSource('pet-chat')
+  const nudge = createTextMessageNudge()
+  const t = Date.now()
+  const group = 'pet-group:' + 'd'.repeat(24)
+  const row = (id, conversationId, age = 0, kind = 'text', sender = 'admin') => ({
+    id: id.repeat(24), conversationId, kind, sender, createdAt: new Date(t - age).toISOString(),
+  })
+  const unreadBy = (id, unread = true) => ({conversationId:id, unread})
+  const poll = (messages, conversations) => ({messages, unread:true, serverTime:t, conversations})
+  const batch = poll([row('a','a'),row('b',group),row('c',group),row('d','c',0,'heart')], [unreadBy('a'),unreadBy(group)])
+  nudge.receive(batch, 'a', t)
+  assert.equal(nudge.take('a', t), true)
+  nudge.receive(poll([row('e',group)]), undefined,t+4000)
+  assert.equal(nudge.take(undefined,t+4000), false)
+  nudge.receive(batch, undefined, t+9000)
+  assert.equal(nudge.take(undefined,t+9000), false)
+  nudge.receive(poll([row('f',group,0,'text','pet'),row('9',group,120001),row('8','read')],[unreadBy(group),unreadBy('read',false)]), undefined,t+9000)
+  assert.equal(nudge.take(undefined,t+9000), false)
+  nudge.receive(poll([row('7','pending')]), undefined,t+9000)
+  assert.equal(nudge.take('pending',t+9000), false)
+  nudge.receive(poll([row('6','next')]), undefined,t+9000)
+  assert.equal(nudge.take(undefined,t+24001), false)
+  nudge.receive(poll([row('5','another')]), undefined,t+25000)
+  assert.equal(nudge.take(undefined,t+25000), true)
+})
+
+test('sending preserves server cooldown seconds without changing other chat errors', async () => {
+  const { createPetChat } = loadSource('pet-chat', {}, {
+    fetch: async (url, options) => Response.json({success:false, message:'操作过快',
+      ...(options.method==='POST'?{details:{retryAfterSeconds:4}}:{})},
+    {status:429,headers:{'Retry-After':'7'}}),
+  })
+  const chat = createPetChat({getToken:()=>token('a'),verifyAccess:async()=>{},isOpen:()=>true,onPoll(){},onUnread(){}})
+  chat.pause()
+  const send = await chat.send({kind:'heart',clientId:'same-id'})
+  assert.equal(send.ok,false)
+  assert.equal(send.retryAfterSeconds,4)
+  assert.match(send.message,/4 秒/)
+  const fetchHistory = await chat.history()
+  assert.equal(fetchHistory.retryAfterSeconds,undefined)
+  assert.equal(fetchHistory.message,'操作过快')
 })
 
 test('received hearts are recovered across devices and play in order without replaying expired hearts', () => {
@@ -356,4 +478,71 @@ test('received hearts are recovered across devices and play in order without rep
   now += 1700
   queue.playNext(); assert.deepEqual(shown, [ID_A, ID_B])
   queue.clear(); assert.equal(queue.isPlaying(), false)
+})
+
+test('profile updates reuse the desktop credential, preserve the active chat account, and clear it after changing the password', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-profile-session-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const file = path.join(dir, 'session')
+  const profile = account(ID_A, 'fixture-user', 'chibi-glasses')
+  const secure = { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'mock',
+    encryptString: (value) => Buffer.from(value, 'utf8'), decryptString: (value) => value.toString('utf8') }
+  let accountChanges = 0, metadataChanges = 0
+  const { createAccountSession } = loadSource('account-session', { electron: { safeStorage: secure } }, {
+    fetch: async (url, req) => {
+      if (url.endsWith('/login')) return reply({ account: profile, token: token('p') })
+      assert.equal(req.headers.Authorization, 'Bearer ' + token('p'))
+      if (url.endsWith('/upload')) {
+        assert.match(url, /\/api\/upload$/)
+        assert.equal(req.method, 'POST')
+        assert.equal(req.headers['x-pets-avatar'], '1')
+        assert.equal(req.body.get('file').type, 'image/png')
+        assert.equal(new Uint8Array(await req.body.get('file').arrayBuffer())[0], 137)
+        profile.avatar = '/uploads/files/fixture.webp'
+      } else if (url.endsWith('/profile')) {
+        assert.match(url, /\/api\/admin\/profile$/)
+        assert.equal(req.method, 'PUT')
+        const update = JSON.parse(req.body)
+        if (update.oldPassword) {
+          assert.deepEqual(update, { oldPassword: 'old-fixture', newPassword: 'new-fixture' })
+          return reply({ signedOut: true })
+        }
+        assert.deepEqual(update, { nickname: '阿强' })
+        profile.nickname = '阿强'
+      }
+      return reply({ account: profile })
+    },
+  })
+  const session = createAccountSession(file, () => accountChanges++, undefined, () => metadataChanges++)
+  await session.login('fixture-user', 'old-fixture', new AbortController().signal)
+  await session.saveNickname('阿强')
+  await session.saveAvatar({ bytes: Uint8Array.from([137, 80, 78]), mime: 'image/png' })
+  assert.equal(session.getAccount().nickname, '阿强')
+  assert.equal(session.getAccount().avatar, '/uploads/files/fixture.webp')
+  assert.equal(accountChanges, 1)
+  assert.equal(metadataChanges, 2)
+  assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /old-fixture|new-fixture/)
+  await session.changePassword('old-fixture', 'new-fixture')
+  assert.equal(session.getToken(), undefined)
+  assert.equal(accountChanges, 2)
+  assert.equal(fs.existsSync(file), false)
+})
+
+test('signup sends a bounded image and credentials without changing the active session', async () => {
+  const { createAccountSession } = loadSource('account-session', { electron: { safeStorage: { isEncryptionAvailable: () => false } } }, {
+    fetch: async (url, req) => {
+      assert.match(url, /\/api\/admin\/register$/)
+      assert.equal(req.headers['x-pets-registration'], '1')
+      assert.equal(req.method, 'POST')
+      assert.equal(req.headers.Authorization, undefined)
+      assert.deepEqual(JSON.parse(req.body), { username: 'new-fixture', nickname: '昵称', password: 'fixture-password',
+        avatar: { mime: 'image/png', base64: 'iVBORw==' } })
+      return Response.json({ success: true, data: { account: account(ID_A, 'new-fixture', null) } }, { status: 201 })
+    },
+  })
+  const session = createAccountSession('/unused-test-session', () => { throw Error('Registration should not log in') })
+  const result = await session.register('new-fixture','昵称','fixture-password',
+    { mime:'image/png', bytes:Uint8Array.from([137,80,78,71]) }, new AbortController().signal)
+  assert.equal(result.id, ID_A)
+  assert.equal(session.getToken(), undefined)
 })

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>动作库 · 醒酒器桌宠</title>
+  <link rel="stylesheet" href="local-actions.css">
+  <script defer src="pet-motion-data.js"></script>
+  <script defer src="local-actions.js"></script>
+</head>
+<body>
+  <div class="window-card">
+  <header class="titlebar">
+    <img src="../assets/icon.png" width="26" height="26" alt="">
+    <h1>动作库</h1>
+    <button id="close" type="button" aria-label="关闭动作库">×</button>
+  </header>
+  <main>
+    <div class="toolbar">
+      <select id="roles" aria-label="选择角色" disabled></select>
+      <button id="pick" class="accent-soft" type="button"><span aria-hidden="true">＋</span> 导入动作</button>
+    </div>
+    <div id="status" role="status" aria-live="polite" hidden></div>
+    <section class="preview-area" aria-label="动作预览">
+      <p id="preview-label" hidden></p>
+      <div id="stage" hidden><canvas id="preview" aria-hidden="true"></canvas></div>
+      <p id="placeholder">选择一个动作预览。</p>
+      <button id="replay" type="button" hidden><span aria-hidden="true">▷</span> 播放预览</button>
+    </section>
+    <form id="editor" hidden>
+      <div class="fields">
+        <label>动作名称<input id="name" type="text" maxlength="24" placeholder="例如：转圈" required></label>
+        <label>每帧间隔（毫秒）<input id="speed" type="number" min="40" max="1000" step="1" required></label>
+      </div>
+      <p id="frames"></p>
+      <p class="publish-note">上传后所有桌宠用户都能看到和下载，请仅分享你有权公开的素材。</p>
+      <div class="actions">
+        <button id="cancel" type="button">取消</button>
+        <button id="save" class="accent-solid" type="submit">上传并公开</button>
+      </div>
+    </form>
+    <div class="segments" aria-label="动作分类">
+      <button type="button" data-category="all" aria-pressed="true">全部</button>
+      <button type="button" data-category="interaction" aria-pressed="false">互动</button>
+      <button type="button" data-category="reminder" aria-pressed="false">提醒</button>
+      <button type="button" data-category="custom" aria-pressed="false">自定义</button>
+    </div>
+    <ul id="list" class="motion-grid" aria-label="角色动作"></ul>
+    <p id="empty" class="quiet" hidden>这一分类还没有动作。</p>
+    <section class="community" aria-labelledby="community-title">
+      <div class="section-heading"><h2 id="community-title">公开动作库</h2><button id="community-refresh" type="button">刷新</button></div>
+      <p id="community-note" class="quiet" role="status"></p>
+      <ul id="community-list" class="motion-grid"></ul>
+      <button id="community-more" type="button" hidden>加载更多</button>
+    </section>
+  </main>
+  </div>
+</body>
+</html>

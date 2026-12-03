@@ -10,12 +10,39 @@ contextBridge.exposeInMainWorld('pet', {
   onRole(callback: (role: RoleVisual) => void) {
     ipcRenderer.on('pet:role', (_event, role: RoleVisual) => callback(role))
   },
+  checkRole(callback: (requestId: string, role: RoleVisual) => void) {
+    ipcRenderer.on('pet:check-role', (_event, requestId: string, role: RoleVisual) => callback(requestId, role))
+  },
+  reportRoleCheck(requestId: string, ok: boolean) {
+    ipcRenderer.send('pet:role-checked', requestId, ok)
+  },
+  listRoles() { return ipcRenderer.invoke('pet:roles-list') },
+  previewRole(id: string) { return ipcRenderer.invoke('pet:roles-preview', id) },
+  selectRole(id: string) { return ipcRenderer.invoke('pet:roles-select', id) },
+  importRole() { return ipcRenderer.invoke('pet:roles-import') },
+  listPublicRoles(before?: string) { return ipcRenderer.invoke('pet:roles-cloud-list', before) },
+  installPublicRole(id: string) { return ipcRenderer.invoke('pet:roles-cloud-install', id) },
+  closeRolePicker() { ipcRenderer.send('pet:roles-close') },
+  openActions(id: string) { ipcRenderer.send('pet:actions-open', id) },
+  idleActionIds(roleId: string) { return ipcRenderer.invoke('pet:idle-action-ids', roleId) },
+  idleAction(roleId: string, id: string) { return ipcRenderer.invoke('pet:idle-action', roleId, id) },
+  onLocalAction(callback: (action: unknown) => void) {
+    ipcRenderer.on('pet:local-action', (_event, action) => callback(action))
+  },
   login(username: string, password: string) {
     return ipcRenderer.invoke('pet:login', username, password)
+  },
+  setAccountMode(mode: 'login' | 'register') { ipcRenderer.send('pet:account-mode', mode) },
+  pickRegistrationAvatar() { return ipcRenderer.invoke('pet:register-avatar') },
+  clearRegistrationAvatar() { ipcRenderer.send('pet:register-avatar-clear') },
+  register(username: string, nickname: string, password: string) {
+    return ipcRenderer.invoke('pet:register', username, nickname, password)
   },
   closeAccount() {
     ipcRenderer.send('pet:account-close')
   },
+  onIncomingText(callback: () => void) { ipcRenderer.on('pet:incoming-text', () => callback()) },
+  onIncomingHeart(callback: () => void) { ipcRenderer.on('pet:incoming-heart', () => callback()) },
   onMotion(callback: (motion: PetMotion) => void) {
     ipcRenderer.on('pet:motion', (_event, motion: PetMotion) => callback(motion))
   },
@@ -46,19 +73,59 @@ contextBridge.exposeInMainWorld('pet', {
   openChat() {
     ipcRenderer.send('pet:chat-open')
   },
+  showChatConversation(id: string | null | undefined) { ipcRenderer.send('pet:chat-visible-conversation', id) },
   closeChat() {
     ipcRenderer.send('pet:chat-close')
   },
-  chatHistory(before?: string) {
-    return ipcRenderer.invoke('pet:chat-history', before)
+  onProfileChanged(callback: () => void) { ipcRenderer.on('pet:profile-changed', () => callback()) },
+  onChatMode(callback: (mode: 'contacts' | 'heart' | 'directory') => void) {
+    ipcRenderer.on('pet:chat-mode', (_event, mode) => callback(mode))
   },
-  chatAvatar(side: ChatMessage['sender']) {
-    return ipcRenderer.invoke('pet:chat-avatar', side)
+  onChatConversations(callback: (conversations: unknown[], incomingRequests: string[]) => void) {
+    ipcRenderer.on('pet:chat-conversations', (_event, conversations, incomingRequests) => callback(conversations, incomingRequests))
+  },
+  chatQuickReminders(conversationId?: string) { return ipcRenderer.invoke('pet:chat-quick-reminders', conversationId) },
+  chatFriends() { return ipcRenderer.invoke('pet:chat-friends') },
+  createChatGroup(name: string, memberIds: string[]) { return ipcRenderer.invoke('pet:chat-group-create', name, memberIds) },
+  addChatGroupMembers(conversationId: string, memberIds: string[]) { return ipcRenderer.invoke('pet:chat-group-add', conversationId, memberIds) },
+  leaveChatGroup(conversationId: string) { return ipcRenderer.invoke('pet:chat-group-leave', conversationId) },
+  chatFriendLookup(code: string) { return ipcRenderer.invoke('pet:chat-friend-lookup', code) },
+  chatFriendRequest(code: string) { return ipcRenderer.invoke('pet:chat-friend-request', code) },
+  chatFriendRespond(id: string, action: 'accept' | 'reject') { return ipcRenderer.invoke('pet:chat-friend-respond', id, action) },
+  chatFriendChange(id: string, action: 'remove' | 'block' | 'unblock') { return ipcRenderer.invoke('pet:chat-friend-change', id, action) },
+  chatHistory(before?: string, conversationId?: string) {
+    return ipcRenderer.invoke('pet:chat-history', before, conversationId)
+  },
+  chatAvatar(side: ChatMessage['sender'], conversationId?: string) {
+    return ipcRenderer.invoke('pet:chat-avatar', side, conversationId)
   },
   sendChat(draft: ChatSend) {
     return ipcRenderer.invoke('pet:chat-send', draft)
   },
-  readChat(id: string) {
-    return ipcRenderer.invoke('pet:chat-read', id)
+  readChat(id: string, conversationId?: string) {
+    return ipcRenderer.invoke('pet:chat-read', id, conversationId)
   },
+})
+
+contextBridge.exposeInMainWorld('petActions', {
+  close() { ipcRenderer.send('pet:actions-close') },
+  listRoles() { return ipcRenderer.invoke('pet:actions-role-list') },
+  role(roleId: string) { return ipcRenderer.invoke('pet:actions-role', roleId) },
+  motionAsset(roleId: string, motion: string) { return ipcRenderer.invoke('pet:actions-motion-asset', roleId, motion) },
+  list(roleId: string) { return ipcRenderer.invoke('pet:actions-list', roleId) },
+  pick(roleId: string) { return ipcRenderer.invoke('pet:actions-pick', roleId) },
+  save(roleId: string, draftId: string, name: string, frameMs: number) {
+    return ipcRenderer.invoke('pet:actions-save', roleId, draftId, name, frameMs)
+  },
+  listPublic(before?: string) { return ipcRenderer.invoke('pet:actions-cloud-list', before) },
+  installPublic(id: string) { return ipcRenderer.invoke('pet:actions-cloud-install', id) },
+  load(roleId: string, id: string) { return ipcRenderer.invoke('pet:actions-load', roleId, id) },
+})
+
+contextBridge.exposeInMainWorld('petProfile', {
+  close: () => ipcRenderer.send('pet:profile-close'),
+  get: () => ipcRenderer.invoke('pet:profile-get'),
+  nickname: (value: string) => ipcRenderer.invoke('pet:profile-nickname', value),
+  avatar: () => ipcRenderer.invoke('pet:profile-avatar'),
+  password: (oldPassword: string, newPassword: string) => ipcRenderer.invoke('pet:profile-password', oldPassword, newPassword),
 })

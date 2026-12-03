@@ -2,14 +2,17 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>醒酒器桌宠</title>
   <link rel="stylesheet" href="pet.css">
+  <script src="pet-motion-data.js"></script>
   <script src="pet.js" defer></script>
 </head>
 <body>
   <canvas id="sprite" width="152" height="208" role="img" aria-label="桌宠角色"></canvas>
+  <span id="incoming-text-effect" role="status" aria-label="收到新消息" hidden>···</span>
+  <span id="incoming-heart-effect" role="status" aria-label="收到爱心" hidden>♥</span>
   <div class="pet-actions" role="group" aria-label="桌宠操作">
     <button id="pet-message" type="button" aria-label="消息">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -25,5 +28,6 @@
       <span class="heart-burst" aria-hidden="true"><span>♥</span><span>♥</span><span>♥</span><span>♥</span></span>
     </button>
   </div>
+  <span id="pet-heart-feedback" role="status" hidden></span>
 </body>
 </html>

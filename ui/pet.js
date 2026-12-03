@@ -12,43 +12,15 @@ const sheetFilters = new Map([
 ])
 const messageButton = document.querySelector('#pet-message')
 const heartButton = document.querySelector('#pet-heart')
+const heartFeedback = document.querySelector('#pet-heart-feedback')
 const unreadDot = document.querySelector('#pet-unread-dot')
+const incomingHeart = document.querySelector('#incoming-heart-effect')
+let incomingHeartTimer
+const incomingText = document.querySelector('#incoming-text-effect')
+let incomingTextTimer
 
-const think = { row: 7, frames: [0, 1, 2, 3, 3, 3, 4, 5], delay: 200 }
-const typingMotion = {
-  row: 0,
-  frames: [0, 1, 2, 1, 2, 0, 1, 2, 1, 2, 0, 3],
-  delay: [95, 145, 145, 145, 145, 90, 145, 145, 145, 145, 120, 480],
-  loop: true,
-}
-const motions = {
-  idle: { row: 0, frames: [0, 1, 2, 3, 4, 5], delay: 240, loop: true },
-  runRight: { row: 1, frames: [0, 1, 2, 3, 4, 5, 6, 7], delay: 75, loop: true },
-  runLeft: { row: 2, frames: [0, 1, 2, 3, 4, 5, 6, 7], delay: 75, loop: true },
-  // 第 1、2 帧是抬手后的两个摆手姿势，第 3 帧换了另一只手。
-  wave: { row: 3, frames: [0, 1, 2, 1, 2, 1, 2, 1, 0], delay: 145 },
-  jump: { row: 4, frames: [0, 1, 2, 3, 4], delay: 115 },
-  think,
-  // 键盘素材加载前仍可播放原来的思考姿势。
-  typing: { row: think.row, frames: [2, 3], delay: 600, loop: true },
-  lookAround: { row: 8, frames: [0, 1, 2, 3, 4, 5], delay: 170 },
-}
-const reminderMotions = {
-  lunch: { row: 0, frames: [0, 1, 2, 3, 4, 5], delay: [350, 350, 380, 560, 500, 360] },
-  'end-of-day': { row: 1, frames: [0, 1, 2, 3, 4, 3, 4, 3, 5], delay: [380, 320, 240, 180, 180, 180, 180, 180, 500] },
-  water: { row: 2, frames: [0, 1, 2, 3, 4, 5, 6, 7], delay: [220, 300, 220, 550, 270, 550, 360, 440] },
-  stretch: { row: 3, frames: [0, 1, 2, 3, 2, 4, 5], delay: [230, 300, 350, 720, 240, 400, 360] },
-  'look-away': { row: 4, frames: [0, 1, 2, 3, 4, 5], delay: [300, 420, 650, 650, 320, 380] },
-}
-const reactionMotions = {
-  missYou: { row: 0, frames: [0, 1, 2, 1, 0], delay: [150, 230, 770, 220, 120] },
-  loveYou: { row: 1, frames: [0, 1, 2, 1, 0], delay: [150, 230, 840, 180, 110] },
-  hug: { row: 2, frames: [0, 1, 2, 1, 0], delay: [135, 185, 760, 175, 130] },
-  cheer: { row: 3, frames: [0, 1, 2, 1, 2], delay: [150, 210, 125, 500, 130] },
-  shy: { row: 4, frames: [0, 1, 2, 0], delay: [180, 370, 800, 160] },
-}
-const idleMotions = ['think', 'jump', 'lookAround']
-const gestures = ['wave', ...idleMotions]
+const { motions, reminderMotions, reactionMotions, typingMotion } = globalThis.petMotionData
+const gestures = ['wave', 'think', 'jump', 'lookAround']
 const reactions = Object.keys(reactionMotions)
 const clickMotions = [...gestures, ...reactions]
 const idleBlinkInterval = 11_000
@@ -67,11 +39,42 @@ let nextIdleBlink
 let pressedPointer
 let heartLitTimer
 let heartLitUntil = 0
+let heartFeedbackTimer
 let pendingHeartId
+let heartRetryAt = 0
 let role
 let roleSheets = new Map()
 let roleEffects
 let roleGeneration = 0
+let localActionGeneration = 0
+
+function roleAsset(visual, name) {
+  return visual.assetUrls?.[name] ?? '../assets/roles/' + visual.id + '/' + name
+}
+
+window.pet.checkRole?.(async (requestId, visual) => {
+  try {
+    const images = new Map()
+    if (visual.motions) {
+      await Promise.all([...new Set(Object.values(visual.motions).map(({sheet}) => sheet))].map(async (name) => {
+        const image = new Image()
+        image.src = roleAsset(visual, name)
+        await image.decode()
+        images.set(name, image)
+      }))
+      for (const motion of Object.values(visual.motions)) {
+        const image = images.get(motion.sheet)
+        if ((motion.row + 1) * visual.cellHeight > image.naturalHeight ||
+            motion.frames.some((f) => (f + 1) * visual.cellWidth > image.naturalWidth)) throw new Error('frame outside image')
+      }
+    } else {
+      await sheet.decode()
+    }
+    window.pet.reportRoleCheck(requestId, true)
+  } catch {
+    window.pet.reportRoleCheck(requestId, false)
+  }
+})
 
 function draw(source, row, column, effect) {
   const { width, height } = canvas
@@ -100,13 +103,61 @@ function playResting(restart = false) {
   play(isTyping ? 'typing' : dragMotion ?? 'idle', restart)
 }
 
-function play(name, restart = false, reminderMotion = false) {
+function legacyMotionSheet(name) {
+  return name === 'typing' && typingSheet.naturalWidth ? typingSheet :
+    reminderMotions[name] ? reminderSheet : reactionMotions[name] ? reactionSheet : sheet
+}
+
+function restingMotionChoices() {
+  const names = role?.motions ? Object.keys(role.motions)
+    : Object.keys({ ...motions, ...reminderMotions, ...reactionMotions })
+  return names.filter((name) => name !== 'idle' &&
+    (role?.motions ? roleSheets.get(role.motions[name].sheet) : legacyMotionSheet(name))?.naturalWidth)
+}
+
+function canStartIdleMotion() {
+  return currentMotion === 'idle' && isVisible && !isTyping && !dragMotion && pressedPointer === undefined && !isReminderMotion
+}
+
+function scheduleIdleMotion() {
+  const first = lastIdleMotion === undefined
+  const generation = localActionGeneration
+  idleTimer = setTimeout(async () => {
+    const stillIdle = () => generation === localActionGeneration && currentMotion === 'idle' && isVisible
+    if (!stillIdle()) return
+    if (!canStartIdleMotion()) { scheduleIdleMotion(); return }
+    const roleId = role?.id
+    // Main returns only IDs for the visible role and only while no priority tasks are playing.
+    const custom = roleId ? await window.pet.idleActionIds(roleId).catch(() => undefined) : []
+    if (!stillIdle()) return
+    if (!custom || !canStartIdleMotion()) { scheduleIdleMotion(); return }
+    const choices = [
+      ...restingMotionChoices().map((id) => ({ id, key: 'built-in:' + id })),
+      ...custom.map((id) => ({ id, key: 'local:' + id, local: true })),
+    ]
+    const different = choices.filter(({ key }) => key !== lastIdleMotion)
+    const pool = different.length ? different : choices
+    if (!pool.length) { scheduleIdleMotion(); return }
+    const choice = pool[Math.floor(Math.random() * pool.length)]
+    lastIdleMotion = choice.key
+    if (!choice.local) { play(choice.id, false, false, true); return }
+    const action = await window.pet.idleAction(roleId, choice.id).catch(() => undefined)
+    if (!stillIdle()) return
+    if (!action || !canStartIdleMotion() || !await playLocalAction(action, true)) {
+      if (currentMotion === 'idle' && isVisible && idleTimer === pendingTimer) scheduleIdleMotion()
+    }
+  }, first ? 4_000 + Math.random() * 2_000 : 12_000 + Math.random() * 12_000)
+  const pendingTimer = idleTimer
+}
+
+function play(name, restart = false, reminderMotion = false, once = false) {
   if (role?.motions && !role.motions[name]) {
     // 未随角色提供的动作只回到本角色待机，不借用另一角色的图集。
     name = 'idle'
     reminderMotion = false
   }
   if (name === currentMotion && !restart && isReminderMotion === reminderMotion) return
+  localActionGeneration++
   currentMotion = name
   isReminderMotion = reminderMotion
   clearTimeout(frameTimer)
@@ -117,7 +168,7 @@ function play(name, restart = false, reminderMotion = false) {
   const typing = name === 'typing' && typingSheet.naturalWidth ? typingMotion : undefined
   const roleMotion = role?.motions?.[name]
   const source = role?.motions ? roleSheets.get(roleMotion?.sheet) :
-    typing ? typingSheet : reminder ? reminderSheet : reaction ? reactionSheet : sheet
+    legacyMotionSheet(name)
   if (!source?.naturalWidth || !isVisible) return
 
   context.filter = role?.motions ? 'none' : (sheetFilters.get(source) ?? 'none')
@@ -135,28 +186,21 @@ function play(name, restart = false, reminderMotion = false) {
   function drawNext() {
     draw(source, row, frames[index], motion.effectFrames?.[index])
     let frameDelay = Array.isArray(delay) ? delay[index] : delay
-    if (name === 'idle' && index === 0) {
+    if (name === 'idle' && frames.length > 1 && index === 0) {
       const now = performance.now()
       nextIdleBlink ??= now + idleBlinkInterval
       frameDelay = Math.max(0, nextIdleBlink - now)
     } else if (name === 'idle' && index === 1) {
       nextIdleBlink = performance.now() + idleBlinkInterval
     }
+    if (name === 'idle' && frames.length === 1) return
     index++
-    if (loop && !reminderMotion && index === frames.length) index = 0
+    if (loop && !reminderMotion && !once && index === frames.length) index = 0
     frameTimer = setTimeout(index === frames.length ? playResting : drawNext, frameDelay)
   }
   drawNext()
 
-  if (name === 'idle') {
-    const first = lastIdleMotion === undefined
-    idleTimer = setTimeout(() => {
-      const choices = idleMotions.filter((motion) => motion !== lastIdleMotion && (!role?.motions || role.motions[motion]))
-      if (!choices.length) return
-      lastIdleMotion = first && choices.includes('jump') ? 'jump' : choices[Math.floor(Math.random() * choices.length)]
-      play(lastIdleMotion)
-    }, first ? 4_000 + Math.random() * 2_000 : 12_000 + Math.random() * 12_000)
-  }
+  if (name === 'idle') scheduleIdleMotion()
 }
 
 function playGesture(candidates) {
@@ -192,9 +236,13 @@ reminderSheet.src = '../assets/reminder-sprites.webp'
 reactionSheet.src = '../assets/reaction-sprites.webp'
 typingSheet.src = '../assets/typing-sprites.webp'
 window.pet.onRole((visual) => {
+  localActionGeneration++
   roleGeneration++
   pendingHeartId = undefined
+  heartRetryAt = 0
   clearHeartFeedback()
+  clearIncomingHeart()
+  clearIncomingText()
   heartButton.disabled = false
   isReminderMotion = false
   dragMotion = undefined
@@ -205,7 +253,8 @@ window.pet.onRole((visual) => {
   if (roleEffects) roleEffects.src = '../assets/roles/' + visual.id + '/effects.svg'
   document.title = visual.displayName
   canvas.setAttribute('aria-label', visual.displayName)
-  context.clearRect(0, 0, canvas.width, canvas.height)
+  clearTimeout(frameTimer)
+  clearTimeout(idleTimer)
   const generation = roleGeneration
   for (const name of new Set(Object.values(visual.motions ?? {}).map((m) => m.sheet))) {
     const image = new Image()
@@ -217,15 +266,85 @@ window.pet.onRole((visual) => {
     image.onerror = () => {
       if (generation === roleGeneration && visual.motions[currentMotion]?.sheet === name && currentMotion !== 'idle') play('idle', true)
     }
-    image.src = '../assets/roles/' + visual.id + '/' + name
+    image.src = roleAsset(visual, name)
   }
   playResting(true)
 })
+async function playLocalAction(action, ambient = false) {
+  if ((ambient && !canStartIdleMotion()) || !isVisible || dragMotion || (isReminderMotion && !action.official) || (action.roleId && role?.id !== action.roleId)) return
+  const generation = ++localActionGeneration
+  const image = new Image()
+  image.src = action.imageUrl
+  try { await image.decode() } catch { return }
+  if (generation !== localActionGeneration || !isVisible || dragMotion || (ambient && !canStartIdleMotion())) return
+  clearTimeout(frameTimer)
+  clearTimeout(idleTimer)
+  currentMotion = 'local-action'
+  isReminderMotion = !ambient
+  context.filter = 'none'
+  const scale = canvas.height / action.frameHeight
+  const width = action.frameWidth * scale
+  let frame = 0
+  function next() {
+    if (generation !== localActionGeneration) return
+    if (frame >= action.frameCount) return playResting(!ambient)
+    context.clearRect(0, 0, canvas.width, canvas.height)
+    const column = action.frames?.[frame] ?? frame
+    const row = action.row ?? 0
+    context.drawImage(image, column * action.frameWidth, row * action.frameHeight, action.frameWidth, action.frameHeight,
+      (canvas.width - width) / 2, 0, width, canvas.height)
+    const delay = action.delays?.[frame] ?? action.frameMs
+    frame++
+    frameTimer = setTimeout(next, delay)
+  }
+  next()
+  return true
+}
+window.pet.onLocalAction?.((action) => void playLocalAction(action))
+function clearIncomingHeart() {
+  clearTimeout(incomingHeartTimer)
+  incomingHeart.hidden = true
+  canvas.classList.remove('heart-received')
+}
+
+window.pet.onIncomingHeart?.(() => {
+  if (!isVisible) return
+  clearIncomingText()
+  clearIncomingHeart()
+  void canvas.offsetWidth // Restart only the small fallback motion on repeated hearts.
+  incomingHeart.hidden = false
+  const motion = role?.motions?.loveYou
+  const source = role?.motions ? roleSheets.get(motion?.sheet) : reactionSheet
+  if (!dragMotion && source?.naturalWidth) play('loveYou', true, true)
+  else if (!dragMotion) canvas.classList.add('heart-received')
+  incomingHeartTimer = setTimeout(clearIncomingHeart, 1_400)
+})
+
+function clearIncomingText() {
+  clearTimeout(incomingTextTimer)
+  if (incomingText) incomingText.hidden = true
+  canvas.classList.remove('text-received')
+}
+
+window.pet.onIncomingText?.(() => {
+  if (!isVisible || dragMotion || !incomingHeart.hidden) return
+  clearIncomingText()
+  void canvas.offsetWidth
+  incomingText.hidden = false
+  // Prefer the recipient's own animation. Don't interrupt typing, a reminder or a manual action.
+  if (!isTyping && !isReminderMotion) {
+    const source = role?.motions ? roleSheets.get(role.motions.lookAround?.sheet) : sheet
+    if (source?.naturalWidth) play('lookAround', true, false, true)
+    else canvas.classList.add('text-received')
+  }
+  incomingTextTimer = setTimeout(clearIncomingText, 1_400)
+})
+
 window.pet.onMotion((name) => {
   const source = reminderMotions[name] ? reminderSheet : reactionMotions[name] ? reactionSheet : sheet
   if (source !== sheet || gestures.includes(name) || name === 'typing') {
     // 提醒指定的表情也要完整播完，期间输入状态仍继续记录。
-    const activeSheet = role?.motions ? roleSheets.get(role.motions[name]?.sheet) :
+    const activeSheet = role?.motions ? roleSheets.get((role.motions[name] ?? role.motions.idle)?.sheet) :
       name === 'typing' && typingSheet.naturalWidth ? typingSheet : source
     if (isVisible && !dragMotion && activeSheet && (activeSheet.naturalWidth || !activeSheet.complete)) play(name, true, true)
     return
@@ -242,6 +361,7 @@ window.pet.onTyping((typing) => {
 window.pet.onVisibility((visible) => {
   if (visible === isVisible) return
   isVisible = visible
+  if (!visible) { clearIncomingHeart(); clearIncomingText() }
   playResting(true)
 })
 
@@ -273,7 +393,22 @@ function clearHeartFeedback() {
   heartLitUntil = 0
   heartButton.classList.remove('is-lit', 'is-pulsing')
 }
+function displayHeartFeedback(message) {
+  if (!heartFeedback || typeof message !== 'string' || !message) return
+  clearTimeout(heartFeedbackTimer)
+  heartFeedback.textContent = message
+  heartFeedback.hidden = false
+  heartFeedbackTimer = setTimeout(() => {
+    heartFeedback.hidden = true
+    heartFeedback.textContent = ''
+  }, heartLitDuration)
+}
+
 heartButton.addEventListener('click', async () => {
+  if (heartRetryAt > performance.now()) {
+    displayHeartFeedback('请等 ' + Math.ceil((heartRetryAt - performance.now()) / 1000) + ' 秒再试。')
+    return
+  }
   if (heartButton.classList.contains('is-pulsing')) {
     heartButton.classList.remove('is-pulsing')
     void heartButton.offsetWidth
@@ -288,7 +423,15 @@ heartButton.addEventListener('click', async () => {
   try {
     pendingHeartId ??= crypto.randomUUID()
     const result = await window.pet.sendChat({ kind: 'heart', clientId: pendingHeartId })
-    if (generation === roleGeneration && result.ok) pendingHeartId = undefined
+    if (generation === roleGeneration) {
+      if (result.ok) pendingHeartId = undefined
+      if (!result.ok && Number.isSafeInteger(result.retryAfterSeconds) && result.retryAfterSeconds > 0) {
+        heartRetryAt = performance.now() + result.retryAfterSeconds * 1000
+      }
+      if (result.ok || result.retryAfterSeconds) displayHeartFeedback(result.message)
+    }
+  } catch {
+    if (generation === roleGeneration) displayHeartFeedback('发送失败，请稍后重试。')
   } finally {
     if (generation === roleGeneration) heartButton.disabled = false
   }

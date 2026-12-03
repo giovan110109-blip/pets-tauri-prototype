@@ -1,0 +1,81 @@
+:root {
+  color-scheme: light dark;
+  font: 13px/1.4 -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #33251d;
+  --paper: #fcf9f5;
+  --frame: #e3cdbb;
+  --card: #fffcf8;
+  --edge: #eaded2;
+  --accent: #9c351f;
+  --active-edge: #d07a5d;
+  --soft: #f8e6dc;
+  --muted: #725e51;
+  --error: #a12637;
+  --hero: radial-gradient(ellipse at center, #fff5e3, #efddc8);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color: #faeee2;
+    --paper: #261c17;
+    --frame: #624b3d;
+    --card: #30231d;
+    --edge: #554135;
+    --accent: #ffac8d;
+    --active-edge: #d98061;
+    --soft: #492d24;
+    --muted: #d3b8a7;
+    --error: #ffa0aa;
+    --hero: radial-gradient(ellipse at center, #4a3527, #3d2c23);
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { display: flow-root; margin: 0; height: 100vh; overflow: hidden; background: transparent; }
+.role-shell {
+  display: grid; grid-template-rows: auto minmax(0, 1fr); overflow: hidden;
+  height: calc(100vh - 10px); margin: 5px;
+  border: 1px solid var(--frame); border-radius: 19px; background: var(--paper);
+  box-shadow: 0 2px 5px #42241630;
+}
+header { display: flex; justify-content: space-between; padding: 9px 13px; align-items: center; border-bottom: 1px solid var(--edge); -webkit-app-region: drag; }
+.window-title { display: flex; align-items: center; gap: 8px; }
+.window-title img { display: block; object-fit: contain; border-radius: 8px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 15px; font-weight: 720; }
+h2 { font-size: 13px; }
+main { min-height: 0; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 15px 16px 20px; }
+.selected-preview { position: relative; display: grid; place-items: center; height: 151px; border-radius: 13px; background: var(--hero); overflow: hidden; margin-bottom: 12px; }
+#selected-sprite { width: 130px; height: 136px; }
+.current-tag, .current-name { position: absolute; z-index: 1; left: 10px; }
+.current-tag { top: 9px; border-radius: 9px; background: var(--card); padding: 2px 7px; font-size: 11px; font-weight: 650; }
+.current-name { bottom: 9px; font-weight: 700; max-width: 42%; overflow-wrap: anywhere; }
+.preview-note { position: absolute; color: var(--muted); }
+.toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+button { font: inherit; cursor: pointer; border: 1px solid var(--edge); border-radius: 10px; padding: 6px 11px; color: inherit; background: var(--card); -webkit-app-region: no-drag; }
+button:hover:not(:disabled) { border-color: var(--active-edge); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button:disabled { cursor: default; }
+#import { background: var(--soft); color: var(--accent); border-color: transparent; font-weight: 650; }
+#close { border-color: transparent; background: transparent; color: var(--muted); padding: 0; width: 28px; height: 28px; font-size: 19px; line-height: 1; }
+#close:hover { color: var(--accent); background: var(--soft); }
+.status { margin: 8px 0; color: var(--muted); }
+.status:empty { display: none; }
+.status[data-error="true"] { color: var(--error); }
+ul { margin: 9px 0 0; padding: 0; list-style: none; }
+#roles { display: grid; gap: 7px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#roles li { min-width: 0; }
+#roles li > button { padding: 6px; display: grid; width: 100%; height: 100%; justify-items: center; align-content: start; gap: 2px; min-width: 0; border-radius: 11px; text-align: center; }
+button[aria-pressed="true"] { border-color: var(--active-edge); background: var(--soft); }
+#roles canvas { width: 58px; height: 58px; }
+.name { overflow-wrap: anywhere; font-weight: 650; min-width: 0; max-width: 100%; }
+.badge { font-size: 11px; color: var(--muted); }
+button[aria-pressed="true"] .badge { color: var(--accent); }
+.actions-row { display: flex; justify-content: flex-end; }
+#selected-actions { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; border-color: transparent; background: transparent; font-weight: 650; }
+#selected-actions:hover { color: var(--accent); background: var(--soft); }
+.cloud-help { margin-top: 5px; color: var(--muted); font-size: 11px; }
+.cloud-library { border-top: 1px solid var(--edge); margin-top: 10px; padding-top: 12px; }
+#cloud-roles { display: grid; grid-template-columns: 1fr; gap: 6px; margin-bottom: 8px; }
+#cloud-roles > li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 8px; background: var(--card); border: 1px solid var(--edge); border-radius: 11px; }
+#cloud-roles > li > button { width: auto; padding: 4px 9px; flex: none; }
+@media (max-width: 300px) { #roles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

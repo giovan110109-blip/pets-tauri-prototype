@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>登录 · 醒酒器桌宠</title>
   <link rel="stylesheet" href="account.css">
@@ -12,18 +12,39 @@
   <main aria-labelledby="heading">
     <header class="brand">
       <img src="../assets/brand/homepage-logo-compact.png" alt="醒酒器" width="548" height="209">
-      <button id="close" type="button" class="close" aria-label="关闭登录">×</button>
+      <button id="close" type="button" class="close" aria-label="关闭账号窗口">×</button>
     </header>
     <h1 id="heading">登录桌宠</h1>
-    <form>
+    <form id="login" aria-label="登录桌宠">
       <label for="account-username">账号</label>
       <input id="account-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="80">
       <label for="account-password">密码</label>
       <input id="account-password" type="password" name="password" autocomplete="current-password" required maxlength="256">
-      <p id="result" role="alert" hidden></p>
+      <p id="login-notice" class="notice" role="status" hidden></p>
+      <p id="result" class="form-error" role="alert" hidden></p>
       <div class="actions">
         <button id="cancel" type="button">暂不登录</button>
         <button id="submit" type="submit">登录</button>
+      </div>
+      <button id="open-register" class="form-link" type="button">注册账号</button>
+    </form>
+    <form id="register" aria-label="注册账号" hidden>
+      <label for="registration-avatar">头像</label>
+      <div class="avatar-row">
+        <span class="avatar-preview" aria-hidden="true"><img id="registration-preview" alt="" hidden><span id="avatar-initial">＋</span></span>
+        <button id="registration-avatar" type="button">选择头像</button>
+        <span id="registration-file" aria-live="polite" title="PNG、JPG 或 WebP，不超过 1 MiB">未选择</span>
+      </div>
+      <label for="registration-nickname">昵称</label>
+      <input id="registration-nickname" name="nickname" autocomplete="nickname" required maxlength="60">
+      <label for="registration-username">登录账号</label>
+      <input id="registration-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9._\-]{2,31}" title="3–32 位字母、数字、点、下划线或连字符，以字母或数字开头">
+      <label for="registration-password">密码</label>
+      <input id="registration-password" type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="72">
+      <p id="registration-error" class="form-error" role="alert" hidden></p>
+      <div class="actions">
+        <button id="back-login" type="button">返回登录</button>
+        <button id="register-submit" type="submit">注册</button>
       </div>
     </form>
   </main>

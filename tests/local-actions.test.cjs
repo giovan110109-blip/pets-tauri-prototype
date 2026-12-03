@@ -1,0 +1,119 @@
+const assert = require('node:assert/strict')
+const { mkdtemp, readFile, rm, symlink, writeFile } = require('node:fs/promises')
+const { join } = require('node:path')
+const { tmpdir } = require('node:os')
+const { test } = require('node:test')
+const { inspectActionSheet, LocalActionLibrary } = require(process.env.PETS_LOCAL_ACTIONS_BUILD || '../build/local-actions.js')
+
+// Real lossless WebP fixtures: 8 colored transparent frames and a 1-frame opaque sheet.
+const alpha = Buffer.from('UklGRqAAAABXRUJQVlA4TJQAAAAv/8UzEEcgEEhC3F9nCQVtG6Dw4IRGa/4TCDOCM9zUti0nkZA4yIqCycAogLGnoqajpcT6W1fAjuj/BDT8z//8z//8b6Jtl143Lul165led3mm173e6XWfb3rd759e1w/p/Md//Md//Md//Md//Md//Md//Md//Md//Md//Md//Md//Md//Md//BfF//zP//zP/+gP', 'base64')
+const opaque = Buffer.from('UklGRigAAABXRUJQVlA4TBsAAAAvv8AzAAdQqKhW/wMK0jZg6t9+dyL6n9x//wAA', 'base64')
+const lossyAlpha = Buffer.from('UklGRmIEAABXRUJQVlA4WAoAAAAQAAAA/wUAzwAAQUxQSC0AAAABDzD/ERHCTNs25Q+6O4egckT/BQRFDtiRDY3/el/8/+E//uM//lML/tv++C8AVlA4IA4EAAAQZACdASoABtAAPpFGnEulo6Kho3t4iLASCWdu4XdOOfbuxL/K7r/SEX3+X4AeoS0u6GmfDS0u6GmfDS0u6GmfDS0u6GmfDS0u6GmfDS0u6GmfDS0u6GmfDS0u6GmfDSyzYNTV/aFy3vhmOZnompqv2DtfePBuI8a5TzLn/SOp9dER6J6tDJ5uTJ1uERHonq0Mnm5MnW4REeierQyebkydbhER6J6tDJ5uTJ1uERHonq0Mnm5MnW4REeieAhGGGA7tV1JyCp3YaBIAQfLS8jjjFKXe2KBUIGoMe2F9iiORo+BkCTkafWGhHSr4Gn1hoqObTnUnIKnRNp1JyCp3YaZ8NLSZwnDXgB6HKxLwA9EswG2hpnw0npKvCp3YaBNOtd0NM5XRhPhpaXEbdt0NM+Glpd0NM9u9Otd0NM5XPu6GmfCYuCseanddqDUnIKncuznUnIKnTINXNTuwz5t7wkdScgqd2GmfCYuCseanddqE4a8APQ5WQR5qd2FXLuLXdDTAZx0JHUnHEZBHmp3YUkchNnw0tLuhpnw0noGrmp3YaBNYE2fDSzAcFY81O67UGpOQVO5dn23Q0z4TFwVjzU7rnlPsjqTkFTuw0z4ZysgjzU7sKuYZDTPhpPQNXNTuw0Cada7oaZyujCfDS0uQg1c1O7DPm3vCR1JyCp3YaZ8Ji4Kx5qd12oThrwA9DlZBHmp3YVcu4td0NMBnHQkdSccRkEeandhSRyE2fDS0u6GmfDSegauandhoE1gTZ8NLMBwVjzU7rtQak5BU7l2fbdDTPhMXBWPNTuueU+yOpOQVO7DTPhnKyCPNTuwq5hkNM+Gk9A1c1O7DQJp1ruhpnK6MJ8NLS5CDVzU7sM+be8JHUnIKndhpnwkyhcczPRNTV/aFy3vhmOZS7Ln/SOp9g7X3jwbiPGuU8yff0jqfYO1948G4jxrlPMudFydbhER6J6tDJ5uTJ1uBJHonq0Mnm5MnW4REeieXAyebkydbhER6J6tDJ5srI6TgZJuKiAnIKndhpnw0tLuhpnw0tLuhpnw0tLuhpnw0tLuhpnw0tLuhpnw0tLuhpnwzQAD++pgA/xNHVTzv/5++9X4qhENvNgQAAAfpgMjW2puj/E0OQfaOjo8jFRz631/2wyNvW2puj/EzRPrUfn+t9f6unOOttTdH+JmifFRzjk/xNBQBdxcXFxcXFxcV5vbxw7+/wBlgDT1c7w5ngpdNgodgGudw/bTYXw+O+O+O+O+O+O+O+ZS5mpG2wRTefHGtjFSAIHkbX+CkIHwU4R55Hd5V9O6HS2HI0Mwr26Dp8FUBfiBTAinsOsYV0XkhEdfjrGFdF5IRHX46xhXReSER1+OsYV0XkhEdfjrGEAAAAAAAAAAAAAA=', 'base64')
+const jingjing = { id: 'jingjing', frameWidth: 192, frameHeight: 208 }
+const chibi = { ...jingjing, id: 'chibi-glasses' }
+
+test('inspects target dimensions, frame count and required transparency', () => {
+  assert.equal(inspectActionSheet(alpha,192,208),8)
+  assert.equal(inspectActionSheet(lossyAlpha,192,208),8)
+  assert.throws(() => inspectActionSheet(opaque,192,208),/透明通道/)
+  assert.throws(() => inspectActionSheet(alpha,191,208),/尺寸/)
+  assert.throws(() => inspectActionSheet(alpha,192,104),/尺寸/)
+  assert.throws(() => inspectActionSheet(alpha.subarray(0,-1),192,208),/损坏/)
+  assert.throws(() => inspectActionSheet(alpha,1,208),/60 帧/)
+  const animated = Buffer.from(alpha)
+  animated.write('ANMF',12,'ascii')
+  assert.throws(() => inspectActionSheet(animated,192,208),/动态 WebP/)
+})
+
+test('copies source and isolates actions per role; restarts leave valid action available', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(),'pets-action-'))
+  t.after(() => rm(dir,{force:true,recursive:true}))
+  const original = join(dir,'spin.webp')
+  const library = new LocalActionLibrary(dir)
+  await writeFile(original,alpha)
+  assert.deepEqual(await library.list(jingjing.id), [])
+  const draft = await library.stage(jingjing,original)
+  assert.equal(draft.frameCount,8)
+  await assert.rejects(library.save(chibi.id,draft.draftId,'转圈',90),/过期/)
+  await assert.rejects(library.save(jingjing.id,draft.draftId,'  ',90),/名称/)
+  await assert.rejects(library.save(jingjing.id,draft.draftId,'转圈',39),/间隔/)
+  // Save the validated snapshot, not a later file change.
+  await writeFile(original,opaque)
+  const action = await library.save(jingjing.id,draft.draftId,' 转圈 ',125)
+  assert.equal(action.name,'转圈')
+  assert.equal(action.frameMs,125)
+  await assert.rejects(library.save(jingjing.id,draft.draftId,'转圈',90),/过期/)
+  assert.deepEqual(await readFile(join(dir,'local-actions',jingjing.id,action.id,'sheet.webp')),alpha)
+  await rm(original)
+  const restarted = new LocalActionLibrary(dir)
+  assert.deepEqual(await restarted.list(jingjing.id),[action])
+  assert.deepEqual(await restarted.list(chibi.id),[])
+  await assert.rejects(restarted.load(chibi.id,action.id))
+  assert.equal((await restarted.load(jingjing.id,action.id)).imageUrl,draft.imageUrl)
+})
+
+test('cannot save broken or linked sources, and failed imports preserve existing actions', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(),'pets-action-'))
+  t.after(() => rm(dir,{force:true,recursive:true}))
+  const good = join(dir,'good.webp')
+  const damaged = join(dir,'damaged.webp')
+  const link = join(dir,'link.webp')
+  await writeFile(good,alpha)
+  await writeFile(damaged,alpha.subarray(0,30))
+  await symlink(good,link)
+  const library = new LocalActionLibrary(dir)
+  const first = await library.stage(jingjing,good)
+  const action = await library.save(jingjing.id,first.draftId,'转圈',90)
+  await assert.rejects(library.stage(jingjing,damaged),/损坏/)
+  await assert.rejects(library.stage(jingjing,link),/读取/)
+  await assert.rejects(library.list('../jingjing'),/无效/)
+  assert.deepEqual(await library.list(jingjing.id),[action])
+  assert.ok(await library.load(jingjing.id,action.id))
+})
+
+test('public action downloads verify bytes before caching and remain usable offline', async (t) => {
+  const { createHash } = require('node:crypto')
+  const { createPublicAssets, publicActionLocalId } = require('../build/public-assets.js')
+  const id = 'a'.repeat(24)
+  const path = '/uploads/files/pet-community-' + id + '-0.webp'
+  const hash = createHash('sha256').update(alpha).digest('hex')
+  const meta = { id, kind: 'action', name: '公开挥手', roleId: 'jingjing', frameWidth: 192, frameHeight: 208,
+    frameCount: 8, frameMs: 90, files: [{ name: 'sheet.webp', path, bytes: alpha.length, sha256: hash }] }
+  let good = false
+  const client = createPublicAssets('https://fixture.test', async (url, opts) => {
+    const u = new URL(url)
+    assert.equal(u.origin, 'https://fixture.test')
+    assert.equal(opts.credentials, 'omit')
+    if (u.pathname === path) {
+      assert.equal(opts.headers, undefined)
+      return new Response(good ? alpha : Buffer.alloc(alpha.length))
+    }
+    return Response.json({ success: true, data: meta })
+  })
+  const entry = await client.manifest(id, 'action')
+  await assert.rejects(client.download(entry), /校验/)
+  await assert.rejects(client.download({ ...entry, files: [{ ...meta.files[0], path: '//other.test/' + id }] }), /地址/)
+  good = true
+  const downloaded = (await client.download(entry)).get('sheet.webp')
+  const root = await mkdtemp(join(tmpdir(), 'pet-public-action-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const local = new LocalActionLibrary(root)
+  const action = { id: publicActionLocalId(id), roleId: 'jingjing', name: meta.name,
+    frameWidth: 192, frameHeight: 208, frameCount: 8, frameMs: 90 }
+  assert.deepEqual(await local.installPublic(action, downloaded), action)
+  assert.deepEqual(await local.installPublic(action, downloaded), action)
+  const offline = new LocalActionLibrary(root)
+  assert.deepEqual(await offline.list('jingjing'), [action])
+  assert.equal((await offline.load('jingjing', action.id)).imageUrl, 'data:image/webp;base64,' + alpha.toString('base64'))
+})
+
+test('an older backend never receives a public asset as a generic upload', async () => {
+  const { createPublicAssets } = require('../build/public-assets.js')
+  const calls = []
+  const client = createPublicAssets('https://fixture.test', async (url) => {
+    calls.push(url)
+    return Response.json({ message: 'Not Found' }, { status: 404 })
+  })
+  await assert.rejects(client.publish('fake', { kind: 'action' }, new Map([['sheet.webp', alpha]])))
+  assert.deepEqual(calls, ['https://fixture.test/api/pets/assets?kind=action'])
+})

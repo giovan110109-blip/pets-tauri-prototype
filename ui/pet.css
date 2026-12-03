@@ -128,3 +128,73 @@ canvas:active {
   top: 4px;
   width: 7px;
 }
+
+#pet-heart-feedback {
+  background: #fff8ee;
+  border: 1px solid #eac9a7;
+  border-radius: 999px;
+  bottom: 49px;
+  color: #753b23;
+  font: 12px/1.4 system-ui, sans-serif;
+  left: 50%;
+  max-width: 128px;
+  overflow: hidden;
+  padding: 3px 8px;
+  pointer-events: none;
+  position: absolute;
+  text-overflow: ellipsis;
+  transform: translateX(-50%);
+  white-space: nowrap;
+  z-index: 2;
+}
+
+#incoming-heart-effect {
+  position: absolute;
+  z-index: 2;
+  top: 22px;
+  right: 13px;
+  color: #df3560;
+  text-shadow: 0 1px 1px #fff, 0 0 5px #ffe7eb;
+  font: 22px/1 system-ui, sans-serif;
+  pointer-events: none;
+}
+#incoming-heart-effect[hidden] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  #incoming-heart-effect:not([hidden]) { animation: incoming-heart-float 1.4s ease-out both; }
+  #sprite.heart-received { transform-origin: 50% 92%; animation: incoming-heart-bounce 640ms ease-out; }
+}
+@keyframes incoming-heart-float {
+  0% { opacity: 0; transform: translateY(7px) scale(.65); }
+  25% { opacity: 1; transform: translateY(0) scale(1.12); }
+  70% { opacity: 1; }
+  100% { opacity: 0; transform: translateY(-14px) scale(.85); }
+}
+@keyframes incoming-heart-bounce {
+  30% { transform: translateY(-4px) scale(1.035); }
+  62% { transform: translateY(1px) scale(.985); }
+}
+
+#incoming-text-effect {
+  position: absolute;
+  z-index: 2;
+  top: 25px;
+  right: 8px;
+  pointer-events: none;
+  min-width: 24px;
+  padding: 1px 4px;
+  border: 1px solid #d9ae83;
+  border-radius: 10px 10px 10px 3px;
+  background: #fff6e8;
+  color: #80553e;
+  font: 700 15px/12px system-ui, sans-serif;
+  text-align: center;
+}
+#incoming-text-effect[hidden] { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  #incoming-text-effect:not([hidden]) { animation: incoming-heart-float 1.4s ease-out both; }
+  #sprite.text-received { transform-origin: 50% 85%; animation: incoming-text-peek 640ms ease-in-out; }
+}
+@keyframes incoming-text-peek {
+  35% { transform: translateX(3px) rotate(3deg); }
+  70% { transform: translateX(-1px) rotate(-2deg); }
+}

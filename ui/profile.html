@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'none'; base-uri 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>个人资料 · 醒酒器桌宠</title>
+  <link rel="stylesheet" href="profile.css">
+  <script src="profile.js" defer></script>
+</head>
+<body>
+  <div class="profile-shell">
+    <header>
+      <img class="brand" src="../assets/icon.png" alt="">
+      <h1 id="heading">个人资料</h1>
+      <button id="close" class="close" type="button" aria-label="关闭个人资料"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8m0-8-8 8"/></svg></button>
+    </header>
+    <main aria-labelledby="heading">
+      <div class="identity">
+        <div class="avatar" aria-hidden="true"><span id="initial">·</span><img id="avatar-image" alt="" hidden></div>
+        <div class="user"><strong id="display-name">加载中…</strong><span>登录账号 · <span id="username">正在读取…</span></span></div>
+        <button id="avatar" class="soft" type="button" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 4.5h13v11h-13zM4 13l3-3 2 2 2.6-3.2 4.4 5"/><circle cx="7.7" cy="7.3" r=".5"/></svg>更换头像</button>
+      </div>
+      <section class="profile-section" aria-labelledby="basic">
+        <h2 id="basic">基本资料</h2>
+        <form id="nickname-form">
+          <label for="nickname">昵称</label>
+          <div class="field-row">
+            <input id="nickname" name="nickname" autocomplete="nickname" required maxlength="60" disabled>
+            <button id="save-nickname" class="primary" type="submit" disabled>保存昵称</button>
+          </div>
+        </form>
+        <p id="status" role="status" hidden></p>
+      </section>
+      <section class="profile-section" aria-labelledby="security">
+        <h2 id="security">账号安全</h2>
+        <details id="password-panel">
+          <summary>
+            <span class="security-mark"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="7" cy="8" r="3"/><path d="m9.2 10.2 5 5m-1.8-1.8 1.7-1.7"/></svg></span>
+            <span class="security-label">修改密码</span>
+            <svg class="chevron" viewBox="0 0 20 20" aria-hidden="true"><path d="m8 5 5 5-5 5"/></svg>
+          </summary>
+          <form id="password-form">
+            <p class="password-note">修改后需用新密码重新登录桌宠。同一账号的后台密码也会更新。</p>
+            <label for="old-password">原密码</label>
+            <input type="password" id="old-password" autocomplete="current-password" maxlength="256" required disabled>
+            <label for="new-password">新密码</label>
+            <input type="password" id="new-password" autocomplete="new-password" minlength="8" maxlength="72" required disabled>
+            <label for="confirm-password">再输一次新密码</label>
+            <input type="password" id="confirm-password" autocomplete="new-password" minlength="8" maxlength="72" required disabled>
+            <button id="save-password" class="primary" type="submit" disabled>修改密码</button>
+            <p id="password-status" role="status" hidden></p>
+          </form>
+        </details>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

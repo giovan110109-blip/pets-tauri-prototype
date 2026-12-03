@@ -1,0 +1,169 @@
+const assert = require('node:assert/strict')
+const { EventEmitter } = require('node:events')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const vm = require('node:vm')
+const ts = require('typescript')
+const test = require('node:test')
+
+test('desktop menu drives role picker and home hearts enforce zero, one and many recipient modes', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-workflow-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const root = path.join(__dirname, '..')
+  const listeners = new EventEmitter()
+  const app = Object.assign(new EventEmitter(), {
+    isPackaged: false, dock: { hide() {} }, setName() {}, getPath: () => dir, setPath() {},
+    requestSingleInstanceLock: () => true, whenReady: async () => {}, setAppUserModelId() {}, focus() {}, quit() {},
+  })
+  const windows = [], handlers = new Map()
+  let tray, friends = [], dialogCalls = [], rendered = [], chatModes = []
+  const aid = 'a'.repeat(24), bid = 'b'.repeat(24), cid = 'c'.repeat(24)
+  const owner = { id: aid, username: 'fixture-owner', nickname: '测试用户', roleId: 'jingjing' }
+  const makeFriend = (id, nickname) => ({
+    id: aid + ':' + id, conversationId: 'pet-friends:' + aid + ':' + id,
+    status: 'active', canSend: true, peer: { id, nickname },
+  })
+  class Window extends EventEmitter {
+    constructor(opts) {
+      super()
+      this.bounds = { x: 0, y: 0, width: opts.width, height: opts.height }
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: {}, isDestroyed: () => false, isLoadingMainFrame: () => false, setWindowOpenHandler() {},
+        send: (name, ...args) => {
+          if (name === 'pet:check-role') queueMicrotask(() => listeners.emit('pet:role-checked', this.event(), args[0], true))
+          if (name === 'pet:role') rendered.push(args[0].id)
+          if (name === 'pet:chat-mode') chatModes.push(args[0])
+          if (name === 'pet:incoming-text') rendered.push('incoming-text')
+        },
+      })
+      windows.push(this)
+    }
+    event() { return { sender: this.webContents, senderFrame: this.webContents.mainFrame } }
+    loadFile(p) {
+      this.name = path.basename(p)
+      queueMicrotask(() => { this.webContents.emit('did-finish-load'); this.emit('ready-to-show') })
+      return Promise.resolve()
+    }
+    isDestroyed() { return false }
+    isVisible() { return Boolean(this.visible) }
+    isFocused() { return true }
+    getBounds() { return this.bounds }
+    setPosition(x, y) { this.bounds = { ...this.bounds, x, y } }
+    setSize() {} setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} focus() {} moveTop() {}
+    show() { this.showInactive() }
+    showInactive() { this.visible = true; this.emit('show') }
+    hide() { this.visible = false; this.emit('hide') }
+    destroy() { this.emit('closed') }
+    close() { this.destroy() }
+  }
+  class Tray {
+    constructor() { tray = this }
+    setToolTip() {} setImage() {}
+    setContextMenu(menu) { this.menu = menu }
+  }
+  const sent = []
+  let chatOptions
+  let cooldownResult
+  const chat = {
+    friends: async () => ({ ok: true, data: { friendships: friends, requests: [] } }),
+    send: async (d) => { sent.push(d); return cooldownResult ?? { ok: true, data: { ...d } } },
+    refresh() {}, resume() {}, pause() {}, accessChanged() {},
+  }
+  const electron = {
+    app, BrowserWindow: Window, Tray,
+    dialog: { async showMessageBox(_, opts) { dialogCalls.push(opts) } },
+    Menu: { buildFromTemplate: (m) => m }, nativeImage: { createFromPath: () => ({ resize: () => ({}) }) },
+    ipcMain: { on: listeners.on.bind(listeners), handle: (name, fn) => handlers.set(name, fn) },
+    powerMonitor: new EventEmitter(),
+    screen: Object.assign(new EventEmitter(), {
+      getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 900 } }),
+      getDisplayMatching: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 900 } }),
+    }),
+  }
+  function compileHelper(name) {
+    const code = ts.transpileModule(fs.readFileSync(path.join(root,'src',name+'.ts'),'utf8'),
+      { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+    const localModule = {exports:{}}
+    vm.runInNewContext(code,{module:localModule,exports:localModule.exports,require:()=>({PRODUCTION_ORIGIN:'https://fixture.test'})})
+    return localModule.exports
+  }
+  const { createTextMessageNudge, chatActionsForPoll } = compileHelper('pet-chat')
+  const substitutes = {
+    electron,
+    './account-session': { createAccountSession: () => ({
+      getToken: () => 'fixture-token', getAccount: () => owner, verify: async () => {}, dispose() {},
+    }) },
+    './official-actions': { createOfficialActions: () => ({ reportRole: async () => {}, clear() {} }) },
+    './updates': { createWindowsUpdater: () => ({ menu() {}, dispose() {}, accessChanged() {} }) },
+    './typing': { watchTyping: () => () => {} },
+    './reminder-config': { readReminderConfig: () => undefined, fetchReminderConfig: async () => undefined },
+    './pet-chat': {
+      chatPresets: {}, createPetChat: (opts) => { chatOptions = opts; return chat }, createTextMessageNudge, chatActionsForPoll, isChatMessageId: () => true, isGroupChatId: (id) => typeof id === 'string' && /^pet-group:[a-f0-9]{24}$/.test(id), CHAT_REMINDER_WINDOW_MS: 120000,
+      createReceivedHeartQueue: () => ({ isPlaying: () => false, playNext() {}, clear() {} }),
+    },
+  }
+  const modules = new Map()
+  function requireLocal(name) {
+    if (name in substitutes) return substitutes[name]
+    if (!name.startsWith('.')) return require(name)
+    if (modules.has(name)) return modules.get(name).exports
+    const file = path.resolve(root, 'src', name + '.ts')
+    const s = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+    const module = { exports: {} }
+    modules.set(name, module)
+    vm.runInNewContext(s, {
+      module, exports: module.exports, require: requireLocal, __dirname: path.join(root, 'src'),
+      process: { ...process, env: {}, platform: 'darwin' }, URL, Buffer, AbortController, crypto: require('node:crypto'),
+      setTimeout, clearTimeout, setInterval: () => 0, clearInterval, console,
+    })
+    return module.exports
+  }
+  requireLocal('./main')
+  const wait = async () => { await new Promise((resolve) => setImmediate(resolve)); await new Promise((resolve) => setImmediate(resolve)) }
+  await wait()
+  assert.equal(rendered.at(-1), 'jingjing')
+  tray.menu.find((item) => item.label === '角色选择…').click()
+  await wait()
+  const chooser = windows.find((w) => w.name === 'role-picker.html')
+  assert.equal(handlers.get('pet:roles-list')(chooser.event()).length, 3)
+  await handlers.get('pet:roles-select')(chooser.event(), 'xingjiuqi')
+  assert.equal(rendered.at(-1), 'xingjiuqi')
+  const pet = windows.find((w) => w.name === 'pet.html')
+  listeners.emit('pet:chat-open', pet.event())
+  await wait()
+  const conversationWindow = windows.find((w) => w.name === 'chat.html')
+  const conversationId = makeFriend(bid, '好友 B').conversationId
+  listeners.emit('pet:chat-visible-conversation', conversationWindow.event(), conversationId)
+  const now = Date.now()
+  const later = (id, conversationId) => ({ id, conversationId, kind: 'text', sender: 'admin', createdAt: new Date(now).toISOString() })
+  const incoming = (messages) => chatOptions.onPoll({messages, unread:true, serverTime:now})
+  incoming([later(aid, conversationId)])
+  assert.equal(rendered.filter(x=>x==='incoming-text').length, 0)
+  incoming([later(bid, makeFriend(cid,'好友 C').conversationId), later(cid, makeFriend(cid,'好友 C').conversationId)])
+  assert.equal(rendered.filter(x=>x==='incoming-text').length, 1)
+  const write = handlers.get('pet:chat-send')
+  const heart = { kind: 'heart', clientId: '12345678-1234-1234-1234-123456789abc' }
+  await write(pet.event(), heart); await wait()
+  assert.equal(chatModes.at(-1), 'contacts')
+  assert.equal(sent.length, 0)
+  friends = [makeFriend(bid, '好友 B'), makeFriend(cid, '好友 C')]
+  await write(pet.event(), heart)
+  assert.equal(chatModes.at(-1), 'heart')
+  assert.equal(sent.length, 0)
+  friends = [makeFriend(bid, '好友 B')]
+  const reply = await write(pet.event(), heart)
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].conversationId, friends[0].conversationId)
+  assert.match(reply.message, /已发给.*好友 B/)
+  assert.equal(dialogCalls.length, 0)
+  friends = [makeFriend(bid,'好友 B')]
+  cooldownResult = {ok:false, message:'发送太快了，请等 3 秒再试。', retryAfterSeconds:3}
+  const beforeDialogs = dialogCalls.length
+  const limited = await write(pet.event(), heart)
+  assert.equal(limited.ok,false)
+  assert.match(limited.message,/3 秒/)
+  assert.equal(dialogCalls.length,beforeDialogs)
+  app.emit('before-quit')
+
+})

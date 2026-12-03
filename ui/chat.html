@@ -15,34 +15,84 @@
     <header>
       <img class="brand-mark" src="../assets/icon.png" alt="">
       <h1>醒酒器</h1>
+      <nav class="view-switcher" aria-label="消息导航">
+        <button id="chats-open" type="button" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12v9H9l-5 3zM7 8h6"/></svg>聊天</button>
+        <button id="contacts-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="6.5" r="2.4"/><path d="M5 15v-1a5 5 0 0 1 10 0v1"/></svg>好友<span id="friend-count" class="contact-badge" hidden></span></button>
+        <button id="groups-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="6.5" r="2.3"/><path d="M3.5 15v-1a4.5 4.5 0 0 1 9 0v1m1-10a2.2 2.2 0 0 1 0 4.3m1 1.6a3.7 3.7 0 0 1 2 3.2v1"/></svg>群聊</button>
+      </nav>
       <wa-button id="close" type="button" appearance="plain" size="s" aria-label="关闭聊天"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8m0-8-8 8"/></svg></wa-button>
     </header>
-    <section id="conversation" aria-label="聊天记录">
+    <section id="chat-list" class="directory" aria-labelledby="directory-title">
+      <div class="contacts-bar"><h2 id="directory-title">最近聊天</h2><button id="group-create" class="pill" type="button" hidden><span aria-hidden="true">＋</span> 创建群聊</button></div>
+      <label class="search-box"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4"/><path d="m12 12 4 4"/></svg><input id="conversation-search" type="search" autocomplete="off" aria-label="搜索会话" placeholder="搜索会话"></label>
+      <div id="conversation-items"></div>
+    </section>
+    <section id="contacts-panel" class="directory" aria-labelledby="contacts-title" hidden>
+      <div class="contacts-bar"><h2 id="contacts-title"></h2><button id="contact-add" class="pill" type="button"><span aria-hidden="true">＋</span> 添加好友</button><button id="contacts-back" class="contact-control" type="button" hidden>取消</button></div>
+      <label id="friend-search-box" class="search-box"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4"/><path d="m12 12 4 4"/></svg><input id="friend-search" type="search" autocomplete="off" aria-label="搜索好友" placeholder="搜索好友"></label>
+      <p id="contacts-status" role="status"></p>
+      <section id="contact-tools" aria-label="添加好友" hidden>
+        <div class="contacts-bar"><span>我的好友码</span><button id="contact-copy" class="contact-control" type="button">复制好友码</button></div>
+        <code id="contact-code"></code>
+        <label for="contact-query">添加好友</label>
+        <div class="contacts-bar"><input id="contact-query" type="text" maxlength="20" autocomplete="off" spellcheck="false" placeholder="输入对方的好友码"><button id="contact-find" class="contact-control" type="button">查找</button></div>
+        <div id="contact-match"></div>
+      </section>
+      <details id="friend-requests">
+        <summary><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13v9h-13zM4 6l6 4 6-4"/></svg>好友申请<span id="request-count" class="contact-badge" hidden></span><span class="chevron" aria-hidden="true">›</span></summary>
+        <div id="contacts-requests"></div>
+      </details>
+      <div id="contacts-items"></div>
+    </section>
+    <div id="conversation-heading" hidden>
+      <button id="conversation-back" class="icon-button" type="button" aria-label="返回会话列表" title="返回会话列表"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
+      <div id="conversation-identity" class="conversation-identity"></div>
+      <button id="group-manage" class="icon-button" type="button" aria-label="群设置" title="群设置" hidden>⋯</button>
+    </div>
+    <section id="conversation" aria-label="聊天记录" hidden>
       <wa-button id="reload" type="button" appearance="plain" size="s" hidden>重新加载</wa-button>
       <wa-button id="previous" type="button" appearance="plain" size="s" hidden>查看更早消息</wa-button>
       <p id="empty" hidden>还没有消息</p>
       <ol id="messages" aria-live="polite"></ol>
     </section>
+    <p id="chat-status" role="status" hidden></p>
     <p id="error" role="alert" hidden></p>
-    <footer class="composer">
-      <div class="quick-reminders">
-        <wa-select id="preset" label="快捷提醒" value="water" size="s">
-          <wa-option value="water">喝水</wa-option>
-          <wa-option value="stretch">伸展</wa-option>
-          <wa-option value="look-away">休息眼睛</wa-option>
-          <wa-option value="lunch">吃饭</wa-option>
-          <wa-option value="end-of-day">下班</wa-option>
-        </wa-select>
-        <wa-button id="send-preset" type="button" appearance="outlined" size="s">
-          <svg slot="start" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 7a4 4 0 0 1 8 0v3l1.5 2.5v.5h-11v-.5L6 10ZM8.5 15a1.5 1.5 0 0 0 3 0"/></svg>
-          提醒对方
-        </wa-button>
-      </div>
+    <footer class="composer" hidden>
       <form aria-label="发送聊天消息">
         <wa-textarea id="draft" name="message" rows="2" resize="none" maxlength="500" label="消息内容" placeholder="写条消息…"></wa-textarea>
-        <wa-button id="send" type="submit" variant="brand" size="s" disabled>发送</wa-button>
+        <div class="composer-actions">
+          <wa-button id="chat-heart" type="button" appearance="plain" size="s" aria-label="发送爱心"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 15.5 4.8 10a3.1 3.1 0 0 1 4.4-4.4l.8.8.8-.8a3.1 3.1 0 0 1 4.4 4.4z"/></svg> 爱心</wa-button>
+          <div class="reminder-anchor">
+            <button id="reminder-toggle" class="toolbar-button" type="button" aria-expanded="false" aria-controls="reminder-tools"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 7a4 4 0 0 1 8 0v3l1.5 2.5v.5h-11v-.5L6 10ZM8.5 15a1.5 1.5 0 0 0 3 0"/></svg> 提醒</button>
+            <section id="reminder-tools" class="quick-reminders" aria-label="快捷提醒" hidden>
+              <div id="preset-options" class="reminder-options"></div>
+              <p id="preset-empty" hidden>暂无可用提醒</p>
+              <button id="quick-settings" type="button" class="toolbar-button">提醒设置</button>
+            </section>
+          </div>
+          <wa-button id="send" type="submit" variant="brand" size="s" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m3 4 14 6-14 6 2-6-2-6Zm2 6h7"/></svg> 发送</wa-button>
+        </div>
       </form>
     </footer>
+    <dialog id="group-dialog" aria-labelledby="group-dialog-title">
+      <div class="contacts-bar"><strong id="group-dialog-title"></strong><button id="group-close" class="contact-control" type="button">关闭</button></div>
+      <form id="group-form">
+        <div id="group-name-row"><label for="group-name">群名称</label><input id="group-name" required maxlength="80" autocomplete="off"></div>
+        <p id="group-members" hidden></p>
+        <fieldset id="group-select"><legend>选择好友</legend><div id="group-choices"></div></fieldset>
+        <p id="group-feedback" role="status" hidden></p>
+        <div class="group-actions">
+          <button id="group-leave" class="contact-control" type="button" hidden>退出群聊</button>
+          <button id="group-submit" class="contact-control" type="submit">创建群聊</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="quick-dialog" aria-labelledby="quick-settings-title">
+      <div class="contacts-bar"><strong id="quick-settings-title">快捷提醒设置</strong><button id="quick-close" class="contact-control" type="button">完成</button></div>
+      <p>设置本机内置提醒的顺序和显示。不会修改对方的设置。</p>
+      <div id="quick-options"></div>
+      <button id="quick-reset" class="contact-control" type="button">恢复默认</button>
+    </dialog>
   </main>
 </body>
 </html>

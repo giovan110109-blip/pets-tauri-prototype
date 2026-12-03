@@ -11,6 +11,7 @@ const { load, JSON_SCHEMA } = require('js-yaml') as {
   JSON_SCHEMA: unknown
 }
 const FEED = 'https://serve.giovan.cn/updates/pets/windows/x64/'
+const CLOUD_ORIGIN = 'https://pets-updates.giovan.cn'
 const VERSION = /^(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$/
 const SHA512 = /^[A-Za-z0-9+/]{86}==$/
 const MANIFEST_LIMIT = 128 * 1024
@@ -62,6 +63,47 @@ async function request(fileName: string, token: string, signal: AbortSignal, tim
   return response.body
 }
 
+export function readCloudInstallerUrl(value: string | null, release: ManualRelease): URL | undefined {
+  if (!value || value.length > 800) return
+  const url = URL.parse(value)
+  const expected = '/pets/windows/x64/' + Buffer.from(release.sha512, 'base64').toString('hex') + '/' + release.fileName
+  if (!url || url.origin !== CLOUD_ORIGIN || url.username || url.password || url.hash || url.pathname !== expected) return
+  if (!/^\?e=\d{9,12}&token=[A-Za-z0-9_-]{12,128}:[A-Za-z0-9_-]{27}=$/.test(url.search)) return
+  return url
+}
+
+async function requestInstaller(release: ManualRelease, token: string, signal: AbortSignal) {
+  let ticket: Response | undefined
+  try {
+    // Older servers simply respond with their normal HEAD and have no cloud header.
+    ticket = await fetch(FEED + release.fileName, {
+      method: 'HEAD', redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
+      headers: { Authorization: 'Bearer ' + token, 'X-Pets-Download': 'qiniu', 'x-request-timestamp': String(Date.now()) },
+    })
+  } catch {
+    signal.throwIfAborted()
+  }
+  await ticket?.body?.cancel().catch(() => {})
+  if (ticket?.status === 401 || ticket?.status === 403) throw new UpdateHttpError(ticket.status)
+  const url = ticket?.ok ? readCloudInstallerUrl(ticket.headers.get('X-Pets-Download-Url'), release) : undefined
+  if (url) {
+    try {
+      // The signed URL itself authorizes only this file; never forward the user's session.
+      const response = await fetch(url.href, {
+        redirect: 'error', cache: 'no-store',
+        signal: AbortSignal.any([signal, AbortSignal.timeout(10 * 60_000)]),
+        headers: { 'Accept-Encoding': 'identity' },
+      })
+      if (response.status === 200 && response.body) return response.body
+      await response.body?.cancel().catch(() => {})
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
+  return request(release.fileName, token, signal, 10 * 60_000)
+}
+
 export async function fetchManualRelease(token: string, signal: AbortSignal): Promise<ManualRelease> {
   const stream = await request('latest.yml', token, signal, 20_000)
   const reader = stream.getReader()
@@ -98,7 +140,7 @@ export async function downloadManualRelease(
   const temporary = join(folder, 'download.part')
   const destination = join(folder, release.fileName)
   try {
-    const body = await request(release.fileName, token, signal, 10 * 60_000)
+    const body = await requestInstaller(release, token, signal)
     const digest = createHash('sha512')
     let received = 0
     await pipeline(

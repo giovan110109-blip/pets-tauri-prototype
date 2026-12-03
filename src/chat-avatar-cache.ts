@@ -20,15 +20,16 @@ export function createChatAvatarCache(root: string, backendOrigin: string) {
   const pending = new Map<string, Promise<string | undefined>>()
   const latest = new Map<string, string>()
 
-  function get(account: string, side: Side, value?: string) {
+  function get(account: string, side: Side, value?: string, conversationId?: string) {
     if (!ID.test(account) || !value || value.length > 2048) return
     const url = URL.parse(value)
     // 主进程只缓存已知站点的上传图片。第三方头像保留原来的浏览器加载方式。
-    if (!url || url.protocol !== 'https:' || url.username || url.password ||
+    if (!url || (url.protocol !== 'https:' && url.origin !== backendOrigin) || url.username || url.password ||
       !allowed.has(url.origin) || !/^\/uploads?\//.test(url.pathname)) return
     const key = createHash('sha256').update(url.href).digest('hex')
     const dir = join(root, account)
-    const file = join(dir, side + '.json')
+    const scope = conversationId ? createHash('sha256').update(conversationId).digest('hex').slice(0, 20) + '-' : ''
+    const file = join(dir, scope + side + '.json')
     const requestId = file + ':' + key
     if (!latest.has(file) && latest.size >= 100) latest.delete(latest.keys().next().value!)
     latest.set(file, key)
