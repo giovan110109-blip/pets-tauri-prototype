@@ -6,14 +6,16 @@
   "author": "Giovan",
   "main": "build/main.js",
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && esbuild ui/chat-components.mjs --bundle --minify --format=iife --outfile=build/chat-controls.js",
     "start": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --win nsis --x64"
   },
   "devDependencies": {
+    "@awesome.me/webawesome": "3.15.0",
     "@types/node": "22.19.7",
     "electron": "45.5.0",
     "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
     "typescript": "5.9.3"
   },
   "build": {
@@ -31,7 +33,7 @@
       "ui/**/*"
     ],
     "win": {
-      "icon": "assets/icon.png",
+      "icon": "assets/brand/windows.ico",
       "executableName": "GlassesPet",
       "signExecutable": false
     },
@@ -44,9 +46,16 @@
       "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
       "oneClick": false,
       "allowElevation": false,
-      "include": "installer/setup-access.nsh",
       "perMachine": false,
-      "deleteAppDataOnUninstall": false
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "醒酒器桌宠",
+      "installerIcon": "assets/brand/windows.ico",
+      "uninstallerIcon": "assets/brand/windows.ico",
+      "installerHeader": "assets/brand/installer-header.bmp",
+      "installerSidebar": "assets/brand/installer-sidebar.bmp"
+    },
+    "mac": {
+      "icon": "assets/icon.png"
     }
   },
   "dependencies": {

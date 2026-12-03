@@ -1,11 +1,21 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Reminder } from './schedule'
 import type { ReminderMotion } from './reminder-config'
+import type { RoleVisual } from './roles'
 import type { ChatMessage, ChatSend } from './pet-chat'
 
 export type PetMotion = 'idle' | 'runLeft' | 'runRight' | 'gesture' | ReminderMotion
 
 contextBridge.exposeInMainWorld('pet', {
+  onRole(callback: (role: RoleVisual) => void) {
+    ipcRenderer.on('pet:role', (_event, role: RoleVisual) => callback(role))
+  },
+  login(username: string, password: string) {
+    return ipcRenderer.invoke('pet:login', username, password)
+  },
+  closeAccount() {
+    ipcRenderer.send('pet:account-close')
+  },
   onMotion(callback: (motion: PetMotion) => void) {
     ipcRenderer.on('pet:motion', (_event, motion: PetMotion) => callback(motion))
   },
@@ -41,6 +51,9 @@ contextBridge.exposeInMainWorld('pet', {
   },
   chatHistory(before?: string) {
     return ipcRenderer.invoke('pet:chat-history', before)
+  },
+  chatAvatar(side: ChatMessage['sender']) {
+    return ipcRenderer.invoke('pet:chat-avatar', side)
   },
   sendChat(draft: ChatSend) {
     return ipcRenderer.invoke('pet:chat-send', draft)

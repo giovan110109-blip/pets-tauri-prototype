@@ -52,6 +52,7 @@ const gestures = ['wave', ...idleMotions]
 const reactions = Object.keys(reactionMotions)
 const clickMotions = [...gestures, ...reactions]
 const idleBlinkInterval = 11_000
+const heartLitDuration = 3_500
 
 let currentMotion = 'idle'
 let isReminderMotion = false
@@ -64,13 +65,33 @@ let frameTimer
 let idleTimer
 let nextIdleBlink
 let pressedPointer
+let heartLitTimer
+let heartLitUntil = 0
 let pendingHeartId
+let role
+let roleSheets = new Map()
+let roleEffects
+let roleGeneration = 0
 
-function draw(source, row, column) {
+function draw(source, row, column, effect) {
   const { width, height } = canvas
   // 张开双臂时需要更宽的裁切范围，原图集仍按原宽度居中绘制。
-  const frameWidth = source === reactionSheet ? width : 118
   context.clearRect(0, 0, width, height)
+  if (role?.motions) {
+    const { cellWidth, cellHeight } = role
+    const scale = height / cellHeight
+    const renderWidth = cellWidth * scale
+    context.drawImage(source, column * cellWidth, row * cellHeight, cellWidth, cellHeight,
+      (width - renderWidth) / 2, 0, renderWidth, height)
+    // 道具独立叠加，不改动角色原帧；没加载时基础动作照常播放。
+    if (roleEffects?.naturalWidth && Number.isInteger(effect) && effect >= 0 &&
+        (effect + 1) * cellWidth <= roleEffects.naturalWidth) {
+      context.drawImage(roleEffects, effect * cellWidth, 0, cellWidth, cellHeight,
+        (width - renderWidth) / 2, 0, renderWidth, height)
+    }
+    return
+  }
+  const frameWidth = source === reactionSheet ? width : 118
   context.drawImage(source, column * 192 + (192 - frameWidth) / 2, row * 208,
     frameWidth, height, (width - frameWidth) / 2, 0, frameWidth, height)
 }
@@ -80,6 +101,11 @@ function playResting(restart = false) {
 }
 
 function play(name, restart = false, reminderMotion = false) {
+  if (role?.motions && !role.motions[name]) {
+    // 未随角色提供的动作只回到本角色待机，不借用另一角色的图集。
+    name = 'idle'
+    reminderMotion = false
+  }
   if (name === currentMotion && !restart && isReminderMotion === reminderMotion) return
   currentMotion = name
   isReminderMotion = reminderMotion
@@ -89,14 +115,25 @@ function play(name, restart = false, reminderMotion = false) {
   const reminder = reminderMotions[name]
   const reaction = reactionMotions[name]
   const typing = name === 'typing' && typingSheet.naturalWidth ? typingMotion : undefined
-  const source = typing ? typingSheet : reminder ? reminderSheet : reaction ? reactionSheet : sheet
-  if (!source.naturalWidth || !isVisible) return
+  const roleMotion = role?.motions?.[name]
+  const source = role?.motions ? roleSheets.get(roleMotion?.sheet) :
+    typing ? typingSheet : reminder ? reminderSheet : reaction ? reactionSheet : sheet
+  if (!source?.naturalWidth || !isVisible) return
 
-  context.filter = sheetFilters.get(source) ?? 'none'
-  const { row, frames, delay, loop } = typing ?? reminder ?? reaction ?? motions[name]
+  context.filter = role?.motions ? 'none' : (sheetFilters.get(source) ?? 'none')
+  const motion = roleMotion ?? typing ?? reminder ?? reaction ?? motions[name]
+  if (!motion) return
+  const { row, frames, loop } = motion
+  let delay = motion.delayMs ?? motion.delay
+  if (name === 'loveYou' && heartLitUntil > performance.now() && Array.isArray(delay)) {
+    // 延长比心完成的那一帧，不把抬手和收手也放慢。
+    const extra = Math.max(0, heartLitUntil - performance.now() - delay.reduce((sum, ms) => sum + ms, 0))
+    const pose = Math.floor(frames.length / 2)
+    delay = delay.map((ms, index) => index === pose ? ms + extra : ms)
+  }
   let index = 0
   function drawNext() {
-    draw(source, row, frames[index])
+    draw(source, row, frames[index], motion.effectFrames?.[index])
     let frameDelay = Array.isArray(delay) ? delay[index] : delay
     if (name === 'idle' && index === 0) {
       const now = performance.now()
@@ -114,8 +151,9 @@ function play(name, restart = false, reminderMotion = false) {
   if (name === 'idle') {
     const first = lastIdleMotion === undefined
     idleTimer = setTimeout(() => {
-      const choices = idleMotions.filter((motion) => motion !== lastIdleMotion)
-      lastIdleMotion = first ? 'jump' : choices[Math.floor(Math.random() * choices.length)]
+      const choices = idleMotions.filter((motion) => motion !== lastIdleMotion && (!role?.motions || role.motions[motion]))
+      if (!choices.length) return
+      lastIdleMotion = first && choices.includes('jump') ? 'jump' : choices[Math.floor(Math.random() * choices.length)]
       play(lastIdleMotion)
     }, first ? 4_000 + Math.random() * 2_000 : 12_000 + Math.random() * 12_000)
   }
@@ -123,40 +161,73 @@ function play(name, restart = false, reminderMotion = false) {
 
 function playGesture(candidates) {
   if (!isVisible || isTyping || dragMotion || isReminderMotion) return
-  const available = reactionSheet.naturalWidth ? candidates : gestures
+  const available = role?.motions ? candidates.filter((name) => roleSheets.get(role.motions[name]?.sheet)?.naturalWidth) : (reactionSheet.naturalWidth ? candidates : gestures)
+  if (!available.length) return
   const choices = available.filter((motion) => motion !== lastGesture)
-  lastGesture = choices[Math.floor(Math.random() * choices.length)]
+  const selectable = choices.length ? choices : available
+  lastGesture = selectable[Math.floor(Math.random() * selectable.length)]
   play(lastGesture, true)
 }
 
 sheet.onload = () => {
-  if (!reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && !reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
 }
 reminderSheet.onload = () => {
-  if (reminderMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && reminderMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
 }
 reminderSheet.onerror = () => {
   if (reminderMotions[currentMotion]) playResting()
 }
 reactionSheet.onload = () => {
-  if (reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
 }
 reactionSheet.onerror = () => {
   if (reactionMotions[currentMotion]) playResting()
 }
 typingSheet.onload = () => {
-  if (currentMotion === 'typing') play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && currentMotion === 'typing') play(currentMotion, true, isReminderMotion)
 }
 sheet.src = '../assets/spritesheet.webp'
 reminderSheet.src = '../assets/reminder-sprites.webp'
 reactionSheet.src = '../assets/reaction-sprites.webp'
 typingSheet.src = '../assets/typing-sprites.webp'
+window.pet.onRole((visual) => {
+  roleGeneration++
+  pendingHeartId = undefined
+  clearHeartFeedback()
+  heartButton.disabled = false
+  isReminderMotion = false
+  dragMotion = undefined
+  lastGesture = lastIdleMotion = undefined
+  role = visual
+  roleSheets = new Map()
+  roleEffects = visual.effects ? new Image() : undefined
+  if (roleEffects) roleEffects.src = '../assets/roles/' + visual.id + '/effects.svg'
+  document.title = visual.displayName
+  canvas.setAttribute('aria-label', visual.displayName)
+  context.clearRect(0, 0, canvas.width, canvas.height)
+  const generation = roleGeneration
+  for (const name of new Set(Object.values(visual.motions ?? {}).map((m) => m.sheet))) {
+    const image = new Image()
+    roleSheets.set(name, image)
+    image.onload = () => {
+      if (generation !== roleGeneration || visual.motions[currentMotion]?.sheet !== name) return
+      play(currentMotion, true, isReminderMotion)
+    }
+    image.onerror = () => {
+      if (generation === roleGeneration && visual.motions[currentMotion]?.sheet === name && currentMotion !== 'idle') play('idle', true)
+    }
+    image.src = '../assets/roles/' + visual.id + '/' + name
+  }
+  playResting(true)
+})
 window.pet.onMotion((name) => {
   const source = reminderMotions[name] ? reminderSheet : reactionMotions[name] ? reactionSheet : sheet
   if (source !== sheet || gestures.includes(name) || name === 'typing') {
     // 提醒指定的表情也要完整播完，期间输入状态仍继续记录。
-    const activeSheet = name === 'typing' && typingSheet.naturalWidth ? typingSheet : source
-    if (isVisible && !dragMotion && (activeSheet.naturalWidth || !activeSheet.complete)) play(name, true, true)
+    const activeSheet = role?.motions ? roleSheets.get(role.motions[name]?.sheet) :
+      name === 'typing' && typingSheet.naturalWidth ? typingSheet : source
+    if (isVisible && !dragMotion && activeSheet && (activeSheet.naturalWidth || !activeSheet.complete)) play(name, true, true)
     return
   }
   dragMotion = name === 'runLeft' || name === 'runRight' ? name : undefined
@@ -197,13 +268,28 @@ window.pet.onChatUnread((unread) => {
   messageButton.setAttribute('aria-label', unread ? '消息，有未读消息' : '消息')
 })
 messageButton.addEventListener('click', () => window.pet.openChat())
+function clearHeartFeedback() {
+  clearTimeout(heartLitTimer)
+  heartLitUntil = 0
+  heartButton.classList.remove('is-lit', 'is-pulsing')
+}
 heartButton.addEventListener('click', async () => {
+  if (heartButton.classList.contains('is-pulsing')) {
+    heartButton.classList.remove('is-pulsing')
+    void heartButton.offsetWidth
+  }
+  clearTimeout(heartLitTimer)
+  heartLitUntil = performance.now() + heartLitDuration
+  heartButton.classList.add('is-lit', 'is-pulsing')
+  heartLitTimer = setTimeout(clearHeartFeedback, heartLitDuration)
+  if (!dragMotion) play('loveYou', true, true)
   heartButton.disabled = true
+  const generation = roleGeneration
   try {
     pendingHeartId ??= crypto.randomUUID()
     const result = await window.pet.sendChat({ kind: 'heart', clientId: pendingHeartId })
-    if (result.ok) pendingHeartId = undefined
+    if (generation === roleGeneration && result.ok) pendingHeartId = undefined
   } finally {
-    heartButton.disabled = false
+    if (generation === roleGeneration) heartButton.disabled = false
   }
 })

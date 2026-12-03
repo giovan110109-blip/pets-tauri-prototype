@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · 醒酒器桌宠</title>
+  <link rel="stylesheet" href="account.css">
+  <script src="account.js" defer></script>
+</head>
+<body>
+  <main aria-labelledby="heading">
+    <header class="brand">
+      <img src="../assets/brand/homepage-logo-compact.png" alt="醒酒器" width="548" height="209">
+      <button id="close" type="button" class="close" aria-label="关闭登录">×</button>
+    </header>
+    <h1 id="heading">登录桌宠</h1>
+    <form>
+      <label for="account-username">账号</label>
+      <input id="account-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="80">
+      <label for="account-password">密码</label>
+      <input id="account-password" type="password" name="password" autocomplete="current-password" required maxlength="256">
+      <p id="result" role="alert" hidden></p>
+      <div class="actions">
+        <button id="cancel" type="button">暂不登录</button>
+        <button id="submit" type="submit">登录</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

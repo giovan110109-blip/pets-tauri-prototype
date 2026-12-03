@@ -48,11 +48,11 @@ export function isNewerRelease(version: string, current: string): boolean {
 }
 
 async function request(fileName: string, token: string, signal: AbortSignal, timeoutMs: number) {
-  // 不跟随任何重定向，设备密钥只会发往固定的 HTTPS 更新域名。
+  // 不跟随任何重定向，账号会话仅发往固定的 HTTPS 更新域名。
   const response = await fetch(FEED + fileName, {
     redirect: 'error', cache: 'no-store',
     signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
-    headers: { Authorization: 'Bearer ' + token, 'Accept-Encoding': 'identity' },
+    headers: { Authorization: 'Bearer ' + token, 'Accept-Encoding': 'identity', 'x-request-timestamp': String(Date.now()) },
   })
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => {})

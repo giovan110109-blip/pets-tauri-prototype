@@ -1,0 +1,434 @@
+{
+  "id": "xingjiuqi",
+  "displayName": "醒酒器",
+  "cellWidth": 192,
+  "cellHeight": 208,
+  "effects": true,
+  "motions": {
+    "idle": {
+      "sheet": "spritesheet.webp",
+      "row": 0,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "delayMs": 240,
+      "loop": true
+    },
+    "runRight": {
+      "sheet": "spritesheet.webp",
+      "row": 1,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "delayMs": 75,
+      "loop": true
+    },
+    "runLeft": {
+      "sheet": "spritesheet.webp",
+      "row": 2,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "delayMs": 75,
+      "loop": true
+    },
+    "wave": {
+      "sheet": "spritesheet.webp",
+      "row": 3,
+      "frames": [
+        0,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1,
+        3
+      ],
+      "delayMs": 145,
+      "loop": false
+    },
+    "jump": {
+      "sheet": "spritesheet.webp",
+      "row": 4,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "delayMs": 115,
+      "loop": false
+    },
+    "think": {
+      "sheet": "spritesheet.webp",
+      "row": 7,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        3,
+        3,
+        4,
+        5
+      ],
+      "delayMs": 200,
+      "loop": false
+    },
+    "lookAround": {
+      "sheet": "spritesheet.webp",
+      "row": 8,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "delayMs": 170,
+      "loop": false
+    },
+    "typing": {
+      "sheet": "spritesheet.webp",
+      "row": 6,
+      "frames": [
+        1,
+        2,
+        1,
+        3,
+        2,
+        1
+      ],
+      "delayMs": [
+        95,
+        145,
+        145,
+        145,
+        120,
+        240
+      ],
+      "loop": true,
+      "effectFrames": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ]
+    },
+    "lunch": {
+      "sheet": "spritesheet.webp",
+      "row": 6,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        2,
+        0
+      ],
+      "delayMs": [
+        350,
+        350,
+        380,
+        560,
+        500,
+        360
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        1,
+        1,
+        1,
+        1,
+        -1
+      ]
+    },
+    "end-of-day": {
+      "sheet": "spritesheet.webp",
+      "row": 3,
+      "frames": [
+        0,
+        1,
+        2,
+        1,
+        2,
+        1,
+        2,
+        1,
+        3
+      ],
+      "delayMs": [
+        380,
+        320,
+        240,
+        180,
+        180,
+        180,
+        180,
+        180,
+        500
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        2,
+        -1
+      ]
+    },
+    "water": {
+      "sheet": "spritesheet.webp",
+      "row": 6,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        3,
+        2,
+        0
+      ],
+      "delayMs": [
+        220,
+        300,
+        220,
+        550,
+        270,
+        550,
+        360,
+        440
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        -1
+      ]
+    },
+    "stretch": {
+      "sheet": "spritesheet.webp",
+      "row": 4,
+      "frames": [
+        0,
+        1,
+        2,
+        2,
+        3,
+        1,
+        4
+      ],
+      "delayMs": [
+        230,
+        300,
+        350,
+        720,
+        240,
+        400,
+        360
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        -1,
+        4,
+        4,
+        4,
+        -1,
+        -1
+      ]
+    },
+    "look-away": {
+      "sheet": "spritesheet.webp",
+      "row": 8,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "delayMs": [
+        300,
+        420,
+        650,
+        650,
+        320,
+        380
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        5,
+        5,
+        5,
+        5,
+        -1
+      ]
+    },
+    "missYou": {
+      "sheet": "spritesheet.webp",
+      "row": 7,
+      "frames": [
+        0,
+        1,
+        2,
+        1,
+        0
+      ],
+      "delayMs": [
+        150,
+        230,
+        770,
+        220,
+        120
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        6,
+        6,
+        6,
+        -1
+      ]
+    },
+    "loveYou": {
+      "sheet": "spritesheet.webp",
+      "row": 6,
+      "frames": [
+        0,
+        2,
+        3,
+        2,
+        0
+      ],
+      "delayMs": [
+        150,
+        230,
+        840,
+        180,
+        110
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        7,
+        7,
+        7,
+        -1
+      ]
+    },
+    "hug": {
+      "sheet": "spritesheet.webp",
+      "row": 6,
+      "frames": [
+        0,
+        1,
+        3,
+        2,
+        0
+      ],
+      "delayMs": [
+        135,
+        185,
+        760,
+        175,
+        130
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        8,
+        8,
+        8,
+        -1
+      ]
+    },
+    "cheer": {
+      "sheet": "spritesheet.webp",
+      "row": 4,
+      "frames": [
+        0,
+        1,
+        2,
+        3,
+        4
+      ],
+      "delayMs": [
+        150,
+        210,
+        125,
+        500,
+        130
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        9,
+        9,
+        9,
+        -1
+      ]
+    },
+    "shy": {
+      "sheet": "spritesheet.webp",
+      "row": 5,
+      "frames": [
+        0,
+        1,
+        3,
+        0
+      ],
+      "delayMs": [
+        180,
+        370,
+        800,
+        160
+      ],
+      "loop": false,
+      "effectFrames": [
+        -1,
+        10,
+        10,
+        -1
+      ]
+    }
+  }
+}

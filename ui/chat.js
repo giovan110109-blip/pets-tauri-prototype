@@ -1,26 +1,67 @@
 const conversation = document.querySelector('#conversation')
 const timeline = document.querySelector('#messages')
-const contact = document.querySelector('#contact')
+const contact = document.querySelector('h1')
+const defaultContact = contact.textContent
 const previous = document.querySelector('#previous')
 const reload = document.querySelector('#reload')
 const empty = document.querySelector('#empty')
 const error = document.querySelector('#error')
 const form = document.querySelector('form')
-const field = document.querySelector('textarea')
+const field = document.querySelector('#draft')
 const send = document.querySelector('#send')
+const sendPreset = document.querySelector('#send-preset')
+const preset = document.querySelector('#preset')
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 const messages = new Map()
+let participants
+const avatars = new Map()
+const avatarVersions = new WeakMap()
 let historyBefore
 let sending = false
 let loading = false
 let lastRead
 let readInFlight
 let draft
+let reminderDraft
 
 function showError(message = '') {
   error.textContent = message
   error.hidden = !message
+}
+
+function updateAvatar(avatar, sender) {
+  const profile = participants?.[sender]
+  const initial = Array.from(profile?.nickname?.trim() || (sender === 'admin' ? defaultContact : '我'))[0]
+  const src = avatars.get(sender)?.src
+  const previous = avatarVersions.get(avatar)
+  if (previous?.initial === initial && previous.src === src) return
+  avatarVersions.set(avatar, { initial, src })
+  avatar.textContent = initial
+  if (!src) return
+  const image = document.createElement('img')
+  image.alt = ''
+  image.referrerPolicy = 'no-referrer'
+  image.addEventListener('error', () => image.remove(), { once: true })
+  image.src = src
+  avatar.append(image)
+}
+
+function syncAvatars(profiles) {
+  for (const sender of ['admin', 'pet']) {
+    const url = profiles[sender]?.avatar || ''
+    if (avatars.get(sender)?.url === url) continue
+    const entry = { url, src: '' }
+    avatars.set(sender, entry)
+    if (!url) continue
+    void window.pet.chatAvatar(sender).catch(() => undefined).then((cached) => {
+      if (avatars.get(sender) !== entry) return
+      entry.src = cached || url
+      for (const { message, avatar } of messages.values()) {
+        if (message.sender === sender) updateAvatar(avatar, sender)
+      }
+    })
+  }
 }
 
 function addMessages(items, position) {
@@ -28,17 +69,23 @@ function addMessages(items, position) {
   const nearEnd = oldHeight - conversation.scrollTop - conversation.clientHeight < 48
   for (const message of items) {
     if (messages.has(message.id)) continue
-    if (message.sender === 'admin' && message.senderName) contact.textContent = message.senderName
     const row = document.createElement('li')
     if (message.sender === 'pet') row.className = 'mine'
+    const avatar = document.createElement('span')
+    avatar.className = 'avatar'
+    avatar.setAttribute('aria-hidden', 'true')
+    updateAvatar(avatar, message.sender)
+    const bubble = document.createElement('div')
+    bubble.className = 'message'
     const content = document.createElement('p')
     content.textContent = message.kind === 'heart' ? '❤️ 爱心' :
       message.kind === 'reminder' ? '提醒你' + message.text : message.text
     const time = document.createElement('time')
     time.dateTime = message.createdAt
     time.textContent = dateFormat.format(new Date(message.createdAt))
-    row.append(content, time)
-    messages.set(message.id, { message, row })
+    bubble.append(content, time)
+    row.append(avatar, bubble)
+    messages.set(message.id, { message, row, avatar })
     const nextId = [...messages.keys()].filter((id) => id > message.id).sort()[0]
     timeline.insertBefore(row, nextId ? messages.get(nextId).row : null)
   }
@@ -77,7 +124,14 @@ async function loadHistory(before) {
       showError(result.message)
       return
     }
-    const { messages: rows, more } = result.data
+    const { messages: rows, more, participants: profiles } = result.data
+    if (profiles) {
+      participants = profiles
+      syncAvatars(profiles)
+      contact.textContent = profiles.admin?.nickname?.trim() || defaultContact
+      document.title = `${contact.textContent} · 桌宠聊天`
+      for (const { message, avatar } of messages.values()) updateAvatar(avatar, message.sender)
+    }
     historyBefore = more ? rows[0]?.id : undefined
     previous.hidden = !historyBefore
     addMessages(rows, before ? 'earlier' : 'end')
@@ -89,7 +143,8 @@ async function loadHistory(before) {
 }
 
 function enableSend() {
-  send.disabled = sending || !field.value.trim()
+  send.disabled = sending || !(field.value ?? '').trim()
+  sendPreset.disabled = sending
 }
 
 window.pet.onChatMessages((items) => {
@@ -107,12 +162,12 @@ field.addEventListener('keydown', (event) => {
   form.requestSubmit()
 })
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !event.isComposing) window.pet.closeChat()
-})
+  if (event.key === 'Escape' && !event.isComposing && !event.defaultPrevented && !preset.open) window.pet.closeChat()
+}, { capture: true })
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault()
-  const text = field.value.trim()
+  const text = (field.value ?? '').trim()
   if (!text || sending) return
   if (draft?.text !== text) draft = { kind: 'text', text, clientId: crypto.randomUUID() }
   sending = true
@@ -124,13 +179,33 @@ form.addEventListener('submit', async (event) => {
       showError(result.message)
       return
     }
-    if (field.value.trim() === text) field.value = ''
+    if ((field.value ?? '').trim() === text) field.value = ''
     draft = undefined
     addMessages([result.data], 'end')
   } finally {
     sending = false
     enableSend()
     field.focus()
+  }
+})
+
+sendPreset.addEventListener('click', async () => {
+  const choice = preset.value
+  if (sending || typeof choice !== 'string' || !choice) return
+  if (reminderDraft?.preset !== choice) {
+    reminderDraft = { kind: 'reminder', preset: choice, clientId: crypto.randomUUID() }
+  }
+  sending = true
+  enableSend()
+  showError()
+  try {
+    const result = await window.pet.sendChat(reminderDraft)
+    if (!result.ok) { showError(result.message); return }
+    reminderDraft = undefined
+    addMessages([result.data], 'end')
+  } finally {
+    sending = false
+    enableSend()
   }
 })
 

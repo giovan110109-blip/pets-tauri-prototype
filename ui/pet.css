@@ -77,6 +77,47 @@ canvas:active {
   width: 19px;
 }
 
+.heart-burst {
+  display: grid;
+  inset: 0;
+  place-items: center;
+  pointer-events: none;
+  position: absolute;
+}
+
+.heart-burst span {
+  color: #df3560;
+  font: 12px/1 sans-serif;
+  grid-area: 1 / 1;
+  opacity: 0;
+}
+
+.heart-burst span:nth-child(1) { --x: -23px; --y: -18px; }
+.heart-burst span:nth-child(2) { --x: -8px; --y: -30px; }
+.heart-burst span:nth-child(3) { --x: 13px; --y: -25px; }
+.heart-burst span:nth-child(4) { --x: 21px; --y: -8px; }
+
+#pet-heart.is-lit { background: #fde4eb; color: #cd2b54; }
+#pet-heart.is-lit svg { fill: #ef6080; }
+#pet-heart.is-pulsing svg { animation: heart-pop 620ms ease-out; }
+#pet-heart.is-pulsing .heart-burst span { animation: heart-rise 620ms ease-out; }
+
+@keyframes heart-pop {
+  18% { color: #cd2b54; fill: #ef6080; transform: scale(1.35); }
+  38%, 68% { color: #cd2b54; fill: #ef6080; transform: scale(1); }
+}
+
+@keyframes heart-rise {
+  12% { opacity: 1; transform: scale(.6); }
+  45% { opacity: .9; }
+  100% { opacity: 0; transform: translate(var(--x), var(--y)) scale(.65); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #pet-heart.is-pulsing svg { animation: none; }
+  #pet-heart.is-pulsing .heart-burst span { animation: none; }
+}
+
 #pet-unread-dot {
   background: #d52b46;
   border: 1px solid #fafafa;

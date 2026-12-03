@@ -4,20 +4,27 @@ import {
   app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray,
   type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Point, type Rectangle,
 } from 'electron'
-import { ACTIVITY_REMINDERS, formatTime, getDueReminders, REMINDERS, type Notice, type Reminder } from './schedule'
-import { fetchReminderConfig, readReminderConfig, type ReminderConfig } from './reminder-config'
-import { chatPresets, createPetChat, isChatMessageId, type ChatMessage, type ChatSend } from './pet-chat'
+import { formatTime, getDueReminders, type Notice } from './schedule'
+import { fetchReminderConfig, readReminderConfig, ReminderAccessError, type ReminderConfig } from './reminder-config'
+import { chatPresets, createPetChat, isChatMessageId, shouldPlayChatAction, type ChatMessage, type ChatSend } from './pet-chat'
 import type { PetMotion } from './preload'
+import { AuthError, createAccountSession } from './account-session'
+import { resolveAccountRole } from './roles'
 import { watchTyping } from './typing'
 import { createWindowsUpdater } from './updates'
+import { resolveBackendConfig } from './backend-config'
+import { createChatAvatarCache } from './chat-avatar-cache'
 
 const root = join(__dirname, '..')
 const BUBBLE_MIN_HEIGHT = 133
+const APP_BRAND = '醒酒器桌宠'
 const { displayName } = JSON.parse(readFileSync(join(root, 'assets', 'pet.json'), 'utf8')) as {
   displayName: string
 }
 
-type State = { position?: Point; shown: string[]; reminderConfig?: ReminderConfig; chatActions?: string[] }
+type AccountState = { shown: string[]; reminderConfig?: ReminderConfig; chatActions?: string[] }
+type State = AccountState & { position?: Point }
+const safeStrings = (value: unknown): string[] => Array.isArray(value) ? value.filter((x) => typeof x === 'string').slice(-12_000) : []
 type DesktopNotice = Notice & { fromChat?: boolean }
 type Drag = {
   start: Point
@@ -28,44 +35,80 @@ type Drag = {
   notice?: DesktopNotice
 }
 
+// Keep the legacy Electron userData name so existing installs retain their local data.
 app.setName(`${displayName}桌宠`)
 const startFromTerminal = !app.isPackaged && process.env.npm_lifecycle_event === 'start'
-if (!app.requestSingleInstanceLock()) {
+let backend: ReturnType<typeof resolveBackendConfig> | undefined
+try {
+  backend = resolveBackendConfig({ packaged: app.isPackaged, root, override: process.env.PETS_API_ORIGIN })
+  if (backend.profile) {
+    const dir = join(app.getPath('userData') + '-dev', backend.profile)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    app.setPath('userData', dir)
+  }
+} catch (error) {
+  backend = undefined
+  console.error('无法加载桌宠后端配置：', error instanceof Error ? error.message : '未知错误')
+  process.exitCode = 1
+}
+if (!backend) {
+  app.exit(1)
+} else if (!app.requestSingleInstanceLock()) {
   if (startFromTerminal) {
     console.log(`${displayName}已在运行，正在显示现有窗口。要加载最新代码，请退出桌宠后重新执行 npm start。`)
   }
   app.quit()
 } else {
-  app.whenReady().then(start).catch((error: unknown) => {
+  const { origin } = backend
+  app.whenReady().then(() => start(origin)).catch((error: unknown) => {
     console.error(error)
     app.quit()
   })
 }
 
-function start() {
+function start(origin: string) {
   app.dock?.hide()
   app.setAppUserModelId('com.giovan.glasses-pet')
 
   const dataDir = app.getPath('userData')
   const stateFile = join(dataDir, 'state.json')
+  const avatars = createChatAvatarCache(join(dataDir, 'chat-avatars'), origin)
   const state: State = { shown: [] }
+  const accountCache: Record<string, AccountState> = Object.create(null)
+  let local: AccountState = { shown: [] }
+  let accountId: string | undefined
   try {
-    const saved = JSON.parse(readFileSync(stateFile, 'utf8')) as Partial<State> | null
+    const saved = JSON.parse(readFileSync(stateFile, 'utf8')) as (Partial<State> & { local?: Partial<AccountState>; accounts?: Record<string, Partial<AccountState>> }) | null
     if (saved?.position && Number.isInteger(saved.position.x) && Number.isInteger(saved.position.y)) {
       state.position = saved.position
     }
-    if (Array.isArray(saved?.shown)) state.shown = saved.shown.filter((key) => typeof key === 'string')
-    if (Array.isArray(saved?.chatActions)) state.chatActions = saved.chatActions.filter(isChatMessageId)
-    state.reminderConfig = readReminderConfig(saved?.reminderConfig)
+    local = { shown: safeStrings(saved?.local?.shown ?? saved?.shown) }
+    for (const [id, record] of Object.entries(saved?.accounts ?? {}).slice(0, 50)) {
+      if (/^[a-f0-9]{24}$/.test(id) && record && typeof record === 'object') accountCache[id] = {
+        shown: safeStrings(record.shown), reminderConfig: readReminderConfig(record.reminderConfig),
+        chatActions: safeStrings(record.chatActions).filter(isChatMessageId),
+      }
+    }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error(error)
   }
 
+  function selectAccount(id?: string) {
+    accountId = id
+    const value = id ? accountCache[id] : local
+    state.shown = value?.shown ?? []
+    state.reminderConfig = value?.reminderConfig
+    state.chatActions = value?.chatActions
+  }
+
   function save() {
+    const selected = { shown: state.shown, reminderConfig: state.reminderConfig, chatActions: state.chatActions }
+    if (accountId) accountCache[accountId] = selected
+    else local = { shown: state.shown }
     try {
       mkdirSync(dataDir, { recursive: true })
       const temporary = `${stateFile}.tmp`
-      writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 })
+      writeFileSync(temporary, JSON.stringify({ position: state.position, local, accounts: accountCache }), { mode: 0o600 })
       renameSync(temporary, stateFile)
       return true
     } catch (error) {
@@ -102,7 +145,12 @@ function start() {
     acceptFirstMouse: true,
     webPreferences: { ...windowOptions.webPreferences, backgroundThrottling: false },
   })
-  const bubble = new BrowserWindow({ ...windowOptions, width: 290, height: BUBBLE_MIN_HEIGHT })
+  const bubble = new BrowserWindow({
+    ...windowOptions,
+    width: 290,
+    height: BUBBLE_MIN_HEIGHT,
+    webPreferences: { ...windowOptions.webPreferences, backgroundThrottling: false },
+  })
   for (const window of [pet, bubble]) {
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
@@ -132,7 +180,7 @@ function start() {
   const trayIcon = icon.resize({ height: traySize })
   const trayUnreadIcon = nativeImage.createFromPath(join(root, 'assets', 'icon-unread.png')).resize({ height: traySize })
   const tray = new Tray(trayIcon)
-  tray.setToolTip(displayName)
+  tray.setToolTip(APP_BRAND)
 
   const queue: DesktopNotice[] = []
   let active: DesktopNotice | undefined
@@ -142,22 +190,23 @@ function start() {
   let drag: Drag | undefined
   let dismissTimer: ReturnType<typeof setTimeout> | undefined
   let chatWindow: BrowserWindow | undefined
+  let accountWindow: BrowserWindow | undefined
+  let loginRequest: AbortController | undefined
   let chatUnread = false
   let trayHasUnread = false
+  const session = createAccountSession(join(dataDir, 'account-session.bin'), accountChanged, origin)
+  selectAccount(session.getAccount()?.id)
+  let role = resolveAccountRole(root, session.getAccount())
   const updates = createWindowsUpdater({
     refreshMenu: () => { if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible()) },
-    accessChanged: () => {
-      reminderRequest?.abort()
-      reminderRequest = undefined
-      applyReminderConfig(undefined)
-      void syncReminders(true)
-      chatWindow?.close()
-      chat.accessChanged()
-    },
+    getToken: session.getToken,
+    login: openAccount,
+    verify: session.verify,
   })
-  if (!updates.getAccessToken()) state.reminderConfig = undefined
   const chat = createPetChat({
-    getToken: updates.getAccessToken,
+    origin,
+    getToken: session.getToken,
+    verifyAccess: session.verify,
     isOpen: () => Boolean(chatWindow?.isVisible()),
     onUnread: (unread) => {
       if (chatUnread === unread) return
@@ -168,12 +217,9 @@ function start() {
       if (chatWindow?.isVisible() && data.messages.length) {
         chatWindow.webContents.send('pet:chat-messages', data.messages)
       }
-      if (!live || !pet.isVisible()) return
+      if (!pet.isVisible()) return
       for (const message of data.messages) {
-        const sentAt = Date.parse(message.createdAt)
-        if (message.kind === 'text' || message.sender !== 'admin' ||
-          !Number.isFinite(sentAt) || data.serverTime - sentAt > 120_000) continue
-        playChatAction(message)
+        if (shouldPlayChatAction(message, data.serverTime, live)) playChatAction(message)
       }
     },
     onDelivered: (ids) => {
@@ -186,6 +232,51 @@ function start() {
     },
   })
 
+  function accountChanged() {
+    save()
+    selectAccount(session.getAccount()?.id)
+    role = resolveAccountRole(root, session.getAccount())
+    reminderRequest?.abort()
+    reminderRequest = undefined
+    lastCheck = lastExtraCheck = Date.now()
+    extraEffectiveAt = lastCheck
+    waitForReminders = false
+    queue.length = 0
+    active = undefined
+    drag = undefined
+    clearTimeout(dismissTimer)
+    if (!bubble.isDestroyed()) bubble.hide()
+    chatWindow?.destroy()
+    chat.accessChanged()
+    updates.accessChanged()
+    if (!pet.isDestroyed()) {
+      pet.webContents.send('pet:role', role)
+      syncPetVisibility(pet.isVisible())
+    }
+    void syncReminders(true)
+  }
+
+  function openAccount() {
+    if (quitting) return
+    if (accountWindow) { accountWindow.focus(); return }
+    const window = new BrowserWindow({
+      ...windowOptions, width: 382, height: 326, transparent: false, hasShadow: true, backgroundColor: '#fffcf7',
+    })
+    accountWindow = window
+    placeChat(window)
+    window.webContents.on('will-navigate', (event) => event.preventDefault())
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.once('ready-to-show', () => window.show())
+    window.on('closed', () => {
+      if (accountWindow === window) {
+        accountWindow = undefined
+        loginRequest?.abort()
+        loginRequest = undefined
+      }
+    })
+    void window.loadFile(join(root, 'ui', 'account.html')).catch(() => window.destroy())
+  }
+
   function syncChatBadge() {
     if (quitting || pet.isDestroyed()) return
     const visible = pet.isVisible()
@@ -193,7 +284,7 @@ function start() {
     if (trayUnread !== trayHasUnread) {
       trayHasUnread = trayUnread
       tray.setImage(trayUnread ? trayUnreadIcon : trayIcon)
-      tray.setToolTip(trayUnread ? displayName + ' · 有未读消息' : displayName)
+      tray.setToolTip(trayUnread ? APP_BRAND + ' · 有未读消息' : APP_BRAND)
     }
     pet.webContents.send('pet:chat-unread', visible && chatUnread)
   }
@@ -260,6 +351,7 @@ function start() {
     placeBubble()
     bubble.webContents.send('pet:reminder', active.reminder)
     bubble.showInactive()
+    bubble.moveTop() // 保持弹窗在桌宠和聊天窗口上方，不抢键盘焦点。
     if (drag?.moved) drag.notice = active
     else playMotion(active.reminder.motion)
 
@@ -315,6 +407,7 @@ function start() {
 
   function openChat() {
     if (quitting) return
+    if (!session.getAccount()) { openAccount(); return }
     if (chatWindow) {
       if (chatWindow.isVisible()) chatWindow.focus()
       return
@@ -323,9 +416,10 @@ function start() {
       ...windowOptions,
       width: 350,
       height: 406,
-      transparent: false,
-      hasShadow: true,
-      backgroundColor: '#fffcf7',
+      // 让 CSS 圆角外露出桌面，避免 Windows 仍显示矩形窗口底色。
+      transparent: true,
+      hasShadow: false,
+      backgroundColor: '#00000000',
     })
     chatWindow = window
     placeChat(window)
@@ -335,7 +429,7 @@ function start() {
       window.show()
       chat.refresh()
     })
-    window.on('closed', () => { chatWindow = undefined })
+    window.on('closed', () => { if (chatWindow === window) chatWindow = undefined })
     void window.loadFile(join(root, 'ui', 'chat.html')).catch(() => window.destroy())
   }
 
@@ -343,6 +437,25 @@ function start() {
     return Boolean(window && !window.isDestroyed() && event.sender === window.webContents &&
       event.senderFrame === window.webContents.mainFrame)
   }
+
+  ipcMain.on('pet:account-close', (event) => {
+    if (fromWindow(event, accountWindow)) accountWindow?.close()
+  })
+  ipcMain.handle('pet:login', async (event, username: unknown, password: unknown) => {
+    if (!fromWindow(event, accountWindow) || loginRequest || typeof username !== 'string' ||
+      !username.trim() || username.length > 128 || typeof password !== 'string' || !password || password.length > 256) {
+      return { ok: false, message: '请输入有效的账号和密码。' }
+    }
+    const request = new AbortController()
+    loginRequest = request
+    try {
+      return { ok: await session.login(username.trim(), password, request.signal), message: '登录请求已取消。' }
+    } catch (error) {
+      return { ok: false, message: error instanceof AuthError ? error.message : '无法连接桌宠服务，请稍后重试。' }
+    } finally {
+      if (loginRequest === request) loginRequest = undefined
+    }
+  })
 
   const invalidChatRequest = { ok: false, message: '无效的桌宠消息请求' } as const
   ipcMain.on('pet:chat-open', (event) => {
@@ -354,26 +467,43 @@ function start() {
   ipcMain.handle('pet:chat-history', (event, before: unknown) =>
     fromWindow(event, chatWindow) && (before === undefined || isChatMessageId(before))
       ? chat.history(before) : invalidChatRequest)
+  ipcMain.handle('pet:chat-avatar', async (event, side: unknown) => {
+    if (!fromWindow(event, chatWindow) || (side !== 'admin' && side !== 'pet')) return
+    const account = session.getAccount()
+    if (!account) return
+    const url = chat.avatar(side)
+    const image = await avatars.get(account.id, side, url)
+    if (fromWindow(event, chatWindow) && session.getAccount()?.id === account.id && chat.avatar(side) === url) {
+      return image
+    }
+  })
   ipcMain.handle('pet:chat-read', (event, id: unknown) =>
     fromWindow(event, chatWindow) && isChatMessageId(id) ? chat.read(id) : invalidChatRequest)
   ipcMain.handle('pet:chat-send', async (event, value: Partial<ChatSend> | null) => {
     const fromPet = fromWindow(event, pet)
     if ((!fromPet && !fromWindow(event, chatWindow)) || !value || typeof value.clientId !== 'string' ||
-      !(value.kind === 'heart' || (!fromPet && value.kind === 'text' && typeof value.text === 'string' &&
-        value.text.trim().length > 0 && value.text.length <= 500))) return invalidChatRequest
-    const result = await chat.send({ clientId: value.clientId, kind: value.kind, text: value.text })
-    if (fromPet && !result.ok && !quitting && !pet.isDestroyed()) {
+      !/^[a-f0-9-]{36}$/i.test(value.clientId) ||
+      !(value.kind === 'heart' || (!fromPet && ((value.kind === 'text' && typeof value.text === 'string' &&
+        value.text.trim().length > 0 && value.text.length <= 500) ||
+        (value.kind === 'reminder' && typeof value.preset === 'string' && Object.hasOwn(chatPresets, value.preset)))))) return invalidChatRequest
+    if (!session.getToken()) {
+      openAccount()
+      return { ok: false, message: '请先登录桌宠账号。' }
+    }
+    const token = session.getToken()
+    const result = await chat.send({ clientId: value.clientId, kind: value.kind, text: value.text, preset: value.preset })
+    if (fromPet && !result.ok && token === session.getToken() && !quitting && !pet.isDestroyed()) {
       void dialog.showMessageBox(pet, { type: 'warning', title: '发送爱心', message: result.message }).catch(() => {})
     }
     return result
   })
 
   function contextMenu(visible = pet.isVisible()) {
-    const rules = state.reminderConfig?.revision ? state.reminderConfig.rules : ACTIVITY_REMINDERS
-    const extraReminders = rules.filter((rule) => !('enabled' in rule) || rule.enabled)
+    const account = session.getAccount()
+    const updateMenu = updates.menu()
     const template: MenuItemConstructorOptions[] = [
       {
-        label: visible ? '隐藏小眼镜' : '显示小眼镜',
+        label: (visible ? '隐藏' : '显示') + role.displayName,
         click: () => {
           if (pet.isVisible()) pet.hide()
           else pet.showInactive()
@@ -383,34 +513,15 @@ function start() {
         label: '桌宠聊天',
         click: openChat,
       },
-      {
-        label: '定时提醒 · 试提醒',
-        submenu: [
-          ...REMINDERS.map((reminder) => ({
-            label: `${reminder.time}  ${reminder.title}`,
-            click: () => preview(reminder),
-          })),
-          ...(extraReminders.length ? [{ type: 'separator' as const }] : []),
-          ...extraReminders.map((reminder) => ({
-            label: reminder.title,
-            click: () => {
-              const now = new Date()
-              preview({ ...reminder, time: formatTime(now.getHours(), now.getMinutes()) }, true)
-            },
-          })),
-        ],
-      },
       { type: 'separator' },
-      ...(updates ? [updates.menu()] : []),
+      account ? { label: '账号 · ' + (account.nickname || account.username), submenu: [
+        { label: '切换账号…', click: openAccount },
+        { label: '退出登录', click: () => { accountWindow?.close(); session.logout() } },
+      ] } : { label: '登录桌宠账号…', click: openAccount },
+      ...(updateMenu ? [updateMenu] : []),
       { label: '退出', click: () => app.quit() },
     ]
     return Menu.buildFromTemplate(template)
-  }
-
-  function preview(reminder: Reminder, extra = false) {
-    if (active || queue.length > 0) return
-    queue.push({ reminder, extra })
-    showNext()
   }
 
   function syncPetVisibility(visible: boolean) {
@@ -435,6 +546,7 @@ function start() {
   })
   // Chromium 的页面可见性可能受遮挡和后台节流影响，动画以桌宠窗口自身为准。
   pet.webContents.on('did-finish-load', () => {
+    pet.webContents.send('pet:role', role)
     pet.webContents.send('pet:typing', typing)
     syncPetVisibility(pet.isVisible())
   })
@@ -525,12 +637,11 @@ function start() {
         if (queue[index].extra) queue.splice(index, 1)
       }
       extraEffectiveAt = Date.now()
-      if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible())
     }
   }
 
   async function syncReminders(wait = false) {
-    const token = updates?.getAccessToken()
+    const token = session.getToken()
     if (!token || quitting) {
       waitForReminders = false
       checkReminders()
@@ -545,10 +656,11 @@ function start() {
     reminderRequest = request
     checkReminders()
     try {
-      const config = await fetchReminderConfig(token, request.signal)
+      const config = await fetchReminderConfig(token, request.signal, origin)
       if (!quitting && reminderRequest === request) applyReminderConfig(config)
-    } catch {
-      // 临时断网或异常响应时继续使用上次成功同步的配置。
+    } catch (error) {
+      // 临时断网或异常响应时继续使用当前账号上次成功同步的配置。
+      if (error instanceof ReminderAccessError && reminderRequest === request) void session.verify()
     } finally {
       if (!quitting && reminderRequest === request) {
         reminderRequest = undefined
@@ -563,7 +675,7 @@ function start() {
     const pendingKeys = [...state.shown, ...queue.flatMap((item) => item.key ? [item.key] : [])]
     if (now < extraEffectiveAt) extraEffectiveAt = 0
     const extras = waitForReminders ? null : {
-      rules: state.reminderConfig?.revision ? state.reminderConfig.rules : null,
+      rules: accountId && state.reminderConfig?.revision ? state.reminderConfig.rules : null,
       lastCheck: lastExtraCheck,
       effectiveAt: extraEffectiveAt,
     }
@@ -574,14 +686,16 @@ function start() {
   }
 
   const timer = setInterval(checkReminders, 5_000)
-  const reminderSyncTimer = setInterval(() => void syncReminders(), 60_000)
+  const reminderSyncTimer = setInterval(() => { void session.verify(); void syncReminders() }, 60_000)
   powerMonitor.on('suspend', chat.pause)
   powerMonitor.on('resume', () => {
+    void session.verify()
     void syncReminders(true)
     chat.resume()
   })
   // 系统手动改钟后立即检查。周期检查也覆盖时区变化及错过的事件。
   if (process.platform === 'win32') pet.hookWindowMessage(0x001e, checkReminders)
+  void session.verify()
   void syncReminders(true)
   chat.resume()
   app.on('before-quit', () => {
@@ -591,7 +705,9 @@ function start() {
       state.position = { x, y }
       save()
     }
-    updates?.dispose()
+    updates.dispose()
+    loginRequest?.abort()
+    session.dispose()
     chat.pause()
     reminderRequest?.abort()
     stopWatchingTyping()

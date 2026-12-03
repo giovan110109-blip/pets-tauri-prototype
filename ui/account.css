@@ -1,0 +1,41 @@
+:root {
+  color-scheme: light;
+  --ink: #492615;
+  --cream: #fffaf1;
+  --line: #e2c4aa;
+  --accent: #fba84a;
+  font: 14px/1.4 system-ui, "Microsoft YaHei UI", sans-serif;
+  color: var(--ink);
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; min-width: 260px; min-height: 100vh; background: linear-gradient(155deg,#fff1d8 0%,var(--cream) 47%,#fffaf4 100%); }
+main { max-width: 420px; margin-inline: auto; padding: 14px 22px 16px; }
+.brand {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding-bottom: 9px; margin-bottom: 11px; border-bottom: 1px solid #eed5bb;
+  -webkit-app-region: drag;
+}
+.brand img { display: block; width: 128px; height: auto; }
+h1 { margin: 0 0 13px; font-size: 20px; line-height: 1.2; font-weight: 720; }
+p { margin: 0; }
+form { display: grid; }
+label { font-size: 12px; font-weight: 650; margin-bottom: 4px; }
+input {
+  width: 100%; min-width: 0; height: 34px; margin-bottom: 8px; padding: 0 10px;
+  border: 1px solid var(--line); border-radius: 9px; background: #fffdf9;
+  color: var(--ink); font: inherit;
+}
+.actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 9px; margin-top: 4px; }
+button { min-height: 36px; border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; background: #fffcf7; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
+.brand .close {
+  display: grid; place-items: center; width: 34px; min-height: 34px; padding: 0 0 2px;
+  border: 0; background: transparent; font-size: 23px; line-height: 1;
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+button[type=submit] { background: var(--accent); border-color: #d57e29; }
+button:not(:disabled):hover { background: #ffefda; }
+button[type=submit]:not(:disabled):hover { background: #ffbb65; }
+button:disabled { opacity: .6; cursor: wait; }
+input:focus-visible, button:focus-visible { outline: 2px solid #a75020; outline-offset: 2px; }
+#result { color: #922737; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 5px; }

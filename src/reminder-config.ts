@@ -1,4 +1,4 @@
-const CONFIG_URL = 'https://serve.giovan.cn/api/pets/reminders?motionVersion=3'
+import { PRODUCTION_ORIGIN } from './backend-config'
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 const MOTIONS = [
   'wave', 'water', 'stretch', 'look-away', 'lunch', 'end-of-day',
@@ -55,15 +55,17 @@ export function readReminderConfig(value: unknown): ReminderConfig | undefined {
   return { revision: config.revision, rules: config.rules }
 }
 
-export async function fetchReminderConfig(token: string, signal: AbortSignal) {
-  const response = await fetch(CONFIG_URL, {
+export class ReminderAccessError extends Error {}
+
+export async function fetchReminderConfig(token: string, signal: AbortSignal, origin = PRODUCTION_ORIGIN) {
+  const response = await fetch(`${origin}/api/pets/reminders?motionVersion=3`, {
     redirect: 'error', cache: 'no-store',
     signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
     headers: { Authorization: `Bearer ${token}`, 'x-request-timestamp': String(Date.now()) },
   })
   if (!response.ok) {
     await response.body?.cancel().catch(() => {})
-    if (response.status === 401) return { revision: 0, rules: [] }
+    if (response.status === 401 || response.status === 403) throw new ReminderAccessError('提醒同步权限已失效')
     throw new Error(`提醒配置请求失败（${response.status}）`)
   }
   const result = await response.json()

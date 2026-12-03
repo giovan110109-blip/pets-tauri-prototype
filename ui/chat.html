@@ -2,27 +2,47 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>桌宠聊天</title>
+  <title>醒酒器 · 桌宠聊天</title>
+  <link rel="stylesheet" href="../build/chat-controls.css">
   <link rel="stylesheet" href="chat.css">
+  <script src="../build/chat-controls.js" defer></script>
   <script src="chat.js" defer></script>
 </head>
 <body>
-  <header>
-    <h1 id="contact">桌宠聊天</h1>
-    <button id="close" type="button" aria-label="关闭聊天">×</button>
-  </header>
-  <section id="conversation" aria-label="聊天记录">
-    <button id="reload" type="button" hidden>重新加载</button>
-    <button id="previous" type="button" hidden>查看更早消息</button>
-    <p id="empty" hidden>还没有消息</p>
-    <ol id="messages" aria-live="polite"></ol>
-  </section>
-  <p id="error" role="alert" hidden></p>
-  <form>
-    <textarea rows="2" maxlength="500" aria-label="消息内容" placeholder="写条消息…"></textarea>
-    <button id="send" type="submit" disabled>发送</button>
-  </form>
+  <main class="chat-shell">
+    <header>
+      <img class="brand-mark" src="../assets/icon.png" alt="">
+      <h1>醒酒器</h1>
+      <wa-button id="close" type="button" appearance="plain" size="s" aria-label="关闭聊天"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8m0-8-8 8"/></svg></wa-button>
+    </header>
+    <section id="conversation" aria-label="聊天记录">
+      <wa-button id="reload" type="button" appearance="plain" size="s" hidden>重新加载</wa-button>
+      <wa-button id="previous" type="button" appearance="plain" size="s" hidden>查看更早消息</wa-button>
+      <p id="empty" hidden>还没有消息</p>
+      <ol id="messages" aria-live="polite"></ol>
+    </section>
+    <p id="error" role="alert" hidden></p>
+    <footer class="composer">
+      <div class="quick-reminders">
+        <wa-select id="preset" label="快捷提醒" value="water" size="s">
+          <wa-option value="water">喝水</wa-option>
+          <wa-option value="stretch">伸展</wa-option>
+          <wa-option value="look-away">休息眼睛</wa-option>
+          <wa-option value="lunch">吃饭</wa-option>
+          <wa-option value="end-of-day">下班</wa-option>
+        </wa-select>
+        <wa-button id="send-preset" type="button" appearance="outlined" size="s">
+          <svg slot="start" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 7a4 4 0 0 1 8 0v3l1.5 2.5v.5h-11v-.5L6 10ZM8.5 15a1.5 1.5 0 0 0 3 0"/></svg>
+          提醒对方
+        </wa-button>
+      </div>
+      <form aria-label="发送聊天消息">
+        <wa-textarea id="draft" name="message" rows="2" resize="none" maxlength="500" label="消息内容" placeholder="写条消息…"></wa-textarea>
+        <wa-button id="send" type="submit" variant="brand" size="s" disabled>发送</wa-button>
+      </form>
+    </footer>
+  </main>
 </body>
 </html>

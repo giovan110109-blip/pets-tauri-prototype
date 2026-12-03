@@ -1,4 +1,4 @@
-const CHAT_URL = 'https://serve.giovan.cn/api/pets/chat'
+import { PRODUCTION_ORIGIN } from './backend-config'
 const MESSAGE_ID = /^[0-9a-f]{24}$/
 
 export const chatPresets = {
@@ -12,6 +12,7 @@ export const chatPresets = {
 export type ChatPreset = keyof typeof chatPresets
 export type ChatMessage = {
   id: string
+  senderId?: string
   sender: 'admin' | 'pet'
   senderName: string
   kind: 'text' | 'heart' | 'reminder'
@@ -19,10 +20,19 @@ export type ChatMessage = {
   preset?: ChatPreset
   createdAt: string
 }
-type ChatPage = { messages: ChatMessage[]; more: boolean }
+export function shouldPlayChatAction(message: ChatMessage, serverTime: number, live: boolean) {
+  if (message.sender !== 'admin' || message.kind === 'text') return false
+  const age = serverTime - Date.parse(message.createdAt)
+  if (!Number.isFinite(age) || age < 0 || age > 120_000) return false
+  // 首轮轮询也可能刚收到提醒，确认送达前需要让本次提醒有机会弹出。
+  return message.kind === 'reminder' || (message.kind === 'heart' && live)
+}
+
+type ChatParticipants = Record<ChatMessage['sender'], { nickname?: string; avatar: string }>
+type ChatPage = { messages: ChatMessage[]; more: boolean; participants?: ChatParticipants }
 type ChatPoll = ChatPage & { unread: boolean; serverTime: number }
 type ChatRead = { unread: boolean }
-export type ChatSend = { kind: 'text' | 'heart'; text?: string; clientId: string }
+export type ChatSend = { kind: 'text' | 'heart' | 'reminder'; text?: string; preset?: ChatPreset; clientId: string }
 export type ChatResult<T> = { ok: true; data: T } | { ok: false; message: string }
 
 export function isChatMessageId(id: unknown): id is string {
@@ -36,12 +46,15 @@ class ChatError extends Error {
 }
 
 export function createPetChat(options: {
+  origin?: string
   getToken: () => string | undefined
+  verifyAccess: () => Promise<void>
   isOpen: () => boolean
   onPoll: (result: ChatPoll, live: boolean) => void
   onUnread: (unread: boolean) => void
   onDelivered: (ids: string[]) => void
 }) {
+  const origin = options.origin ?? PRODUCTION_ORIGIN
   let session = new AbortController()
   let request: AbortController | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -50,11 +63,13 @@ export function createPetChat(options: {
   let failures = 0
   let live = false
   let pendingRead: string | undefined
+  let participants: ChatParticipants | undefined
 
   async function api<T>(path: string, body?: object, signal?: AbortSignal): Promise<T> {
     const token = options.getToken()
-    if (!token) throw new ChatError('请从桌宠托盘绑定设备密钥', 401)
-    const response = await fetch(CHAT_URL + path, {
+    if (!token) throw new ChatError('请先登录桌宠账号。', 401)
+    const current = session
+    const response = await fetch(`${origin}/api/pets/chat${path}`, {
       method: body ? 'POST' : 'GET',
       body: body ? JSON.stringify(body) : undefined,
       redirect: 'error',
@@ -67,6 +82,9 @@ export function createPetChat(options: {
       signal: AbortSignal.any([session.signal, AbortSignal.timeout(6_000), ...(signal ? [signal] : [])]),
     })
     const result = await response.json().catch(() => null) as { success?: boolean; data?: T; message?: string } | null
+    current.signal.throwIfAborted()
+    if (current !== session) throw new Error('账号已切换')
+    if (response.status === 401 || response.status === 403) void options.verifyAccess()
     if (!response.ok || result?.success !== true || result.data === undefined) {
       const message = response.status === 404 ? '桌宠聊天服务尚未上线' : result?.message
       throw new ChatError(message || '暂时无法连接桌宠聊天', response.status)
@@ -108,7 +126,7 @@ export function createPetChat(options: {
         options.onDelivered(ids)
         options.onUnread(ack.unread)
       }
-      // 补收积压时保留聊天记录，下一轮正常轮询才恢复桌面动作。
+      // 爱心等即时互动只在正常轮询阶段播放；提醒另按发送时间判断。
       live = !data.more
       failures = 0
       delay = data.more ? 1_000 : options.isOpen() ? 10_000 : 30_000
@@ -155,10 +173,21 @@ export function createPetChat(options: {
       failures = 0
       repeat = false
       pendingRead = undefined
+      participants = undefined
       options.onUnread(false)
       schedule(0)
     },
-    history: (before?: string) => result(() => api<ChatPage>('/messages' + (before ? '?before=' + before : ''))),
+    history: (before?: string) => result(async () => {
+      const page = await api<ChatPage>('/messages' + (before ? '?before=' + before : ''))
+      for (const profile of Object.values(page.participants ?? {})) {
+        if (!profile.avatar) continue
+        const url = URL.parse(profile.avatar, origin)
+        profile.avatar = url?.protocol === 'https:' && !url.username && !url.password ? url.href : ''
+      }
+      if (page.participants) participants = page.participants
+      return page
+    }),
+    avatar: (sender: ChatMessage['sender']) => participants?.[sender]?.avatar,
     send: (draft: ChatSend) => result(() => api<ChatMessage>('/messages', draft)),
     read: (readThrough: string) => result(async () => {
       if (!pendingRead || pendingRead < readThrough) pendingRead = readThrough

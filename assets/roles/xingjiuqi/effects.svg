@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2112" height="208" viewBox="0 0 2112 208">
+  <defs>
+    <path id="heart" d="M0 9C-16 0-13-12-5-12c3 0 5 2 5 4 1-2 3-4 6-4 8 0 10 12-6 21Z" fill="#f36f83" stroke="#642d2a" stroke-width="2.5"/>
+    <path id="shine" d="M0-8C1-3 3-1 8 0 3 1 1 3 0 8-1 3-3 1-8 0c5-1 7-3 8-8Z" fill="#ffe288" stroke="#a35723" stroke-width="1.8"/>
+  </defs>
+  <g stroke="#46271a" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+    <!-- 0: 打字 -->
+    <g><path d="m64 126 8-24h49l8 24-4 4H68Z" fill="#b3d9dc"/><rect x="64" y="126" width="65" height="6" rx="3" fill="#688887"/><path d="M93 114h7m-3-3v6" stroke="#fff7e0"/></g>
+    <!-- 1: 吃饭 -->
+    <g transform="translate(192)"><path d="M81 112h30c0 12-6 18-15 18s-15-6-15-18Z" fill="#eb8b63"/><ellipse cx="96" cy="112" rx="15" ry="4" fill="#fff0c8"/><path d="m104 110 12-29m-8 30 15-28" stroke="#864a25"/><path d="M88 106c-5-6 2-7-2-12m11 11c-5-5 2-7-2-12" fill="none" stroke="#eeb369"/></g>
+    <!-- 2: 下班 -->
+    <g transform="translate(384)"><path d="M124 120v-5a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v5" fill="none"/><rect x="117" y="119" width="28" height="24" rx="5" fill="#d38850"/><path d="M118 127h26m-12 0v4" fill="none"/><use href="#shine" x="139" y="98"/></g>
+    <!-- 3: 喝水 -->
+    <g transform="translate(576)"><path d="m85 97 4 26h15l4-26Z" fill="#b4e4ed"/><path d="M88 105h18l-3 16H91Z" fill="#74becf" stroke="none"/><path d="M98 101 103 82h7" fill="none" stroke="#c66a39"/><path d="M90 100h4" stroke="#fff5d9"/></g>
+    <!-- 4: 伸展 -->
+    <g transform="translate(768)" fill="none" stroke="#f4c064" stroke-width="3"><path d="M44 103q-11-10-12-23m14 15L37 84m109 20q11-10 12-23m-14 15 9-11"/><use href="#shine" x="48" y="71"/><use href="#shine" x="143" y="69"/></g>
+    <!-- 5: 远眺 -->
+    <g transform="translate(960)"><use href="#shine" x="138" y="56"/><use href="#shine" x="152" y="43" transform="translate(45 13) scale(.7)"/><path d="m126 65 4-3" stroke="#f4c064" stroke-width="2"/></g>
+    <!-- 6: 想你 -->
+    <g transform="translate(1152)"><path d="M124 51c-7-1-10-8-6-13 2-3 6-4 9-3 3-6 10-6 14-2 7-1 12 4 10 10 1 6-5 10-10 9l-10 0c-3 0-5 0-7-1Z" fill="#fff0d3"/><circle cx="117" cy="56" r="2.5" fill="#fff0d3"/><use href="#heart" transform="translate(135 43) scale(.65)"/></g>
+    <!-- 7: 比心 -->
+    <g transform="translate(1344)"><use href="#heart" transform="translate(97 108) scale(1.06)"/><use href="#shine" x="116" y="99" transform="translate(45 39) scale(.62)"/></g>
+    <!-- 8: 抱抱 -->
+    <g transform="translate(1536)">
+      <path d="M54 123q9-8 17 0m50 0q8-8 17 0" fill="none" stroke="#f5b46d" stroke-width="3"/>
+      <path d="M84 130q-2-5 4-9h18q6 4 4 9l-4 9H88Z" fill="#daa885"/>
+      <circle cx="86" cy="109" r="5" fill="#daa885"/><circle cx="108" cy="109" r="5" fill="#daa885"/>
+      <ellipse cx="97" cy="116" rx="13" ry="10" fill="#efc5a1"/>
+      <path d="M92 115h.1m9.9 0h.1m-6.1 4h2" fill="none"/>
+    </g>
+    <!-- 9: 加油 -->
+    <g transform="translate(1728)"><use href="#shine" x="54" y="62"/><use href="#shine" x="139" y="56"/><path d="m65 78-6 5m67-8 6 5" fill="none" stroke="#f7cb68" stroke-width="3"/></g>
+    <!-- 10: 害羞 -->
+    <g transform="translate(1920)" stroke="#e67a72" stroke-width="2"><path d="m56 66-4 7m10-6-4 7m77-8-4 7m10-7-4 7"/><use href="#heart" transform="translate(139 48) scale(.63)"/></g>
+  </g>
+</svg>

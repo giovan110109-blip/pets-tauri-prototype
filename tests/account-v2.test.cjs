@@ -1,0 +1,294 @@
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const os = require('node:os')
+const path = require('node:path')
+const test = require('node:test')
+const ts = require('typescript')
+const vm = require('node:vm')
+
+function loadSource(name, substitutions = {}, globals = {}) {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', name + '.ts'), 'utf8')
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
+  const module = { exports: {} }
+  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (id === './backend-config' ? loadSource('backend-config') : require(id)),
+    process, Buffer, URL, AbortController, AbortSignal, setTimeout, clearTimeout, console, ...globals })
+  return module.exports
+}
+const ID_A = 'a'.repeat(24)
+const ID_B = 'b'.repeat(24)
+const account = (id, username, roleId) => ({ id, username, roleId })
+const token = (suffix) => 'pets_' + suffix.repeat(40)
+function reply(data, status = 200) { return Response.json({ success: status === 200, data, message: '权限失效' }, { status }) }
+
+test('login uses the account endpoint, encrypted persistence restores it, and auth failure cleans the session', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-account-test-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const filename = path.join(dir,'session')
+  let activeAuth = true
+  const calls = []
+  const secure = { isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'mock',
+    encryptString: (s) => Buffer.from([...Buffer.from(s)].map((n)=> n ^ 141)),
+    decryptString: (b) => Buffer.from([...b].map((n)=> n ^ 141)).toString() }
+  const { createAccountSession } = loadSource('account-session', { electron: { safeStorage: secure } }, {
+    fetch: async (url, req) => {
+      calls.push({ url, req })
+      if (url.endsWith('/login')) return reply({ account: account(ID_A, 'xiajq', 'jingjing'), token: token('a') })
+      if (url.endsWith('/session')) return activeAuth ? reply({ account: account(ID_A, 'xiajq', 'jingjing') }) : reply(null, 403)
+      return reply(null)
+    },
+  })
+  let changed = 0
+  const session = createAccountSession(filename, () => changed++)
+  assert.equal(await session.login('xiajq', 'password-test', new AbortController().signal), true)
+  assert.equal(session.getAccount().roleId, 'jingjing')
+  assert.equal(calls[0].req.redirect, 'error')
+  assert.equal(JSON.parse(calls[0].req.body).password, 'password-test')
+  assert.equal(fs.readFileSync(filename).includes(Buffer.from(token('a'))), false)
+  assert.equal(fs.readFileSync(filename).includes(Buffer.from('password-test')), false)
+  assert.equal(createAccountSession(filename, ()=>{}).getAccount().id, ID_A)
+  await session.verify()
+  assert.equal(calls[1].req.headers.Authorization, 'Bearer ' + token('a'))
+  assert.equal(changed, 1)
+  activeAuth = false
+  await session.verify()
+  assert.equal(session.getAccount(), undefined)
+  assert.equal(fs.existsSync(filename), false)
+  assert.equal(changed, 2)
+})
+
+test('late account-login completion cannot replace a newly selected account', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-account-race-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  let late
+  const calls = []
+  const { createAccountSession } = loadSource('account-session',{electron:{safeStorage:{isEncryptionAvailable:()=>false}}},{
+    fetch: async (url,req) => {
+      if (url.endsWith('/logout')) { calls.push(req.headers.Authorization); return reply(null) }
+      if (JSON.parse(req.body).username === 'xiajq') return new Promise(resolve => { late=resolve })
+      return reply({ account: account(ID_B, 'jingjing', 'chibi-glasses'), token: token('b') })
+    },
+  })
+  const session = createAccountSession(path.join(dir,'session'),()=>{})
+  const stale = session.login('xiajq','dummy',new AbortController().signal)
+  assert.equal(await session.login('jingjing','dummy',new AbortController().signal), true)
+  late(reply({ account: account(ID_A, 'xiajq', 'jingjing'), token: token('a') }))
+  assert.equal(await stale, false)
+  assert.equal(session.getAccount().id, ID_B)
+  session.logout()
+  assert.equal(session.getToken(), undefined)
+  assert.deepEqual(calls, ['Bearer '+token('a'),'Bearer '+token('b')])
+})
+
+test('known assets use role manifests, malformed or unknown roles fall back to 小眼镜', () => {
+  const { resolveRole, resolveAccountRole }=loadSource('roles')
+  const root=path.join(__dirname,'..')
+  const jingjing=resolveRole(root,'jingjing')
+  assert.equal(jingjing.displayName, '婧婧')
+  assert.equal(jingjing.cellWidth,192)
+  assert.equal(jingjing.cellHeight,208)
+  assert.equal(Object.keys(jingjing.motions).length,18)
+  const guest = resolveAccountRole(root)
+  assert.equal(guest.id, 'xingjiuqi')
+  assert.equal(guest.displayName, '醒酒器')
+  assert.deepEqual(Object.keys(guest.motions).sort(), Object.keys(jingjing.motions).sort())
+  assert.equal(guest.effects, true)
+  assert.equal(guest.motions.loveYou.effectFrames[2], 7)
+  assert.equal(resolveAccountRole(root, {roleId:'jingjing'}).id, 'jingjing')
+  assert.equal(resolveAccountRole(root, {roleId:'chibi-glasses'}).id, 'chibi-glasses')
+  assert.equal(resolveAccountRole(root, {roleId:null}).id, 'chibi-glasses')
+  assert.equal(resolveRole(root,'../jingjing').id,'chibi-glasses')
+  assert.equal(resolveRole(root,'missing').id,'chibi-glasses')
+})
+
+test('a late chat response after session switch is discarded and quick reminders carry the account bearer',async () => {
+  const calls = []
+  let bearer = token('a')
+  let resolveA
+  const { createPetChat } = loadSource('pet-chat',{},{
+    fetch: async (url,req) => {
+      calls.push({url,req})
+      if (req.headers.Authorization === 'Bearer '+token('a')) return new Promise(resolve=>{resolveA=resolve})
+      return reply({ id: ID_B, sender:'pet', kind:'reminder', preset:'water', senderName:'X' })
+    },
+  })
+  const chat = createPetChat({ getToken:()=>bearer, verifyAccess:async()=>{},isOpen:()=>false,onUnread:()=>{},onDelivered:()=>{},onPoll:()=>{} })
+  chat.pause()
+  const late = chat.history()
+  bearer = token('b')
+  chat.accessChanged()
+  resolveA(reply({messages:[],more:false}))
+  assert.equal((await late).ok, false)
+  const result = await chat.send({ kind:'reminder', preset:'water', clientId:'123' })
+  assert.equal(result.ok, true)
+  assert.equal(calls[1].req.headers.Authorization,'Bearer '+token('b'))
+  assert.equal(JSON.parse(calls[1].req.body).preset,'water')
+})
+
+
+
+test('private installer download uses the current account and only exposes checked executables', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-update-test-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const sha = require('node:crypto').createHash('sha512')
+  const artifact = Buffer.from([77, 90, 1, 2, 3, 4])
+  const release = { version:'0.2.0',fileName:'Pets-Setup-0.2.0-x64.exe',size:artifact.length,
+    sha512:sha.update(artifact).digest('base64'),notes:'' }
+  const requests = []
+  let corrupt = false
+  const { downloadManualRelease } = loadSource('manual-update',{},{
+    fetch: async (url,req) => {
+      requests.push({url,req})
+      return new Response(corrupt ? Buffer.from([77, 90, 1, 2, 3, 5]) : artifact)
+    },
+  })
+  const controller = new AbortController()
+  const mark = []
+  const output = await downloadManualRelease(release,token('a'),dir,controller.signal,()=>{},async file=>{ mark.push(file) })
+  assert.equal(path.basename(output),release.fileName)
+  assert.deepEqual(fs.readFileSync(output),artifact)
+  assert.equal(path.basename(mark[0]),'download.part')
+  assert.equal(requests[0].req.headers.Authorization,'Bearer '+token('a'))
+  assert.equal(requests[0].req.redirect,'error')
+  assert.ok(Number(requests[0].req.headers['x-request-timestamp'])>0)
+  corrupt = true
+  await assert.rejects(() => downloadManualRelease(release,token('b'),dir,controller.signal,()=>{},async file=>{ mark.push(file) }),/完整性校验失败/)
+  assert.equal(mark.length,1)
+  assert.equal(fs.readdirSync(path.dirname(path.dirname(output))).length,1)
+  assert.equal(requests[1].req.headers.Authorization,'Bearer '+token('b'))
+})
+
+test('development .env routes login, chat and reminder requests to one loopback backend', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-backend-test-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const paths = []
+  const server = require('node:http').createServer((req, res) => {
+    paths.push(new URL(req.url, 'http://localhost').pathname)
+    req.resume()
+    const data = req.url === '/api/pets/auth/login'
+      ? { account: account(ID_A, 'test-user', 'jingjing'), token: token('a') }
+      : req.url.startsWith('/api/pets/chat/') ? { messages: [], more: false } : { revision: 0, rules: [] }
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ success: true, data }))
+  })
+  await new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolve)
+  })
+  t.after(() => new Promise(resolve => server.close(resolve)))
+  const local = 'http://127.0.0.1:' + server.address().port
+  const { resolveBackendConfig, PRODUCTION_ORIGIN } = loadSource('backend-config', {}, { URL })
+  assert.equal(resolveBackendConfig({ packaged: false, root: dir }).origin, PRODUCTION_ORIGIN)
+  fs.writeFileSync(path.join(dir, '.env'), 'PETS_API_ORIGIN=' + local + '/\n')
+  const { origin, profile } = resolveBackendConfig({ packaged: false, root: dir })
+  assert.equal(origin, local)
+  assert.ok(profile)
+  assert.notEqual(resolveBackendConfig({ packaged: false, root: dir, override: 'http://localhost:3000' }).profile, profile)
+  assert.equal(resolveBackendConfig({ packaged: true, root: dir, override: local }).origin, PRODUCTION_ORIGIN)
+  assert.equal(resolveBackendConfig({ packaged: true, root: dir, override: local }).profile, undefined)
+  for (const bad of ['', local + '/api', 'http://192.168.1.1:8998', 'https://user:pass@localhost', local + '?bad']) {
+    assert.throws(() => resolveBackendConfig({ packaged: false, root: dir, override: bad }), /PETS_API_ORIGIN/)
+  }
+  const { createAccountSession } = loadSource('account-session', { electron: { safeStorage: { isEncryptionAvailable: () => false } } }, { fetch })
+  const session = createAccountSession(path.join(dir, 'session'), () => {}, origin)
+  assert.equal(await session.login('test-user', 'fixture-only', new AbortController().signal), true)
+  const { createPetChat } = loadSource('pet-chat', {}, { fetch })
+  const chat = createPetChat({ origin, getToken: session.getToken, verifyAccess: async () => {},
+    isOpen: () => false, onUnread: () => {}, onDelivered: () => {}, onPoll: () => {} })
+  chat.pause()
+  assert.equal((await chat.history()).ok, true)
+  const { fetchReminderConfig } = loadSource('reminder-config', {}, { fetch })
+  assert.equal((await fetchReminderConfig(session.getToken(), new AbortController().signal, origin)).revision, 0)
+  assert.deepEqual(paths, ['/api/pets/auth/login', '/api/pets/chat/messages', '/api/pets/reminders'])
+})
+
+test('the offline guest can play every action used by the built-in reminder schedule', () => {
+  const { getDueReminders } = loadSource('schedule')
+  const { resolveAccountRole } = loadSource('roles')
+  const guest = resolveAccountRole(path.join(__dirname, '..'))
+  const offline = new Set()
+  const day = new Date(2026, 11, 2, 8, 0)
+  for (let minute = 0; minute <= 10 * 60; minute++) {
+    const now = +day + minute * 60_000
+    const due = getDueReminders(now, now - 1_000, [], { rules: null, lastCheck: now - 1_000, effectiveAt: 0 })
+    for (const {reminder} of due) offline.add(reminder.motion)
+  }
+  assert.deepEqual([...offline].sort(), ['end-of-day', 'look-away', 'lunch', 'stretch', 'water', 'wave'])
+  for (const motion of offline) assert.ok(guest.motions[motion])
+})
+
+test('chat avatar cache survives restart, rejects unrelated URLs and refreshes changes per account', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-avatar-test-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jq+YAAAAASUVORK5CYII=', 'base64')
+  const base = 'https://serve.giovan.cn'
+  const first = base + '/uploads/one.png'
+  const next = base + '/uploads/two.png'
+  let requests = 0
+  const { createChatAvatarCache } = loadSource('chat-avatar-cache', {}, {
+    fetch: async (url, options) => {
+      requests++
+      assert.equal(options.redirect, 'error')
+      assert.equal(options.credentials, 'omit')
+      if (url.pathname.endsWith('/large.png')) return new Response(image, { headers: { 'content-length': String(2 * 1024 * 1024) } })
+      if (url.pathname.endsWith('/wrong.png')) return new Response('<svg>not a raster image</svg>')
+      return new Response(image)
+    },
+  })
+  const cache = createChatAvatarCache(dir, base)
+  const pair = await Promise.all([cache.get(ID_A, 'admin', first), cache.get(ID_A, 'admin', first)])
+  assert.equal(requests, 1)
+  assert.equal(pair[0], 'data:image/png;base64,' + image.toString('base64'))
+  assert.equal(pair[0], pair[1])
+  const restarted = createChatAvatarCache(dir, base)
+  assert.equal(await restarted.get(ID_A, 'admin', first), pair[0])
+  assert.equal(requests, 1)
+  await restarted.get(ID_A, 'admin', next)
+  assert.equal(requests, 2)
+  await restarted.get(ID_B, 'admin', next)
+  assert.equal(requests, 3)
+  assert.equal(await restarted.get(ID_A, 'admin', 'https://unrelated.invalid/uploads/one.png'), undefined)
+  assert.equal(await restarted.get(ID_A, 'admin', base + '/api/pets/auth/session'), undefined)
+  assert.equal(requests, 3)
+  assert.equal(await restarted.get(ID_A, 'pet', base + '/uploads/large.png'), undefined)
+  assert.equal(await restarted.get(ID_A, 'pet', base + '/uploads/wrong.png'), undefined)
+  assert.equal(fs.existsSync(path.join(dir, ID_A, 'pet.json')), false)
+  assert.equal(await restarted.get(ID_A, 'admin', next), pair[0])
+  assert.equal(requests, 5)
+})
+
+test('fresh inbound quick reminders show on first poll without replaying old messages', async () => {
+  const now = Date.now()
+  const item = (id, kind, sender, age) => ({ id, kind, sender, createdAt: new Date(now - age).toISOString() })
+  const reminder = item(ID_A, 'reminder', 'admin', 15_000)
+  const old = item(ID_B, 'reminder', 'admin', 120_001)
+  const heart = item('c'.repeat(24), 'heart', 'admin', 500)
+  const own = item('d'.repeat(24), 'reminder', 'pet', 500)
+  const text = item('e'.repeat(24), 'text', 'admin', 500)
+  const displayed = [], delivered = []
+  let scheduled, complete
+  const done = new Promise(resolve => { complete = resolve })
+  const { createPetChat, shouldPlayChatAction } = loadSource('pet-chat', {}, {
+    Date, clearTimeout() {}, setTimeout(fn) { scheduled = fn },
+    fetch: async (url, req) => {
+      if (url.endsWith('/poll')) return reply({ messages: [reminder, old, heart, own, text], unread: true, more: false, serverTime: now })
+      assert.ok(url.endsWith('/ack'))
+      assert.equal(JSON.parse(req.body).received[0], ID_A)
+      return reply({ unread: true })
+    },
+  })
+  const chat = createPetChat({
+    getToken: () => token('b'), verifyAccess: async () => {}, isOpen: () => false, onUnread() {},
+    onPoll(data, live) {
+      assert.equal(live, false)
+      displayed.push(...data.messages.filter(msg => shouldPlayChatAction(msg, data.serverTime, live)))
+    },
+    onDelivered(ids) { delivered.push(...ids); complete() },
+  })
+  chat.resume(); scheduled(); await done
+  assert.equal(displayed.length, 1)
+  assert.equal(displayed[0].id, ID_A)
+  assert.equal(delivered.length, 5)
+  assert.equal(shouldPlayChatAction(heart, now, true), true)
+  assert.equal(shouldPlayChatAction({ ...reminder, createdAt: 'invalid' }, now, false), false)
+  chat.pause()
+})
