@@ -137,3 +137,40 @@ test('opt-in group traffic reuses messages and ack, and cannot fan out private h
     assert.ok(calls.some((item) => item.parsed.pathname.endsWith('/groups/' + 'a'.repeat(24) + '/leave')))
   } finally { chat.pause() }
 })
+
+test('group history detects a gap in live messages and reloads the missing sequence', { timeout: 5000 }, async (t) => {
+  const room = 'pet-group:' + msg
+  const state = { histories: {}, previews: {} }
+  const row = (seq) => ({ id: String(seq).repeat(24), conversationId: room, seq, createdAt: new Date(seq * 1000).toISOString() })
+  let history = [row(1)]
+  let done
+  const delivered = new Promise((resolve) => { done = resolve })
+  const { createPetChat } = load(async (url) => {
+    const pathname = new URL(url).pathname
+    if (pathname.endsWith('/friends')) return reply({ friendships: [], requests: [], groups: [{ conversationId: room, name: '测试群' }] })
+    if (pathname.endsWith('/poll')) return reply({
+      messages: [row(3)], conversations: [{ conversationId: room, latestSeq: 3, unread: true }],
+      more: false, unread: true, serverTime: Date.now(),
+    })
+    if (pathname.endsWith('/ack')) return reply({ unread: true })
+    return reply({ messages: history, more: false })
+  })
+  const chat = createPetChat({
+    cache: { get: () => state, save() {} },
+    getToken: () => 'fixture', verifyAccess: async () => {}, isOpen: () => false,
+    onUnread() {}, onPoll() {}, onDelivered: done,
+  })
+  t.after(() => chat.pause())
+  await chat.friends()
+  await chat.history(undefined, room)
+  chat.refresh()
+  await delivered
+  chat.pause()
+  const cached = await chat.history(undefined, room)
+  assert.equal(cached.data.stale, true)
+  assert.deepEqual(Array.from(cached.data.messages, (item) => item.seq), [1])
+  history = [row(1), row(2), row(3)]
+  const refreshed = await chat.history(undefined, room, true)
+  assert.deepEqual(Array.from(refreshed.data.messages, (item) => item.seq), [1, 2, 3])
+  assert.equal((await chat.history(undefined, room)).data.stale, false)
+})

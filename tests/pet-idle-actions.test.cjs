@@ -9,6 +9,7 @@ const source = (name) => fs.readFileSync(path.join(__dirname, '..', 'ui', name),
 function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
   const callbacks = {}
   const requests = []
+  const incoming = []
   const frames = []
   const timers = new Map()
   const classNames = new Set()
@@ -28,6 +29,8 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
   const pet = {
     onRole: registrar('role'), onVisibility: registrar('visibility'), onTyping: registrar('typing'),
     onMotion: registrar('motion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'),
+    incomingActionResult: (attempt, started) => incoming.push([attempt, started]),
+    incomingActionReady: () => incoming.push('ready'),
     idleActionIds: async (roleId) => { requests.push(['pool', roleId]); return ids },
     idleAction: async (roleId, id) => {
       requests.push(['load', roleId, id])
@@ -60,7 +63,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
     }
     time = until
   }
-  return { callbacks, requests, frames, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
+  return { callbacks, requests, incoming, frames, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
 }
 
 test('idle picks from character motions plus cached actions and returns to blinking after the clip', async () => {
@@ -118,18 +121,27 @@ test('blocked or unreadable cached actions do not stop the idle timer', async ()
 
 test('received heart plays the role animation or a visible fallback when the role has no heart asset', async () => {
   const f = fixture()
-  f.callbacks.heart()
+  f.callbacks.visibility(false)
+  f.callbacks.heart(1, 'first-heart')
+  assert.deepEqual(f.incoming, [[1, false]])
+  f.callbacks.visibility(true)
+  f.callbacks.heart(2, 'first-heart')
   assert.equal(f.read('currentMotion'), 'loveYou')
   assert.equal(f.read('incomingHeart.hidden'), false)
+  assert.deepEqual(f.incoming.at(-1), [2, true])
   await f.advance(1500)
   assert.equal(f.read('incomingHeart.hidden'), true)
+  f.callbacks.heart(3, 'first-heart')
+  assert.equal(f.read('incomingHeart.hidden'), true, 'a retry repeats only the receipt')
+  assert.deepEqual(f.incoming.at(-1), [3, true])
   const r = f.role('imported-without-love')
   delete r.motions.loveYou
   f.callbacks.role(r)
-  f.callbacks.heart()
+  f.callbacks.heart(4, 'second-heart')
   assert.equal(f.read('incomingHeart.hidden'), false)
   assert.equal(f.classNames.has('heart-received'), true)
   assert.equal(f.read('currentMotion'), 'idle')
+  assert.deepEqual(f.incoming.at(-1), [4, true])
   await f.advance(2900)
   assert.equal(f.classNames.has('heart-received'), false)
   assert.equal(f.read('incomingHeart.hidden'), true)
@@ -140,18 +152,24 @@ test('ordinary text uses the recipient look-around sprite or a small fallback an
   const r = f.role('with-look-around')
   r.motions.lookAround = {...r.motions.wave, sheet:'look-around.webp'}
   f.callbacks.role(r)
-  f.callbacks.text()
+  f.callbacks.motion('water')
+  f.callbacks.text(1)
+  assert.equal(f.read('currentMotion'),'water')
+  assert.deepEqual(f.incoming, [[1, false]])
+  await f.advance(200)
+  assert.equal(f.incoming.at(-1), 'ready')
+  f.callbacks.text(2)
   assert.equal(f.read('currentMotion'),'lookAround')
   assert.equal(f.read('incomingText.hidden'),false)
-  f.callbacks.heart()
+  f.callbacks.heart(3, 'first-heart')
   assert.equal(f.read('currentMotion'),'loveYou')
   assert.equal(f.read('incomingText.hidden'),true)
-  await f.advance(1500)
+  await f.advance(1700)
   f.callbacks.role(f.role('without-look-around'))
-  f.callbacks.text()
+  f.callbacks.text(4)
   assert.equal(f.classNames.has('text-received'),true)
   assert.equal(f.read('currentMotion'),'idle')
-  await f.advance(3000)
+  await f.advance(3200)
   assert.equal(f.classNames.has('text-received'),false)
   assert.equal(f.read('incomingText.hidden'),true)
 })

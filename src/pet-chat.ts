@@ -1,6 +1,13 @@
 import { PRODUCTION_ORIGIN } from './backend-config'
+import type { createChatDataCache } from './chat-data-cache'
 const MESSAGE_ID = /^[0-9a-f]{24}$/
-export const CHAT_REMINDER_WINDOW_MS = 120_000
+const CHAT_ACTION_WINDOW_MS = 120_000
+
+export function chatActionTimeLeft(createdAt: string, serverTime: number) {
+  const age = serverTime - Date.parse(createdAt)
+  // 旧服务端在查询前取时间。容许同一次轮询中刚写入的消息略晚于这个时间。
+  return Number.isFinite(age) && age >= -6_000 ? CHAT_ACTION_WINDOW_MS - Math.max(0, age) : 0
+}
 
 export const chatPresets = {
   water: '喝水啦',
@@ -27,13 +34,11 @@ export type ChatMessage = {
 }
 export function shouldPlayChatAction(message: ChatMessage, serverTime: number) {
   if (message.sender !== 'admin' || message.kind === 'text' || isGroupChatId(message.conversationId)) return false
-  const age = serverTime - Date.parse(message.createdAt)
-  if (!Number.isFinite(age) || age < 0 || age > CHAT_REMINDER_WINDOW_MS) return false
-  return message.kind === 'reminder' || message.kind === 'heart'
+  return (message.kind === 'reminder' || message.kind === 'heart') && chatActionTimeLeft(message.createdAt, serverTime) > 0
 }
 
 type ChatParticipants = Record<ChatMessage['sender'], { nickname?: string; avatar: string }>
-type ChatPage = { messages: ChatMessage[]; more: boolean; participants?: ChatParticipants }
+export type ChatPage = { messages: ChatMessage[]; more: boolean; participants?: ChatParticipants; stale?: boolean }
 export type ChatConversation = { conversationId: string; unread: boolean; unreadCount?: number; latestSeq?: number }
 export type ChatPeer = { id: string; username: string; nickname: string; avatar: string }
 export type ChatFriend = {
@@ -59,68 +64,48 @@ export function chatActionsForPoll(data: ChatPoll) {
   return [...actions.values()].sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
 }
 // Coalesce ordinary incoming text across all conversations without changing message delivery.
-export const TEXT_NUDGE_COOLDOWN_MS = 8_000
-const TEXT_NUDGE_PENDING_MS = 15_000
+const TEXT_NUDGE_COOLDOWN_MS = 8_000
 export function createTextMessageNudge() {
   const seen = new Set<string>()
-  const pending = new Map<string | null, number>()
+  let pendingUntil = 0
   let nextAt = 0
   return {
-    receive(data: Pick<ChatPoll, 'messages' | 'conversations' | 'unread' | 'serverTime'>,
-      viewing: string | null | undefined, now = Date.now()) {
-      const unread = new Map(data.conversations?.map((item) => [item.conversationId, item.unread]))
+    receive(data: Pick<ChatPoll, 'messages' | 'serverTime'>, now = Date.now()) {
       for (const message of data.messages) {
         if (message.kind !== 'text' || message.sender !== 'admin' || !isChatMessageId(message.id) || seen.has(message.id)) continue
+        const timeLeft = chatActionTimeLeft(message.createdAt, data.serverTime)
+        if (timeLeft <= 0) continue
         seen.add(message.id)
         if (seen.size > 256) seen.delete(seen.values().next().value!)
-        const age = data.serverTime - Date.parse(message.createdAt)
-        const key = message.conversationId ?? null
-        if (!Number.isFinite(age) || age < 0 || age >= CHAT_REMINDER_WINDOW_MS ||
-            viewing === key || now < nextAt || !(key === null ? data.unread : (unread.get(key) ?? data.unread))) continue
-        const expires = now + Math.min(TEXT_NUDGE_PENDING_MS, CHAT_REMINDER_WINDOW_MS - age)
-        if (!pending.has(key) && pending.size >= 40) pending.delete(pending.keys().next().value!)
-        pending.set(key, Math.max(expires, pending.get(key) ?? 0))
+        pendingUntil = Math.max(pendingUntil, now + timeLeft)
       }
     },
-    take(viewing: string | null | undefined, now = Date.now()) {
-      if (now < nextAt) return false
-      const unreadElsewhere = [...pending].some(([key, expires]) => key !== viewing && expires > now)
-      pending.clear()
-      if (!unreadElsewhere) return false
+    ready(now = Date.now()) { return now >= nextAt && now < pendingUntil },
+    started(now = Date.now()) {
+      pendingUntil = 0
       nextAt = now + TEXT_NUDGE_COOLDOWN_MS
-      return true
     },
-    clearPending() { pending.clear() },
-    clear() { seen.clear(); pending.clear(); nextAt = 0 },
+    clear() { seen.clear(); pendingUntil = nextAt = 0 },
   }
 }
 
-// 比心不打断正在显示的提醒，也不因拖动或隐藏而丢失。
-export function createReceivedHeartQueue(onPlay: (id: string) => void, onFinish: () => void) {
+// 保留爱心，直到渲染层确认动作开始或超过时效。
+export function createReceivedHeartQueue() {
   const waiting = new Map<string, number>()
-  let timer: ReturnType<typeof setTimeout> | undefined
   return {
     enqueue(id: string, expiresAt: number) {
       if (waiting.has(id)) return
       if (waiting.size >= 60) waiting.delete(waiting.keys().next().value!)
       waiting.set(id, expiresAt)
     },
-    isPlaying: () => timer !== undefined,
-    playNext() {
-      if (timer !== undefined) return
+    next(now = Date.now()) {
       for (const [id, expiresAt] of waiting) {
+        if (expiresAt > now) return id
         waiting.delete(id)
-        if (expiresAt <= Date.now()) continue
-        timer = setTimeout(() => { timer = undefined; onFinish() }, 1_600)
-        onPlay(id)
-        break
       }
     },
-    clear() {
-      waiting.clear()
-      clearTimeout(timer)
-      timer = undefined
-    },
+    remove(id: string) { waiting.delete(id) },
+    clear() { waiting.clear() },
   }
 }
 
@@ -140,11 +125,13 @@ class ChatError extends Error {
 
 export function createPetChat(options: {
   origin?: string
+  cache?: ReturnType<typeof createChatDataCache>
   getToken: () => string | undefined
   verifyAccess: () => Promise<void>
   isOpen: () => boolean
   onPoll: (result: ChatPoll) => void
   onHistoryActions?: (messages: ChatMessage[], serverTime: number) => void
+  onDirectoryChanged?: () => void
   onUnread: (unread: boolean) => void
   onDelivered?: (ids: string[]) => void
 }) {
@@ -157,12 +144,83 @@ export function createPetChat(options: {
   let failures = 0
   const unreadByConversation = new Map<string, boolean>()
   const pendingReads = new Map<string, string>()
-  const participants = new Map<string, ChatParticipants>()
+  const historyRequests = new Map<string, Promise<ChatPage>>()
+  const lastReads = new Map<string, { id: string; data: ChatRead }>()
+  let lastConversations: ChatConversation[] = []
+  let lastPollStarted = 0
   let writableConversations = new Set<string>()
   let multi: boolean | undefined
   let groupsEnabled = false
   let friendsRequest: Promise<ChatFriends> | undefined
+  let friendsData: ChatFriends | undefined
   let friendsFetched = 0
+  const cache = options.cache
+  const maxAge = 60_000
+  const historyKey = (conversationId = '', before = '') => conversationId + '/' + before
+
+  function compareMessages(a: ChatMessage, b: ChatMessage) {
+    return a.seq !== undefined && b.seq !== undefined && a.seq !== b.seq
+      ? a.seq - b.seq : a.id.localeCompare(b.id)
+  }
+
+  function mergeLatest(page: ChatPage, rows: ChatMessage[]): ChatPage {
+    const merged = new Map(page.messages.map((row) => [row.id, row]))
+    for (const row of rows) merged.set(row.id, row)
+    const messages = [...merged.values()].sort(compareMessages)
+    return { ...page, messages: messages.slice(-80), more: page.more || messages.length > 80 }
+  }
+
+  function rememberMessages(rows: ChatMessage[], live: boolean, conversationId?: string) {
+    const saved = cache?.get()
+    if (!saved) return
+    let changed = false
+    const batches = new Map<string, ChatMessage[]>()
+    for (const row of rows) {
+      if (!isChatMessageId(row?.id) || !Number.isFinite(Date.parse(row.createdAt))) continue
+      const id = row.conversationId ?? conversationId ?? ''
+      const key = ':' + id
+      const previous = saved.previews[key]
+      if (id && (!previous || row.createdAt > previous.createdAt ||
+        (row.createdAt === previous.createdAt && compareMessages(row, previous) > 0))) {
+        delete saved.previews[key]
+        saved.previews[key] = row.conversationId ? row : { ...row, conversationId: id }
+        changed = true
+      }
+      if (!live) continue
+      const batch = batches.get(id) ?? []
+      batch.push(row)
+      batches.set(id, batch)
+    }
+    for (const [id, batch] of batches) {
+      const key = historyKey(id)
+      const current = saved.histories[key]
+      const page = current?.page ?? { messages: [], more: true }
+      const first = page.messages[0]
+      const incoming = batch.filter((row) => (!first || !page.more || compareMessages(row, first) > 0) &&
+        !page.messages.some((known) => known.id === row.id))
+      if (!incoming.length) continue
+      const last = page.messages.at(-1)?.seq
+      const merged = mergeLatest(page, incoming)
+      const newest = merged.messages.at(-1)?.seq
+      if (isGroupChatId(id) && Number.isSafeInteger(last) && Number.isSafeInteger(newest) &&
+        newest! - last! > incoming.filter((row) => Number.isSafeInteger(row.seq) && row.seq! > last!).length) {
+        if (current.at) { current.at = 0; changed = true }
+        continue
+      }
+      delete saved.histories[key]
+      saved.histories[key] = { page: merged, at: current?.at ?? 0 }
+      changed = true
+    }
+    if (changed && live) saveCache()
+  }
+
+  function saveCache() {
+    const saved = cache?.get()
+    if (!saved) return
+    for (const key of Object.keys(saved.histories).slice(0, -60)) delete saved.histories[key]
+    for (const key of Object.keys(saved.previews).slice(0, -200)) delete saved.previews[key]
+    cache?.save()
+  }
 
   function avatarUrl(value: string) {
     const url = value && URL.parse(value, origin)
@@ -213,9 +271,7 @@ export function createPetChat(options: {
 
   function fetchFriends(force = false): Promise<ChatFriends> {
     if (friendsRequest) return friendsRequest
-    if (!force && multi === false && Date.now() - friendsFetched < 120_000) {
-      return Promise.resolve({ code: '', friendships: [], requests: [], legacy: true })
-    }
+    if (!force && friendsData && Date.now() - friendsFetched < maxAge) return Promise.resolve(friendsData)
     const scope = session
     friendsRequest = api<ChatFriends>('?groups=1', undefined, undefined, '/friends').then((data) => {
       if (scope !== session) throw new Error('账号已切换')
@@ -233,19 +289,31 @@ export function createPetChat(options: {
       writableConversations = new Set(data.friendships.filter((row) => row.canSend && row.conversationId).map((row) => row.conversationId!))
       multi = true
       return data
-    }).catch((error) => {
+    }).catch((error): ChatFriends => {
       if (error instanceof ChatError && [404, 405].includes(error.status) && scope === session) {
         multi = false
         groupsEnabled = false
         return { code: '', friendships: [], requests: [], legacy: true }
       }
       throw error
-    }).finally(() => {
-      if (scope === session) {
-        friendsRequest = undefined
-        friendsFetched = Date.now()
+    }).then((data) => {
+      if (scope !== session) throw new Error('账号已切换')
+      friendsData = data
+      friendsFetched = Date.now()
+      const saved = cache?.get()
+      if (saved && JSON.stringify(saved.directory) !== JSON.stringify(data)) {
+        const ids = new Set([...data.friendships, ...(data.groups ?? [])].map((row) => row.conversationId))
+        for (const key of Object.keys(saved.histories)) {
+          const [id] = key.split('/')
+          if (id ? !ids.has(id) : !data.legacy) delete saved.histories[key]
+        }
+        for (const key of Object.keys(saved.previews)) if (!ids.has(key.slice(1))) delete saved.previews[key]
+        saved.directory = data
+        saveCache()
+        options.onDirectoryChanged?.()
       }
-    })
+      return data
+    }).finally(() => { if (scope === session) friendsRequest = undefined })
     return friendsRequest
   }
 
@@ -270,9 +338,11 @@ export function createPetChat(options: {
     if (suspended || request || !options.getToken()) return
     const current = new AbortController()
     request = current
+    lastPollStarted = Date.now()
     let delay = options.isOpen() ? 10_000 : 30_000
     try {
-      if (multi !== true) await fetchFriends().catch(() => undefined)
+      const directory = fetchFriends().catch(() => undefined)
+      if (multi === undefined) await directory
       if (request !== current) return
       const data = await api<ChatPoll>(multi ? '/poll?all=1' + (groupsEnabled ? '&groups=1' : '') : '/poll', undefined, current.signal)
       if (request !== current) return
@@ -281,9 +351,11 @@ export function createPetChat(options: {
           recent !== undefined && (!Array.isArray(recent) || recent.length > 30 ||
             recent.some((row) => !isChatMessageId(row?.id))))) throw new Error('桌宠消息响应无效')
       if (Array.isArray(data.conversations)) {
+        lastConversations = data.conversations
         unreadByConversation.clear()
         for (const row of data.conversations) unreadByConversation.set(row.conversationId, row.unread)
       }
+      rememberMessages(data.messages, true)
       options.onUnread(data.unread)
       options.onPoll(data)
       const groups = new Map<string, string[]>()
@@ -300,6 +372,7 @@ export function createPetChat(options: {
           const ack = await api<ChatRead>('/ack', { conversationId: key || undefined, received: ids, readThrough }, current.signal)
           if (request !== current) return
           if (pendingReads.get(key) === readThrough) pendingReads.delete(key)
+          if (readThrough) lastReads.set(key, { id: readThrough, data: ack })
           options.onDelivered?.(ids)
           applyUnread(key, ack.unread)
         } catch (error) {
@@ -325,12 +398,14 @@ export function createPetChat(options: {
     }
   }
 
-  function refresh() {
+  function refresh(minInterval = 0) {
+    if (minInterval && (request || Date.now() - lastPollStarted < minInterval)) return
     if (request) repeat = true
     else schedule(0)
   }
   function changeGroup<T>(path: string, data: object) {
     return result(async () => {
+      if (multi === undefined) await fetchFriends()
       if (!groupsEnabled) throw new ChatError('当前服务器还未开放群聊', 404)
       const result = await api<T>(path, data)
       refresh()
@@ -338,6 +413,25 @@ export function createPetChat(options: {
     })
   }
   const groupPath = (conversationId: string) => '/groups/' + encodeURIComponent(conversationId.slice('pet-group:'.length))
+
+  async function fetchHistory(before?: string, conversationId?: string) {
+    const query = new URL('/messages', origin)
+    if (before) query.searchParams.set('before', before)
+    if (conversationId) query.searchParams.set('conversationId', conversationId)
+    let serverTime = NaN
+    const page = await api<ChatPage>(query.pathname + query.search, undefined, undefined, '/chat', (response) => {
+      // HTTP Date is rounded down to seconds. Count the remainder for newly sent hearts.
+      serverTime = Date.parse(response.headers.get('Date') ?? '') + 999
+    })
+    if (!before && options.onHistoryActions && Number.isFinite(serverTime) &&
+      (conversationId ? writableConversations.has(conversationId) : multi === false)) {
+      const hearts = page.messages.filter((row) => row?.kind === 'heart' && isChatMessageId(row.id) &&
+        (!row.conversationId || row.conversationId === conversationId) && shouldPlayChatAction(row, serverTime))
+      if (hearts.length) options.onHistoryActions(hearts, serverTime)
+    }
+    for (const profile of Object.values(page.participants ?? {})) profile.avatar = avatarUrl(profile.avatar)
+    return page
+  }
 
   return {
     refresh,
@@ -362,11 +456,15 @@ export function createPetChat(options: {
       repeat = false
       pendingReads.clear()
       unreadByConversation.clear()
-      participants.clear()
+      historyRequests.clear()
+      lastReads.clear()
+      lastConversations = []
+      lastPollStarted = 0
       writableConversations.clear()
       multi = undefined
       groupsEnabled = false
       friendsRequest = undefined
+      friendsData = undefined
       friendsFetched = 0
       options.onUnread(false)
       schedule(0)
@@ -379,12 +477,32 @@ export function createPetChat(options: {
         throw error
       }
     }),
-    friends: () => result(() => fetchFriends(true)),
+    friends: (force = false) => result(async () => {
+      if (!options.getToken()) throw new ChatError('请先登录桌宠账号。', 401)
+      const saved = cache?.get()
+      const scope = session
+      if (force && friendsRequest) await friendsRequest.catch(() => undefined)
+      scope.signal.throwIfAborted()
+      const directory = (!force ? saved?.directory : undefined) ?? await fetchFriends(force || !cache)
+      return { ...directory, previews: Object.values(saved?.previews ?? {}), conversations: lastConversations }
+    }),
     createGroup: (name: string, memberIds: string[]) => changeGroup<ChatGroup>('/groups', { name, memberIds }),
     addGroupMembers: (conversationId: string, memberIds: string[]) =>
       changeGroup<ChatGroup>(groupPath(conversationId) + '/members', { memberIds }),
-    leaveGroup: (conversationId: string) =>
-      changeGroup<{ conversationId: string; left: boolean }>(groupPath(conversationId) + '/leave', {}),
+    leaveGroup: async (conversationId: string) => {
+      const scope = session
+      const reply = await changeGroup<{ conversationId: string; left: boolean }>(groupPath(conversationId) + '/leave', {})
+      const saved = cache?.get()
+      if (scope === session && reply.ok && reply.data.left && saved) {
+        if (saved.directory?.groups) {
+          saved.directory = { ...saved.directory, groups: saved.directory.groups.filter((row) => row.conversationId !== conversationId) }
+        }
+        delete saved.previews[':' + conversationId]
+        for (const key of Object.keys(saved.histories)) if (key.startsWith(conversationId + '/')) delete saved.histories[key]
+        saveCache()
+      }
+      return reply
+    },
     friendLookup: (code: string) => result(async () => {
       const data = await api<{ peer: ChatPeer }>('/lookup', { code }, undefined, '/friends')
       data.peer.avatar = avatarUrl(data.peer.avatar)
@@ -393,38 +511,58 @@ export function createPetChat(options: {
     friendRequest: (code: string) => friendApi<{ id: string | null; status: string }>('/requests', { code }),
     friendRespond: (id: string, action: 'accept' | 'reject') => friendApi('/requests/' + encodeURIComponent(id) + '/respond', { action }),
     friendChange: (id: string, action: 'remove' | 'block' | 'unblock') => friendApi('/' + encodeURIComponent(id) + '/' + action, {}),
-    history: (before?: string, conversationId?: string) => result(async () => {
-      const query = new URL('/messages', origin)
-      if (before) query.searchParams.set('before', before)
-      if (conversationId) query.searchParams.set('conversationId', conversationId)
-      let serverTime = NaN
-      const page = await api<ChatPage>(query.pathname + query.search, undefined, undefined, '/chat', (response) => {
-        // HTTP Date is rounded down to seconds. Count the remainder so freshly sent hearts
-        // in the same second do not appear to be in the future.
-        serverTime = Date.parse(response.headers.get('Date') ?? '') + 999
-      })
-      if (!before && options.onHistoryActions && Number.isFinite(serverTime) &&
-          (conversationId ? writableConversations.has(conversationId) : multi === false)) {
-        const hearts = page.messages.filter((row) => row?.kind === 'heart' && isChatMessageId(row.id) &&
-          (!row.conversationId || row.conversationId === conversationId) && shouldPlayChatAction(row, serverTime))
-        if (hearts.length) options.onHistoryActions(hearts, serverTime)
+    history: (before?: string, conversationId?: string, force = false) => result(async () => {
+      if (!options.getToken()) throw new ChatError('请先登录桌宠账号。', 401)
+      const key = historyKey(conversationId, before)
+      const saved = cache?.get()
+      const known = saved?.histories[key]
+      if (known && !force) {
+        const latestSeq = lastConversations.find((row) => row.conversationId === conversationId)?.latestSeq
+        const stale = !before && (Date.now() - known.at >= maxAge ||
+          (latestSeq ?? 0) > (known.page.messages.at(-1)?.seq ?? 0))
+        return { ...known.page, stale }
       }
-      for (const profile of Object.values(page.participants ?? {})) profile.avatar = avatarUrl(profile.avatar)
-      if (page.participants) participants.set(conversationId ?? '', page.participants)
-      return page
+      const pending = historyRequests.get(key)
+      if (pending) return pending
+      const scope = session
+      const loading = fetchHistory(before, conversationId).then((page) => {
+        scope.signal.throwIfAborted()
+        if (!saved || !Array.isArray(page.messages) || typeof page.more !== 'boolean') return page
+        const current = saved.histories[key]
+        const latest = page.messages.at(-1)
+        // A poll or send can update this page while the request is in flight.
+        const newer = !before && current !== known ? current?.page.messages.filter((row) =>
+          (!latest || compareMessages(row, latest) > 0) && !known?.page.messages.some((old) => old.id === row.id)) : undefined
+        const snapshot = newer?.length ? mergeLatest(page, newer) : page
+        delete saved.histories[key]
+        saved.histories[key] = { page: snapshot, at: Date.now() }
+        rememberMessages(snapshot.messages, false, conversationId)
+        saveCache()
+        return snapshot
+      }).finally(() => { if (scope === session) historyRequests.delete(key) })
+      historyRequests.set(key, loading)
+      return loading
     }),
-    avatar: (sender: ChatMessage['sender'], conversationId?: string) => participants.get(conversationId ?? '')?.[sender]?.avatar,
-    send: (draft: ChatSend) => result(() => {
+    send: (draft: ChatSend) => result(async () => {
       if (isGroupChatId(draft.conversationId) && draft.kind !== 'text') throw new ChatError('群聊目前只支持文字消息', 400)
-      return api<ChatMessage>('/messages', draft)
+      const scope = session
+      const message = await api<ChatMessage>('/messages', draft)
+      scope.signal.throwIfAborted()
+      rememberMessages([message], true, draft.conversationId)
+      return message
     }),
     read: (readThrough: string, conversationId?: string) => result(async () => {
       const key = conversationId ?? ''
+      const current = lastConversations.find((row) => row.conversationId === key)
+      const acknowledged = lastReads.get(key)
+      if (acknowledged?.id === readThrough) return current ?? acknowledged.data
       const existing = pendingReads.get(key)
       if (!existing || existing < readThrough || isGroupChatId(key)) pendingReads.set(key, readThrough)
       const scope = session
       const data = await api<ChatRead>('/ack', { readThrough, conversationId })
       if (scope === session) {
+        lastReads.set(key, { id: readThrough, data })
+        if (current && lastConversations.includes(current)) Object.assign(current, data)
         if (pendingReads.get(key) === readThrough) pendingReads.delete(key)
         applyUnread(key, data.unread)
       }

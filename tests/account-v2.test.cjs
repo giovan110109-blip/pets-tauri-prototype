@@ -349,6 +349,81 @@ test('a reminder already delivered on another computer is still a local action, 
   assert.deepEqual(Array.from(chatActionsForPoll({ ...empty, messages: [fresh], recentReminders: undefined }), x => x.id), [ID_A])
 })
 
+test('chat reuses persisted directory and history and saves new messages before acknowledging delivery', { timeout: 5000 }, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-chat-data-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const { createChatDataCache } = loadSource('chat-data-cache')
+  let accountId = ID_A
+  let online = true
+  let now = Date.now()
+  const conversationId = 'pet-friends:' + ID_A + ':' + ID_B
+  const message = (digit, sender = 'admin') => ({
+    id: digit.repeat(24), conversationId, sender, kind: 'text', text: '消息 ' + digit,
+    createdAt: new Date(now + 1000 * Number(digit)).toISOString(),
+  })
+  const [older, first, sent, received] = [message('1'), message('2'), message('3', 'pet'), message('4')]
+  let latest = [first]
+  const calls = []
+  const { createPetChat } = loadSource('pet-chat', {}, {
+    Date: class extends Date { static now() { return now } },
+    fetch: async (url, request) => {
+      const { pathname, searchParams } = new URL(url)
+      calls.push([pathname.split('/').at(-1), request.method])
+      if (!online) throw new Error('offline')
+      if (pathname.endsWith('/friends')) return reply({
+        code: 'fixture', friendships: [{ conversationId, canSend: true, peer: { id: ID_B, avatar: '/uploads/peer.png' } }], requests: [],
+      })
+      if (pathname.endsWith('/poll')) return reply({ messages: [received], unread: true, more: false, serverTime: now })
+      if (pathname.endsWith('/ack')) return reply({ unread: false })
+      if (request.method === 'POST') return reply(sent)
+      return reply(searchParams.has('before') ? { messages: [older], more: false } : { messages: latest, more: true })
+    },
+  })
+  let delivered
+  const finished = new Promise((resolve) => { delivered = resolve })
+  const open = () => createPetChat({
+    cache: createChatDataCache(dir, () => accountId), getToken: () => accountId && token('a'),
+    verifyAccess: async () => {}, isOpen: () => false, onPoll() {}, onUnread() {}, onDelivered: delivered,
+  })
+  const chat = open()
+  t.after(() => chat.pause())
+  assert.equal((await chat.friends()).data.friendships[0].peer.avatar, 'https://serve.giovan.cn/uploads/peer.png')
+  await chat.friends()
+  const page = await Promise.all([chat.history(undefined, conversationId), chat.history(undefined, conversationId)])
+  assert.equal(page[0].data.messages[0].id, first.id)
+  await chat.history(first.id, conversationId)
+  assert.deepEqual(calls, [['friends', 'GET'], ['messages', 'GET'], ['messages', 'GET']])
+  await chat.send({ kind: 'text', clientId: 'test', conversationId, text: sent.text })
+  chat.resume()
+  await finished
+  chat.pause()
+
+  online = false
+  const restarted = open()
+  const requests = calls.length
+  assert.equal((await restarted.friends()).data.previews[0].id, received.id)
+  assert.deepEqual(Array.from((await restarted.history(undefined, conversationId)).data.messages, (row) => row.id),
+    [first.id, sent.id, received.id])
+  assert.equal((await restarted.history(first.id, conversationId)).data.messages[0].id, older.id)
+  assert.equal(calls.length, requests)
+
+  now += 60_001
+  assert.equal((await restarted.history(undefined, conversationId)).data.stale, true)
+  assert.equal((await restarted.history(undefined, conversationId, true)).ok, false)
+  assert.equal((await restarted.history(undefined, conversationId)).data.messages.at(-1).id, received.id)
+  online = true
+  latest = [sent, received]
+  assert.equal((await restarted.history(undefined, conversationId, true)).ok, true)
+  assert.equal((await restarted.history(undefined, conversationId)).data.stale, false)
+
+  online = false
+  accountId = ID_B
+  restarted.accessChanged()
+  restarted.pause()
+  assert.equal((await restarted.friends()).ok, false)
+  assert.equal((await restarted.history(undefined, conversationId)).ok, false)
+})
+
 test('visible chat rows are only marked read while the window is focused', async () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'chat.js'), 'utf8')
   let focus = false, top = 130
@@ -370,6 +445,55 @@ test('visible chat rows are only marked read while the window is focused', async
   assert.deepEqual(read, [ID_A])
   await mark()
   assert.deepEqual(read, [ID_A])
+})
+
+test('chat restores the selected conversation and falls back to the matching list if it is gone', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'ui', 'chat.js'), 'utf8')
+  const privateId = 'pet-friends:' + ID_A + ':' + ID_B
+  const groupId = 'pet-group:' + ID_A
+  const avatarUrl = 'https://serve.giovan.cn/uploads/peer.png'
+  const opened = [], remembered = [], avatars = []
+  const element = () => ({
+    value: '', textContent: '', dataset: {}, children: [],
+    classList: { toggle() {}, remove() {} },
+    get firstElementChild() { return this.children[0] },
+    append(...nodes) { this.children.push(...nodes) },
+    replaceChildren(...nodes) { this.children = nodes },
+    addEventListener() {}, setAttribute() {}, querySelector: () => null, contains: () => false,
+  })
+  const nodes = new Map()
+  let restore
+  const ctx = vm.createContext({
+    clearTimeout,
+    document: {
+      querySelector(selector) {
+        if (!nodes.has(selector)) nodes.set(selector, element())
+        return nodes.get(selector)
+      },
+      createElement: element, addEventListener() {},
+    },
+    window: {
+      addEventListener() {},
+      pet: {
+        onChatMessages() {}, onChatMode(callback) { restore = callback },
+        chatFriends: async () => ({ ok: true, data: {
+          friendships: [{ conversationId: privateId, canSend: true, peer: { nickname: '好友', avatar: avatarUrl } }],
+          groups: [{ conversationId: groupId, name: '测试群' }], requests: [],
+        } }),
+        chatHistory(_before, id) { opened.push(id); return new Promise(() => {}) },
+        rememberChatView(view) { remembered.push(view) },
+        chatAvatar: async (url) => { avatars.push(url); return 'data:image/png;base64,local' },
+      },
+    },
+  })
+  vm.runInContext(source, ctx)
+  for (const view of [privateId, groupId, 'pet-group:' + ID_B, 'directory']) {
+    restore(view)
+    await new Promise((resolve) => setImmediate(resolve))
+  }
+  assert.deepEqual(opened, [privateId, groupId])
+  assert.deepEqual(remembered, [privateId, groupId, 'groups', 'directory'])
+  assert.deepEqual(avatars, [avatarUrl])
 })
 
 test('opening a writable private chat recovers fresh incoming hearts even before polling', async () => {
@@ -407,7 +531,7 @@ test('opening a writable private chat recovers fresh incoming hearts even before
   assert.deepEqual(recovered,[ID_A])
 })
 
-test('text notices follow unread conversation, deduplicate and coalesce bursts without swallowing messages', () => {
+test('new incoming text coalesces until it can play regardless of unread state', () => {
   const { createTextMessageNudge } = loadSource('pet-chat')
   const nudge = createTextMessageNudge()
   const t = Date.now()
@@ -415,23 +539,20 @@ test('text notices follow unread conversation, deduplicate and coalesce bursts w
   const row = (id, conversationId, age = 0, kind = 'text', sender = 'admin') => ({
     id: id.repeat(24), conversationId, kind, sender, createdAt: new Date(t - age).toISOString(),
   })
-  const unreadBy = (id, unread = true) => ({conversationId:id, unread})
-  const poll = (messages, conversations) => ({messages, unread:true, serverTime:t, conversations})
-  const batch = poll([row('a','a'),row('b',group),row('c',group),row('d','c',0,'heart')], [unreadBy('a'),unreadBy(group)])
-  nudge.receive(batch, 'a', t)
-  assert.equal(nudge.take('a', t), true)
-  nudge.receive(poll([row('e',group)]), undefined,t+4000)
-  assert.equal(nudge.take(undefined,t+4000), false)
-  nudge.receive(batch, undefined, t+9000)
-  assert.equal(nudge.take(undefined,t+9000), false)
-  nudge.receive(poll([row('f',group,0,'text','pet'),row('9',group,120001),row('8','read')],[unreadBy(group),unreadBy('read',false)]), undefined,t+9000)
-  assert.equal(nudge.take(undefined,t+9000), false)
-  nudge.receive(poll([row('7','pending')]), undefined,t+9000)
-  assert.equal(nudge.take('pending',t+9000), false)
-  nudge.receive(poll([row('6','next')]), undefined,t+9000)
-  assert.equal(nudge.take(undefined,t+24001), false)
-  nudge.receive(poll([row('5','another')]), undefined,t+25000)
-  assert.equal(nudge.take(undefined,t+25000), true)
+  const poll = (messages) => ({messages, unread:false, serverTime:t})
+  const batch = poll([row('a','a',-20),row('b',group),row('c',group),row('d','c',0,'heart')])
+  nudge.receive(batch, t)
+  assert.equal(nudge.ready(t + 30_000), true, 'waits beyond the reminder bubble duration')
+  nudge.started(t + 30_000)
+  nudge.receive(poll([row('e',group)]), t + 34_000)
+  assert.equal(nudge.ready(t + 34_000), false)
+  assert.equal(nudge.ready(t + 38_000), true, 'a message arriving during cooldown is kept')
+  nudge.started(t + 38_000)
+  nudge.receive(batch, t + 46_000)
+  nudge.receive(poll([row('f',group,0,'text','pet'),row('9',group,120_001),row('8',group,-6_001)]), t + 46_000)
+  assert.equal(nudge.ready(t + 46_000), false)
+  nudge.receive(poll([row('7','pending',119_000)]), t + 46_000)
+  assert.equal(nudge.ready(t + 47_001), false)
 })
 
 test('sending preserves server cooldown seconds without changing other chat errors', async () => {
@@ -451,33 +572,26 @@ test('sending preserves server cooldown seconds without changing other chat erro
   assert.equal(fetchHistory.message,'操作过快')
 })
 
-test('received hearts are recovered across devices and play in order without replaying expired hearts', () => {
-  let now = Date.now()
-  let approved
-  const shown = []
-  let finished = 0
-  const { chatActionsForPoll, createReceivedHeartQueue } = loadSource('pet-chat', {}, {
-    Date: { now: () => now, parse: Date.parse },
-    setTimeout(fn, ms) { assert.equal(ms, 1600); approved = fn; return 1 },
-    clearTimeout() { approved = undefined },
-  })
-  const fresh = { id: ID_A, sender: 'admin', kind: 'heart', createdAt: new Date(now - 10).toISOString() }
+test('received hearts are recovered across devices and kept in order until playback or expiration', () => {
+  const now = Date.now()
+  const { chatActionsForPoll, createReceivedHeartQueue } = loadSource('pet-chat')
+  const fresh = { id: ID_A, sender: 'admin', kind: 'heart', createdAt: new Date(now + 20).toISOString() }
   const old = { ...fresh, id: ID_B, createdAt: new Date(now - 120_001).toISOString() }
   const poll = { messages: [fresh], recentHearts: [fresh, old], unread: false, serverTime: now }
   assert.deepEqual(Array.from(chatActionsForPoll(poll), x => x.id), [ID_A])
   assert.deepEqual(Array.from(chatActionsForPoll({ ...poll, messages: [] }), x => x.id), [ID_A])
-  const queue = createReceivedHeartQueue(id => shown.push(id), () => finished++)
+  const queue = createReceivedHeartQueue()
   queue.enqueue(ID_A, now + 5000)
-  queue.enqueue(ID_A, now + 5000)
+  queue.enqueue(ID_A, now + 1000)
   queue.enqueue(ID_B, now + 10000)
-  assert.deepEqual(shown, [])
-  queue.playNext(); queue.playNext()
-  assert.deepEqual(shown, [ID_A])
-  assert.equal(queue.isPlaying(), true)
-  approved(); assert.equal(finished, 1)
-  now += 1700
-  queue.playNext(); assert.deepEqual(shown, [ID_A, ID_B])
-  queue.clear(); assert.equal(queue.isPlaying(), false)
+  assert.equal(queue.next(now), ID_A)
+  assert.equal(queue.next(now + 1600), ID_A)
+  queue.remove(ID_A)
+  assert.equal(queue.next(now + 1600), ID_B)
+  assert.equal(queue.next(now + 10_001), undefined)
+  queue.enqueue(ID_A, now + 5000)
+  queue.clear()
+  assert.equal(queue.next(now), undefined)
 })
 
 test('profile updates reuse the desktop credential, preserve the active chat account, and clear it after changing the password', async (t) => {

@@ -57,6 +57,9 @@ let selection = 0
 let selected
 let friends
 let mode = 'directory'
+let viewReady = false
+let restoreConversation
+let rememberedView
 let contactBusy = false
 let contactGeneration = 0
 let contactLoad = 0
@@ -68,7 +71,7 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'nu
 
 const messages = new Map()
 let participants
-const avatars = new Map()
+const avatarSources = new Map()
 const avatarVersions = new WeakMap()
 let historyBefore
 let sending = false
@@ -85,40 +88,31 @@ function showError(message = '') {
 function updateAvatar(avatar, sender) {
   const profile = participants?.[sender]
   const initial = Array.from(profile?.nickname?.trim() || (sender === 'admin' ? defaultContact : '我'))[0]
-  const src = avatars.get(sender)?.src
-  paintAvatar(avatar, initial, src)
+  paintAvatar(avatar, initial, profile?.avatar || (sender === 'admin' ? selected?.peer?.avatar : undefined))
 }
 
-function paintAvatar(avatar, initial, src) {
+function paintAvatar(avatar, initial, url) {
   const previous = avatarVersions.get(avatar)
-  if (previous?.initial === initial && previous.src === src) return
-  avatarVersions.set(avatar, { initial, src })
+  if (previous?.initial === initial && previous.url === url) return
+  const version = { initial, url }
+  avatarVersions.set(avatar, version)
   avatar.textContent = initial
-  if (!src) return
-  const image = document.createElement('img')
-  image.alt = ''
-  image.referrerPolicy = 'no-referrer'
-  image.addEventListener('error', () => image.remove(), { once: true })
-  image.src = src
-  avatar.append(image)
-}
-
-function syncAvatars(profiles) {
-  for (const sender of ['admin', 'pet']) {
-    const url = profiles[sender]?.avatar || ''
-    if (avatars.get(sender)?.url === url) continue
-    const entry = { url, src: '' }
-    avatars.set(sender, entry)
-    if (!url) continue
-    void window.pet.chatAvatar(sender, selected?.conversationId).catch(() => undefined).then((cached) => {
-      if (avatars.get(sender) !== entry) return
-      entry.src = cached || url
-      for (const { message, avatar } of messages.values()) {
-        if (!isGroup(selected) && message.sender === sender) updateAvatar(avatar, sender)
-      }
-      if (sender === 'admin') renderIdentity()
-    })
+  if (!url) return
+  let source = avatarSources.get(url)
+  if (!source) {
+    if (avatarSources.size >= 64) avatarSources.delete(avatarSources.keys().next().value)
+    source = window.pet.chatAvatar(url).catch(() => undefined)
+    avatarSources.set(url, source)
   }
+  void source.then((cached) => {
+    if (avatarVersions.get(avatar) !== version) return
+    const image = document.createElement('img')
+    image.alt = ''
+    image.referrerPolicy = 'no-referrer'
+    image.addEventListener('error', () => image.remove(), { once: true })
+    image.src = cached || url
+    avatar.append(image)
+  })
 }
 
 function updateMessageAvatar(avatar, message, members) {
@@ -255,7 +249,7 @@ function lastGroupSeq() {
   return max
 }
 
-async function loadHistory(before, passive = false) {
+async function loadHistory(before, passive = false, fresh = false) {
   if (loading || (friends && !friends.legacy && !selected)) return
   const scope = selection
   loading = true
@@ -265,7 +259,7 @@ async function loadHistory(before, passive = false) {
     showError()
   }
   try {
-    const result = await window.pet.chatHistory(before, selected?.conversationId)
+    const result = await window.pet.chatHistory(before, selected?.conversationId, fresh)
     if (scope !== selection) return
     if (!result.ok) {
       if (!passive) {
@@ -274,10 +268,9 @@ async function loadHistory(before, passive = false) {
       }
       return
     }
-    const { messages: rows, more, participants: profiles } = result.data
+    const { messages: rows, more, participants: profiles, stale } = result.data
     if (profiles) {
       participants = profiles
-      syncAvatars(profiles)
       renderIdentity()
       if (!isGroup(selected)) {
         for (const { message, avatar } of messages.values()) updateAvatar(avatar, message.sender)
@@ -289,12 +282,18 @@ async function loadHistory(before, passive = false) {
       messages.clear()
       timeline.replaceChildren()
     }
-    if (!passive || snapshotGap || historyBefore === undefined) {
+    const previousFirst = messages.get(historyBefore)?.message
+    if (!passive || snapshotGap || historyBefore === undefined || !more ||
+        (rows[0] && previousFirst && compareMessages(rows[0], previousFirst) < 0)) {
       historyBefore = more ? rows[0]?.id : undefined
       previous.hidden = !historyBefore
     }
     addMessages(rows, before ? 'earlier' : passive && !snapshotGap ? 'sync' : 'end')
     void markRead()
+    if (stale && !fresh) {
+      loading = false
+      await loadHistory(undefined, true, true)
+    }
   } finally {
     if (scope === selection) {
       loading = false
@@ -326,16 +325,8 @@ function person(peer) {
   wrapper.className = 'contact-person'
   const avatar = document.createElement('span')
   avatar.className = 'avatar'
-  avatar.textContent = Array.from(peerName(peer))[0]
   avatar.setAttribute('aria-hidden', 'true')
-  if (peer.avatar) {
-    const image = document.createElement('img')
-    image.alt = ''
-    image.referrerPolicy = 'no-referrer'
-    image.addEventListener('error', () => image.remove(), { once: true })
-    image.src = peer.avatar
-    avatar.append(image)
-  }
+  paintAvatar(avatar, Array.from(peerName(peer))[0], peer.avatar)
   const name = document.createElement('span')
   name.className = 'contact-name'
   name.textContent = peerName(peer)
@@ -374,12 +365,12 @@ function conversationLabel(entry) {
 
 function renderIdentity() {
   const group = isGroup(selected)
-  const peer = selected?.peer
+  const url = participants?.admin?.avatar || selected?.peer?.avatar
   const name = conversationLabel(selected)
-  const signature = JSON.stringify([name, group, peer?.avatar, selected?.members, avatars.get('admin')?.src, selected?.memberCount])
+  const signature = JSON.stringify([name, group, url, selected?.members, selected?.memberCount])
   if (signature === identitySignature) return
   identitySignature = signature
-  const avatar = group ? groupAvatar(selected) : person({ nickname: name, avatar: avatars.get('admin')?.src || peer?.avatar }).firstElementChild
+  const avatar = group ? groupAvatar(selected) : person({ nickname: name, avatar: url }).firstElementChild
   const copy = document.createElement('span')
   copy.className = 'identity-copy'
   const title = document.createElement('strong')
@@ -474,6 +465,7 @@ function renderList() {
 }
 
 function openConversation(entry) {
+  restoreConversation = undefined
   mode = undefined
   contactGeneration++
   toggleReminders(false)
@@ -499,7 +491,6 @@ function switchConversation(entry, force = false) {
   selected = entry
   selection++
   participants = undefined
-  avatars.clear()
   timeline.replaceChildren()
   messages.clear()
   historyBefore = undefined
@@ -630,7 +621,13 @@ function toggleReminders(show) {
 function updateView() {
   const contacts = mode === 'contacts' || mode === 'heart'
   const inChat = !mode
-  window.pet.showChatConversation?.(inChat ? selected?.conversationId ?? (friends?.legacy ? null : undefined) : undefined)
+  if (viewReady && !restoreConversation && (mode || selected || friends?.legacy)) {
+    const view = mode ?? selected?.conversationId ?? (friends.legacy ? 'legacy' : 'directory')
+    if (view !== rememberedView) {
+      rememberedView = view
+      window.pet.rememberChatView(view)
+    }
+  }
   const activeGroup = inChat && isGroup(selected)
   const groupTab = mode === 'groups' || activeGroup
   chatsOpen.setAttribute('aria-pressed', String(!contacts && !groupTab))
@@ -657,10 +654,10 @@ function updateView() {
   renderList()
 }
 
-async function refreshFriends() {
+async function refreshFriends(fresh = false) {
   if (!window.pet.chatFriends) return
   const scope = ++contactLoad
-  const result = await window.pet.chatFriends()
+  const result = await window.pet.chatFriends(fresh)
   if (scope !== contactLoad) return
   if (!result.ok) {
     if ((mode === 'contacts' || mode === 'heart') && !contactBusy) contactStatus.textContent = result.message
@@ -668,18 +665,25 @@ async function refreshFriends() {
     return
   }
   const wasKnown = Boolean(friends)
-  friends = result.data
+  const { previews, conversations: lastConversations, ...directory } = result.data
+  friends = directory
+  rememberPreviews(previews ?? [])
+  if (lastConversations?.length) unread = new Map(lastConversations.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
   const entries = conversations()
   const validIds = new Set(entries.map((row) => row.conversationId))
   for (const id of seenPreviews.keys()) if (!validIds.has(id)) seenPreviews.delete(id)
-  const next = entries.find((row) => row.conversationId === selected?.conversationId)
-  if (friends.legacy && mode === 'directory') mode = undefined
-  else if (!mode && !next && !friends.legacy) mode = 'directory'
+  const next = entries.find((row) => row.conversationId === (restoreConversation ?? selected?.conversationId))
+  if (restoreConversation) {
+    mode = next || friends.legacy ? undefined : restoreConversation.startsWith('pet-group:') ? 'groups' : 'directory'
+    restoreConversation = undefined
+  } else if (friends.legacy && mode === 'directory') mode = undefined
+  else if (!mode && !next && !friends.legacy) mode = isGroup(selected) ? 'groups' : 'directory'
   switchConversation(next, !wasKnown)
   if ((mode === 'contacts' || mode === 'heart') && friends.legacy) contactStatus.textContent = '当前服务器还不支持联系人管理'
 }
 
 async function setMode(next) {
+  restoreConversation = undefined
   contactGeneration++
   if (mode !== next) {
     if (next === 'directory' || next === 'groups') directorySearch.value = ''
@@ -705,7 +709,7 @@ async function contactAction(run, message) {
       contactStatus.textContent = result.ok ? message : result.message
       if (result.ok) match.replaceChildren()
     }
-    await refreshFriends()
+    if (result.ok) await refreshFriends(true)
   } finally {
     contactBusy = false
   }
@@ -959,7 +963,7 @@ groupForm.addEventListener('submit', async (event) => {
     contactLoad++
     groupDialog.close()
     applyGroupResult(result.data)
-    await refreshFriends()
+    await refreshFriends(true)
   } catch {
     groupNote('无法连接群聊服务，请稍后重试。')
   } finally {
@@ -989,7 +993,7 @@ groupLeave.addEventListener('click', async () => {
     if (selected?.conversationId === id) switchConversation(conversations()[0])
     textByConversation.delete(id)
     showStatus('已退出群聊。')
-    await refreshFriends()
+    await refreshFriends(true)
   } catch {
     groupNote('无法连接群聊服务，请稍后重试。')
   } finally {
@@ -1033,21 +1037,38 @@ window.pet.onChatMessages((items) => {
   rememberPreviews(items)
   renderList()
   const active = selected?.conversationId
-  addMessages(items.filter((message) => (message.conversationId || undefined) === active && (active || friends?.legacy)), undefined, true)
+  const rows = items.filter((message) => (message.conversationId || undefined) === active && (active || friends?.legacy))
+  if (isGroup(selected)) {
+    const latest = lastGroupSeq()
+    const next = new Set(rows.map((row) => row.seq).filter((seq) => Number.isSafeInteger(seq) && seq > latest))
+    if (latest > 0 && Math.max(latest, ...next) - latest > next.size) {
+      if (!mode) void loadHistory(undefined, true, true)
+      return
+    }
+  }
+  addMessages(rows, undefined, true)
   void markRead()
 })
 window.pet.onChatConversations?.((items) => {
   unread = new Map(items.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
   renderList()
-  if (!contactBusy) void refreshFriends()
   if (!mode && isGroup(selected)) {
     const group = items.find((row) => row.conversationId === selected.conversationId)
-    if (Number.isSafeInteger(group?.latestSeq) && group.latestSeq > lastGroupSeq()) void loadHistory(undefined, true)
+    if (Number.isSafeInteger(group?.latestSeq) && group.latestSeq > lastGroupSeq()) void loadHistory(undefined, true, true)
   }
   if (selected && Date.now() - lastQuickRefresh >= 30_000) void loadQuickReminders()
 })
-window.pet.onProfileChanged?.(() => { void refreshFriends(); void loadHistory() })
-window.pet.onChatMode?.((next) => void setMode(next))
+window.pet.onChatDirectoryChanged?.(() => { if (!contactBusy && !groupBusy) void refreshFriends() })
+window.pet.onProfileChanged?.(() => { void refreshFriends(true); void loadHistory(undefined, true, true) })
+window.pet.onChatMode?.((view) => {
+  viewReady = true
+  if (view === 'directory' || view === 'groups' || view === 'contacts' || view === 'heart') {
+    void setMode(view)
+  } else {
+    restoreConversation = view
+    void refreshFriends()
+  }
+})
 document.addEventListener('visibilitychange', scheduleMarkRead)
 window.addEventListener('focus', () => { scheduleMarkRead(); if (selected) void loadQuickReminders() })
 conversation.addEventListener('scroll', scheduleMarkRead, { passive: true })
@@ -1088,7 +1109,7 @@ document.querySelector('#contact-copy').addEventListener('click', async () => {
   } catch { contactStatus.textContent = '请选择好友码并手动复制。' }
 })
 previous.addEventListener('click', () => void loadHistory(historyBefore))
-reload.addEventListener('click', () => void loadHistory())
+reload.addEventListener('click', () => void loadHistory(undefined, false, true))
 field.addEventListener('input', enableSend)
 quickReminders.addEventListener('keydown', (event) => {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']
@@ -1119,4 +1140,3 @@ form.addEventListener('submit', (event) => {
 })
 heart.addEventListener('click', () => void sendCurrent({ kind: 'heart' }))
 renderQuickSelection()
-void refreshFriends()

@@ -41,8 +41,14 @@ contextBridge.exposeInMainWorld('pet', {
   closeAccount() {
     ipcRenderer.send('pet:account-close')
   },
-  onIncomingText(callback: () => void) { ipcRenderer.on('pet:incoming-text', () => callback()) },
-  onIncomingHeart(callback: () => void) { ipcRenderer.on('pet:incoming-heart', () => callback()) },
+  onIncomingText(callback: (attempt: number) => void) {
+    ipcRenderer.on('pet:incoming-text', (_event, attempt: number) => callback(attempt))
+  },
+  onIncomingHeart(callback: (attempt: number, id: string) => void) {
+    ipcRenderer.on('pet:incoming-heart', (_event, attempt: number, id: string) => callback(attempt, id))
+  },
+  incomingActionResult(attempt: number, started: boolean) { ipcRenderer.send('pet:incoming-action-result', attempt, started) },
+  incomingActionReady() { ipcRenderer.send('pet:incoming-action-ready') },
   onMotion(callback: (motion: PetMotion) => void) {
     ipcRenderer.on('pet:motion', (_event, motion: PetMotion) => callback(motion))
   },
@@ -73,19 +79,20 @@ contextBridge.exposeInMainWorld('pet', {
   openChat() {
     ipcRenderer.send('pet:chat-open')
   },
-  showChatConversation(id: string | null | undefined) { ipcRenderer.send('pet:chat-visible-conversation', id) },
   closeChat() {
     ipcRenderer.send('pet:chat-close')
   },
   onProfileChanged(callback: () => void) { ipcRenderer.on('pet:profile-changed', () => callback()) },
-  onChatMode(callback: (mode: 'contacts' | 'heart' | 'directory') => void) {
+  onChatMode(callback: (view: string) => void) {
     ipcRenderer.on('pet:chat-mode', (_event, mode) => callback(mode))
   },
+  rememberChatView(view: string) { ipcRenderer.send('pet:chat-remember-view', view) },
   onChatConversations(callback: (conversations: unknown[], incomingRequests: string[]) => void) {
     ipcRenderer.on('pet:chat-conversations', (_event, conversations, incomingRequests) => callback(conversations, incomingRequests))
   },
+  onChatDirectoryChanged(callback: () => void) { ipcRenderer.on('pet:chat-directory-changed', () => callback()) },
   chatQuickReminders(conversationId?: string) { return ipcRenderer.invoke('pet:chat-quick-reminders', conversationId) },
-  chatFriends() { return ipcRenderer.invoke('pet:chat-friends') },
+  chatFriends(fresh = false) { return ipcRenderer.invoke('pet:chat-friends', fresh) },
   createChatGroup(name: string, memberIds: string[]) { return ipcRenderer.invoke('pet:chat-group-create', name, memberIds) },
   addChatGroupMembers(conversationId: string, memberIds: string[]) { return ipcRenderer.invoke('pet:chat-group-add', conversationId, memberIds) },
   leaveChatGroup(conversationId: string) { return ipcRenderer.invoke('pet:chat-group-leave', conversationId) },
@@ -93,11 +100,11 @@ contextBridge.exposeInMainWorld('pet', {
   chatFriendRequest(code: string) { return ipcRenderer.invoke('pet:chat-friend-request', code) },
   chatFriendRespond(id: string, action: 'accept' | 'reject') { return ipcRenderer.invoke('pet:chat-friend-respond', id, action) },
   chatFriendChange(id: string, action: 'remove' | 'block' | 'unblock') { return ipcRenderer.invoke('pet:chat-friend-change', id, action) },
-  chatHistory(before?: string, conversationId?: string) {
-    return ipcRenderer.invoke('pet:chat-history', before, conversationId)
+  chatHistory(before?: string, conversationId?: string, fresh = false) {
+    return ipcRenderer.invoke('pet:chat-history', before, conversationId, fresh)
   },
-  chatAvatar(side: ChatMessage['sender'], conversationId?: string) {
-    return ipcRenderer.invoke('pet:chat-avatar', side, conversationId)
+  chatAvatar(url: string) {
+    return ipcRenderer.invoke('pet:chat-avatar', url)
   },
   sendChat(draft: ChatSend) {
     return ipcRenderer.invoke('pet:chat-send', draft)

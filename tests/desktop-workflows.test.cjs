@@ -17,6 +17,8 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     requestSingleInstanceLock: () => true, whenReady: async () => {}, setAppUserModelId() {}, focus() {}, quit() {},
   })
   const windows = [], handlers = new Map()
+  const incomingActions = []
+  let finishIncomingAction
   let tray, friends = [], dialogCalls = [], rendered = [], chatModes = []
   const aid = 'a'.repeat(24), bid = 'b'.repeat(24), cid = 'c'.repeat(24)
   const owner = { id: aid, username: 'fixture-owner', nickname: '测试用户', roleId: 'jingjing' }
@@ -34,7 +36,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
           if (name === 'pet:check-role') queueMicrotask(() => listeners.emit('pet:role-checked', this.event(), args[0], true))
           if (name === 'pet:role') rendered.push(args[0].id)
           if (name === 'pet:chat-mode') chatModes.push(args[0])
-          if (name === 'pet:incoming-text') rendered.push('incoming-text')
+          if (name === 'pet:incoming-text' || name === 'pet:incoming-heart') incomingActions.push([name, args[0]])
         },
       })
       windows.push(this)
@@ -88,7 +90,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     vm.runInNewContext(code,{module:localModule,exports:localModule.exports,require:()=>({PRODUCTION_ORIGIN:'https://fixture.test'})})
     return localModule.exports
   }
-  const { createTextMessageNudge, chatActionsForPoll } = compileHelper('pet-chat')
+  const { createTextMessageNudge, chatActionsForPoll, chatActionTimeLeft, createReceivedHeartQueue } = compileHelper('pet-chat')
   const substitutes = {
     electron,
     './account-session': { createAccountSession: () => ({
@@ -99,8 +101,8 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     './typing': { watchTyping: () => () => {} },
     './reminder-config': { readReminderConfig: () => undefined, fetchReminderConfig: async () => undefined },
     './pet-chat': {
-      chatPresets: {}, createPetChat: (opts) => { chatOptions = opts; return chat }, createTextMessageNudge, chatActionsForPoll, isChatMessageId: () => true, isGroupChatId: (id) => typeof id === 'string' && /^pet-group:[a-f0-9]{24}$/.test(id), CHAT_REMINDER_WINDOW_MS: 120000,
-      createReceivedHeartQueue: () => ({ isPlaying: () => false, playNext() {}, clear() {} }),
+      chatPresets: { water: '喝水' }, createPetChat: (opts) => { chatOptions = opts; return chat }, createTextMessageNudge, chatActionsForPoll, isChatMessageId: () => true, isGroupChatId: (id) => typeof id === 'string' && /^pet-group:[a-f0-9]{24}$/.test(id), chatActionTimeLeft,
+      createReceivedHeartQueue,
     },
   }
   const modules = new Map()
@@ -115,7 +117,9 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     vm.runInNewContext(s, {
       module, exports: module.exports, require: requireLocal, __dirname: path.join(root, 'src'),
       process: { ...process, env: {}, platform: 'darwin' }, URL, Buffer, AbortController, crypto: require('node:crypto'),
-      setTimeout, clearTimeout, setInterval: () => 0, clearInterval, console,
+      setTimeout: (fn, ms) => ms === 1600 ? (finishIncomingAction = fn) : setTimeout(fn, ms),
+      clearTimeout: (id) => { if (typeof id === 'function') finishIncomingAction = undefined; else clearTimeout(id) },
+      setInterval: () => 0, clearInterval, console,
     })
     return module.exports
   }
@@ -134,14 +138,41 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   await wait()
   const conversationWindow = windows.find((w) => w.name === 'chat.html')
   const conversationId = makeFriend(bid, '好友 B').conversationId
-  listeners.emit('pet:chat-visible-conversation', conversationWindow.event(), conversationId)
   const now = Date.now()
-  const later = (id, conversationId) => ({ id, conversationId, kind: 'text', sender: 'admin', createdAt: new Date(now).toISOString() })
-  const incoming = (messages) => chatOptions.onPoll({messages, unread:true, serverTime:now})
-  incoming([later(aid, conversationId)])
-  assert.equal(rendered.filter(x=>x==='incoming-text').length, 0)
-  incoming([later(bid, makeFriend(cid,'好友 C').conversationId), later(cid, makeFriend(cid,'好友 C').conversationId)])
-  assert.equal(rendered.filter(x=>x==='incoming-text').length, 1)
+  const message = (id, kind, extra) => ({ id, conversationId, kind, sender: 'admin', createdAt: new Date(now).toISOString(), ...extra })
+  const incoming = (messages) => chatOptions.onPoll({messages, unread:false, serverTime:now})
+  incoming([message(aid, 'text')])
+  assert.deepEqual(incomingActions, [['pet:incoming-text', 1]])
+  listeners.emit('pet:incoming-action-result', pet.event(), 1, true)
+  finishIncomingAction()
+
+  const bubble = windows.find((w) => w.name === 'bubble.html')
+  incoming([message(bid, 'reminder', { preset: 'water' })])
+  incoming([message(cid, 'heart')])
+  assert.equal(bubble.isVisible(), true)
+  assert.deepEqual(incomingActions.at(-1), ['pet:incoming-heart', 2])
+  const played = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).accounts[aid].chatActions ?? []
+  assert.equal(played().includes(cid), false)
+  listeners.emit('pet:incoming-action-result', pet.event(), 2, false)
+  listeners.emit('pet:incoming-action-ready', pet.event())
+  assert.equal(bubble.isVisible(), true)
+  assert.deepEqual(incomingActions.at(-1), ['pet:incoming-heart', 3])
+
+  pet.hide()
+  listeners.emit('pet:incoming-action-result', pet.event(), 3, false)
+  incoming([message(cid, 'heart')])
+  assert.equal(incomingActions.length, 3)
+  assert.equal(played().includes(cid), false)
+  pet.showInactive()
+  assert.deepEqual(incomingActions.at(-1), ['pet:incoming-heart', 4])
+  listeners.emit('pet:incoming-action-result', conversationWindow.event(), 4, true)
+  listeners.emit('pet:incoming-action-result', pet.event(), 3, true)
+  assert.equal(played().includes(cid), false)
+  listeners.emit('pet:incoming-action-result', pet.event(), 4, true)
+  finishIncomingAction()
+  incoming([message(cid, 'heart')])
+  assert.equal(incomingActions.length, 4)
+  assert.equal(played().filter((id) => id === cid).length, 1)
   const write = handlers.get('pet:chat-send')
   const heart = { kind: 'heart', clientId: '12345678-1234-1234-1234-123456789abc' }
   await write(pet.event(), heart); await wait()
@@ -164,6 +195,18 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   assert.equal(limited.ok,false)
   assert.match(limited.message,/3 秒/)
   assert.equal(dialogCalls.length,beforeDialogs)
+
+  const savedChat = () => JSON.parse(fs.readFileSync(path.join(dir, 'chat-data', aid + '.json'), 'utf8'))
+  let reopened = windows.findLast((window) => window.name === 'chat.html')
+  for (const view of ['contacts', 'groups', conversationId, 'pet-group:' + cid, 'directory']) {
+    listeners.emit('pet:chat-remember-view', reopened.event(), view)
+    assert.equal(savedChat().view, view)
+    listeners.emit('pet:chat-close', reopened.event())
+    listeners.emit('pet:chat-open', pet.event())
+    await wait()
+    reopened = windows.findLast((window) => window.name === 'chat.html')
+    assert.equal(chatModes.at(-1), view)
+  }
   app.emit('before-quit')
 
 })

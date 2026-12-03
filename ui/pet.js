@@ -100,7 +100,9 @@ function draw(source, row, column, effect) {
 }
 
 function playResting(restart = false) {
+  const finishedPriorityMotion = isReminderMotion
   play(isTyping ? 'typing' : dragMotion ?? 'idle', restart)
+  if (finishedPriorityMotion && isVisible) window.pet.incomingActionReady()
 }
 
 function legacyMotionSheet(name) {
@@ -307,17 +309,31 @@ function clearIncomingHeart() {
   canvas.classList.remove('heart-received')
 }
 
-window.pet.onIncomingHeart?.(() => {
-  if (!isVisible) return
+let lastReceivedHeartId
+function canPlayIncomingAction() {
+  return isVisible && pressedPointer === undefined && !dragMotion && !isReminderMotion && incomingHeart.hidden
+}
+
+window.pet.onIncomingHeart?.((attempt, id) => {
+  if (id === lastReceivedHeartId) {
+    window.pet.incomingActionResult(attempt, true)
+    return
+  }
+  if (!canPlayIncomingAction()) {
+    window.pet.incomingActionResult(attempt, false)
+    return
+  }
   clearIncomingText()
   clearIncomingHeart()
   void canvas.offsetWidth // Restart only the small fallback motion on repeated hearts.
   incomingHeart.hidden = false
   const motion = role?.motions?.loveYou
   const source = role?.motions ? roleSheets.get(motion?.sheet) : reactionSheet
-  if (!dragMotion && source?.naturalWidth) play('loveYou', true, true)
-  else if (!dragMotion) canvas.classList.add('heart-received')
+  if (source?.naturalWidth) play('loveYou', true, true)
+  else canvas.classList.add('heart-received')
   incomingHeartTimer = setTimeout(clearIncomingHeart, 1_400)
+  lastReceivedHeartId = id
+  window.pet.incomingActionResult(attempt, true)
 })
 
 function clearIncomingText() {
@@ -326,18 +342,19 @@ function clearIncomingText() {
   canvas.classList.remove('text-received')
 }
 
-window.pet.onIncomingText?.(() => {
-  if (!isVisible || dragMotion || !incomingHeart.hidden) return
+window.pet.onIncomingText?.((attempt) => {
+  if (!canPlayIncomingAction() || isTyping) {
+    window.pet.incomingActionResult(attempt, false)
+    return
+  }
   clearIncomingText()
   void canvas.offsetWidth
   incomingText.hidden = false
-  // Prefer the recipient's own animation. Don't interrupt typing, a reminder or a manual action.
-  if (!isTyping && !isReminderMotion) {
-    const source = role?.motions ? roleSheets.get(role.motions.lookAround?.sheet) : sheet
-    if (source?.naturalWidth) play('lookAround', true, false, true)
-    else canvas.classList.add('text-received')
-  }
+  const source = role?.motions ? roleSheets.get(role.motions.lookAround?.sheet) : sheet
+  if (source?.naturalWidth) play('lookAround', true, false, true)
+  else canvas.classList.add('text-received')
   incomingTextTimer = setTimeout(clearIncomingText, 1_400)
+  window.pet.incomingActionResult(attempt, true)
 })
 
 window.pet.onMotion((name) => {
