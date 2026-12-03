@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { ChatFriends, ChatMessage, ChatPage } from './pet-chat'
 
 type History = { page: ChatPage; at: number }
-type Snapshot = { directory?: ChatFriends; histories: Record<string, History>; previews: Record<string, ChatMessage>; view?: string }
+type Snapshot = { directory?: ChatFriends; histories: Record<string, History>; previews: Record<string, ChatMessage>; view?: string; pushCursor?: number }
 const MAX_BYTES = 8 * 1024 * 1024
 
 export function createChatDataCache(root: string, getAccountId: () => string | undefined) {
@@ -26,6 +26,7 @@ export function createChatDataCache(root: string, getAccountId: () => string | u
           saved.previews && typeof saved.previews === 'object' && !Array.isArray(saved.previews) &&
           (!saved.directory || Array.isArray(saved.directory.friendships) && Array.isArray(saved.directory.requests))) {
         if (typeof saved.view !== 'string') delete saved.view
+        if (!Number.isSafeInteger(saved.pushCursor) || saved.pushCursor! < 0) delete saved.pushCursor
         snapshot = saved
       }
     } catch { /* 首次使用或缓存损坏时重新同步。 */ }

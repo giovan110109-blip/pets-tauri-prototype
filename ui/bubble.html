@@ -16,8 +16,12 @@
     </div>
     <div class="actions">
       <time id="time"></time>
-      <button type="button">知道了</button>
+      <div class="bubble-controls">
+        <button id="confirm-reminder" type="button" hidden>收到啦</button>
+        <button id="dismiss-reminder" type="button">知道了</button>
+      </div>
     </div>
+    <p id="receipt-status" role="status" hidden></p>
   </section>
 </body>
 </html>

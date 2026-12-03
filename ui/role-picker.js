@@ -98,7 +98,10 @@ async function render(focusedRole) {
         setBusy(false)
         await render(role.id)
         say('已切换为' + role.displayName)
-      } catch (error) { say(String(error.message ?? error).replace(expectedErrors, ''), true) }
+      } catch (error) {
+        await render(role.id).catch(() => {})
+        say(String(error.message ?? error).replace(expectedErrors, ''), true)
+      }
       finally { setBusy(false) }
     })
     previews.push({ canvas, id: role.id, selected: role.selected })
@@ -197,3 +200,7 @@ window.addEventListener('keydown', (event) => {
 render().catch((error) => say(String(error.message ?? error).replace(expectedErrors, ''), true))
 
 void loadPublic()
+
+window.pet.onCurrentRoleChanged?.(() => {
+  if (!busy) void render().catch(() => {})
+})

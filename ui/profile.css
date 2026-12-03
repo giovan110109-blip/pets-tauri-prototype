@@ -86,3 +86,10 @@ details[open] .chevron { transform: rotate(90deg); }
   .user strong { font-size: 15px; }
   button.soft { padding-inline: 6px; }
 }
+
+#bio-form { display: grid; gap: 6px; margin-top: 12px; }
+#bio-form[hidden] { display: none; }
+#bio { width: 100%; min-height: 68px; padding: 7px 9px; border: 1px solid #d1ab98; border-radius: 8px; background: #fffdfb; color: inherit; font: inherit; resize: vertical; }
+#bio:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.bio-actions { justify-content: space-between; align-items: center; }
+#bio-length { font-size: 11px; }

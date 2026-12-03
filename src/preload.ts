@@ -7,16 +7,18 @@ import type { ChatMessage, ChatSend } from './pet-chat'
 export type PetMotion = 'idle' | 'runLeft' | 'runRight' | 'gesture' | ReminderMotion
 
 contextBridge.exposeInMainWorld('pet', {
-  onRole(callback: (role: RoleVisual) => void) {
-    ipcRenderer.on('pet:role', (_event, role: RoleVisual) => callback(role))
+  checkRole(callback: (requestId: string, role: RoleVisual, activate: boolean) => void) {
+    ipcRenderer.on('pet:check-role', (_event, requestId: string, role: RoleVisual, activate: boolean) =>
+      callback(requestId, role, activate))
   },
-  checkRole(callback: (requestId: string, role: RoleVisual) => void) {
-    ipcRenderer.on('pet:check-role', (_event, requestId: string, role: RoleVisual) => callback(requestId, role))
+  cancelRoleCheck(callback: (requestId: string) => void) {
+    ipcRenderer.on('pet:cancel-role-check', (_event, requestId: string) => callback(requestId))
   },
   reportRoleCheck(requestId: string, ok: boolean) {
     ipcRenderer.send('pet:role-checked', requestId, ok)
   },
   listRoles() { return ipcRenderer.invoke('pet:roles-list') },
+  onCurrentRoleChanged(callback: () => void) { ipcRenderer.on('pet:role-current-changed', () => callback()) },
   previewRole(id: string) { return ipcRenderer.invoke('pet:roles-preview', id) },
   selectRole(id: string) { return ipcRenderer.invoke('pet:roles-select', id) },
   importRole() { return ipcRenderer.invoke('pet:roles-import') },
@@ -41,6 +43,9 @@ contextBridge.exposeInMainWorld('pet', {
   closeAccount() {
     ipcRenderer.send('pet:account-close')
   },
+  onIncomingConfirmation(callback: (attempt: number, id: string) => void) {
+    ipcRenderer.on('pet:incoming-confirmation', (_event, attempt: number, id: string) => callback(attempt, id))
+  },
   onIncomingText(callback: (attempt: number) => void) {
     ipcRenderer.on('pet:incoming-text', (_event, attempt: number) => callback(attempt))
   },
@@ -58,8 +63,15 @@ contextBridge.exposeInMainWorld('pet', {
   onTyping(callback: (typing: boolean) => void) {
     ipcRenderer.on('pet:typing', (_event, typing: boolean) => callback(typing))
   },
-  onReminder(callback: (reminder: Reminder) => void) {
-    ipcRenderer.on('pet:reminder', (_event, reminder: Reminder) => callback(reminder))
+  onReminder(callback: (reminder: Reminder, confirmId?: string) => void) {
+    ipcRenderer.on('pet:reminder', (_event, reminder: Reminder, confirmId?: string) => callback(reminder, confirmId))
+  },
+  confirmBubble(id: string) { return ipcRenderer.invoke('pet:bubble-confirm', id) },
+  onChatConfirmations(callback: (messages: ChatMessage[]) => void) {
+    ipcRenderer.on('pet:chat-confirmations', (_event, messages: ChatMessage[]) => callback(messages))
+  },
+  confirmChatReminder(id: string, conversationId: string) {
+    return ipcRenderer.invoke('pet:chat-confirm-reminder', id, conversationId)
   },
   resizeBubble(height: number) {
     ipcRenderer.send('pet:bubble-height', height)
@@ -73,6 +85,7 @@ contextBridge.exposeInMainWorld('pet', {
   onChatUnread(callback: (unread: boolean) => void) {
     ipcRenderer.on('pet:chat-unread', (_event, unread: boolean) => callback(unread))
   },
+  onChatSyncReset(callback: () => void) { ipcRenderer.on('pet:chat-sync-reset', () => callback()) },
   onChatMessages(callback: (messages: ChatMessage[]) => void) {
     ipcRenderer.on('pet:chat-messages', (_event, messages: ChatMessage[]) => callback(messages))
   },
@@ -93,10 +106,40 @@ contextBridge.exposeInMainWorld('pet', {
   onChatDirectoryChanged(callback: () => void) { ipcRenderer.on('pet:chat-directory-changed', () => callback()) },
   chatQuickReminders(conversationId?: string) { return ipcRenderer.invoke('pet:chat-quick-reminders', conversationId) },
   chatFriends(fresh = false) { return ipcRenderer.invoke('pet:chat-friends', fresh) },
+  chatPresence(userIds: string[], conversationId?: string) { return ipcRenderer.invoke('pet:chat-presence', userIds, conversationId) },
   createChatGroup(name: string, memberIds: string[]) { return ipcRenderer.invoke('pet:chat-group-create', name, memberIds) },
   addChatGroupMembers(conversationId: string, memberIds: string[]) { return ipcRenderer.invoke('pet:chat-group-add', conversationId, memberIds) },
   leaveChatGroup(conversationId: string) { return ipcRenderer.invoke('pet:chat-group-leave', conversationId) },
   chatFriendLookup(code: string) { return ipcRenderer.invoke('pet:chat-friend-lookup', code) },
+  socialCapabilities() { return ipcRenderer.invoke('pet:social-capabilities') },
+  socialList(conversationId: string, before?: string) { return ipcRenderer.invoke('pet:social-list', conversationId, before) },
+  socialRecord(conversationId: string, id: string) { return ipcRenderer.invoke('pet:social-record', conversationId, id) },
+  socialVisit(conversationId: string, clientId: string) { return ipcRenderer.invoke('pet:social-send-visit', conversationId, clientId) },
+  socialPhotoPreview(pose: string) { return ipcRenderer.invoke('pet:social-photo-preview', pose) },
+  socialPhotoInvite(conversationId: string, clientId: string, pose: string, previewId: string, frame?: string) {
+    return ipcRenderer.invoke('pet:social-invite-photo', conversationId, clientId, pose, previewId, frame)
+  },
+  socialPhotoRespond(conversationId: string, id: string, action: string, pose?: string, previewId?: string, frame?: string) {
+    return ipcRenderer.invoke('pet:social-photo-respond', conversationId, id, action, pose, previewId, frame)
+  },
+  socialSavePhoto(conversationId: string, id: string, dataUrl: string) {
+    return ipcRenderer.invoke('pet:social-save-photo', conversationId, id, dataUrl)
+  },
+  socialPlayVisit(item: { id: string; conversationId: string }) {
+    return ipcRenderer.invoke('pet:social-play-visit', item?.conversationId, item?.id)
+  },
+  onSocialChanged(callback: () => void) { ipcRenderer.on('pet:social-changed', () => callback()) },
+  onSocialVisit(callback: (item: unknown) => void) { ipcRenderer.on('pet:social-visit', (_event, item) => callback(item)) },
+  finishSocialVisit() { ipcRenderer.send('pet:social-visit-done') },
+  chatContactProfile(userId: string, groupId?: string) {
+    return ipcRenderer.invoke('pet:chat-contact-profile', userId, groupId)
+  },
+  chatGroupFriendRequest(peerId: string, groupId: string) {
+    return ipcRenderer.invoke('pet:chat-group-friend-request', peerId, groupId)
+  },
+  respondChatGroupInvitation(id: string, action: 'accept' | 'reject') {
+    return ipcRenderer.invoke('pet:chat-group-invitation-respond', id, action)
+  },
   chatFriendRequest(code: string) { return ipcRenderer.invoke('pet:chat-friend-request', code) },
   chatFriendRespond(id: string, action: 'accept' | 'reject') { return ipcRenderer.invoke('pet:chat-friend-respond', id, action) },
   chatFriendChange(id: string, action: 'remove' | 'block' | 'unblock') { return ipcRenderer.invoke('pet:chat-friend-change', id, action) },
@@ -133,6 +176,7 @@ contextBridge.exposeInMainWorld('petProfile', {
   close: () => ipcRenderer.send('pet:profile-close'),
   get: () => ipcRenderer.invoke('pet:profile-get'),
   nickname: (value: string) => ipcRenderer.invoke('pet:profile-nickname', value),
+  bio: (value: string) => ipcRenderer.invoke('pet:profile-bio', value),
   avatar: () => ipcRenderer.invoke('pet:profile-avatar'),
   password: (oldPassword: string, newPassword: string) => ipcRenderer.invoke('pet:profile-password', oldPassword, newPassword),
 })

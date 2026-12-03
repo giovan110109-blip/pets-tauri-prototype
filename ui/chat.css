@@ -35,7 +35,7 @@ body { margin: 0; background: transparent; }
   color: var(--ink);
   font: 13px/1.42 var(--wa-font-family-body);
 }
-header {
+.chat-shell > header {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -46,8 +46,10 @@ header {
 }
 .brand-mark { border-radius: 8px; width: 26px; height: 26px; }
 h1 { flex: 1; font-size: 13px; margin: 0; }
-#close { -webkit-app-region: no-drag; app-region: no-drag; }
-#close::part(base) { border-radius: 8px; min-height: 30px; width: 30px; padding: 0; color: var(--muted); }
+/* 原生拖动区的命中测试先于 DOM，弹窗打开时不能挡住上层按钮。 */
+body:has(dialog[open]) .chat-shell > header { -webkit-app-region: no-drag; app-region: no-drag; }
+#close, #close::part(base) { -webkit-app-region: no-drag; app-region: no-drag; }
+#close::part(base) { border-radius: 8px; min-height: 34px; width: 34px; padding: 0; color: var(--muted); }
 svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; vertical-align: middle; }
 button, input { font: inherit; }
 button { cursor: pointer; }
@@ -144,6 +146,19 @@ button:focus-visible, input:focus-visible, summary:focus-visible, .search-box:fo
 #chat-heart svg, .toolbar-button svg, #send svg { width: 14px; height: 14px; }
 #send { margin-left: auto; }
 #send::part(base) { border-radius: 8px; min-height: 29px; padding-inline: 10px; font-weight: 650; }
+.reminder-receipt:not([hidden]) {
+  display: flex; align-items: center; margin-top: 5px; padding-top: 5px;
+  border-top: 1px solid var(--line); color: #37614b; font-size: 11px;
+}
+.reminder-confirm-button {
+  border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px;
+  background: var(--accent-soft); color: var(--accent); font: inherit; cursor: pointer;
+}
+.reminder-send-status { color: var(--muted); }
+.reminder-send-error { color: #a52f31; margin-right: 6px; }
+.reminder-confirm-button:disabled { opacity: .6; cursor: wait; }
+.reminder-confirm-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 /* A compact select-to-send menu anchored to the toolbar, no layout shift. */
 .reminder-anchor { position: relative; }
 .quick-reminders {
@@ -295,3 +310,45 @@ h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowra
 @media (prefers-reduced-motion: no-preference) {
   .heart-arrived .heart-icon, #chat-heart.heart-sent svg { animation: chat-heart-pop .58s ease-out; }
 }
+
+.profile-trigger { display: inline-flex; align-items: center; min-width: 0; gap: 6px; border: 0; border-radius: 9px; padding: 2px; background: transparent; color: inherit; font: inherit; cursor: pointer; text-align: left; }
+.profile-trigger:hover { background: var(--pet-accent-soft, #f9e7dc); }
+.profile-trigger:focus-visible { outline: 2px solid var(--pet-accent, #a84029); outline-offset: 2px; }
+.friend-row > .profile-trigger { flex: 1; }
+#messages .profile-trigger { padding: 0; }
+#contact-profile-dialog { max-height: calc(100% - 24px); overflow: auto; }
+#contact-profile-dialog .avatar { border-radius: 50%; width: 36px; height: 36px; }
+#contact-profile-info { margin-top: 10px; min-width: 0; }
+.contact-profile-bio { margin: 8px 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+#contact-profile-actions { display: flex; justify-content: flex-end; }
+.group-member-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 5px; max-height: 104px; overflow: auto; padding: 3px; }
+#group-dialog { max-height: calc(100% - 24px); overflow: auto; }
+#group-invitations { border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
+#group-invitations summary { cursor: pointer; }
+#invitation-count { margin-left: 6px; }
+#invitation-items article { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; overflow-wrap: anywhere; }
+#invitation-items article > div:last-of-type { display: flex; gap: 5px; }
+#invitation-items article p:empty { display: none; }
+
+/* 群聊 @ 选单浮在输入区上方，不挤占聊天记录。 */
+.mention-anchor { position: relative; }
+#mention-picker {
+  position: absolute; z-index: 3; inset-inline: 0; bottom: calc(100% + 5px);
+  max-height: min(178px, 38vh); overflow: auto; padding: 4px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--paper);
+  box-shadow: 0 5px 20px #6944312b;
+}
+#mention-picker [role=option] {
+  display: flex; align-items: center; gap: 8px; min-height: 34px; width: 100%;
+  padding: 3px 8px; border: 0; border-radius: 8px; background: none; color: var(--ink); text-align: left;
+}
+#mention-picker [role=option] span:last-child { overflow-wrap: anywhere; }
+#mention-picker [role=option]:hover, #mention-picker [aria-selected=true] { background: var(--accent-soft); color: var(--accent); }
+.mention-avatar {
+  position: relative; flex: 0 0 22px; width: 22px; height: 22px; border-radius: 50%;
+  display: grid; place-items: center; color: var(--accent); background: #f6e7d6; overflow: hidden;
+}
+.mention-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.mention-directory-label, .mention-message-label { color: var(--accent); font-weight: 700; }
+.mention-message-label { font-size: 11px; padding: 1px 4px; border-radius: 5px; background: var(--accent-soft); }
+.mention-highlight { background: transparent; color: var(--accent); font-weight: 700; }

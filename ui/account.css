@@ -9,14 +9,19 @@
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; min-width: 260px; min-height: 100vh; background: linear-gradient(155deg,#fff1d8 0%,var(--cream) 47%,#fffaf4 100%); }
-main { max-width: 420px; margin-inline: auto; padding: 14px 22px 16px; }
+html, body { height: 100%; overflow: hidden; }
+body { margin: 0; background: linear-gradient(155deg,#fff1d8 0%,var(--cream) 47%,#fffaf4 100%); }
+main { width: 100%; max-width: 420px; height: 100%; margin-inline: auto; display: flex; flex-direction: column; }
 .brand {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding-bottom: 9px; margin-bottom: 11px; border-bottom: 1px solid #eed5bb;
-  -webkit-app-region: drag;
+  display: flex; align-items: center; gap: 4px; min-height: 54px; flex: none;
+  margin-inline: 22px; border-bottom: 1px solid #eed5bb;
 }
-.brand img { display: block; width: 128px; height: auto; }
+.brand-drag {
+  flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center;
+  -webkit-app-region: drag; app-region: drag;
+}
+.brand img { display: block; width: 128px; max-width: 100%; height: auto; pointer-events: none; }
+.account-content { min-height: 0; overflow: auto; padding: 12px 22px 16px; }
 h1 { margin: 0 0 13px; font-size: 20px; line-height: 1.2; font-weight: 720; }
 p { margin: 0; }
 form { display: grid; }
@@ -29,10 +34,11 @@ input {
 .actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 9px; margin-top: 4px; }
 button { min-height: 36px; border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; background: #fffcf7; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
 .brand .close {
-  display: grid; place-items: center; width: 34px; min-height: 34px; padding: 0 0 2px;
-  border: 0; background: transparent; font-size: 23px; line-height: 1;
+  flex: 0 0 44px; width: 44px; height: 44px; display: grid; place-items: center; padding: 0;
+  border: 0; background: transparent;
   -webkit-app-region: no-drag; app-region: no-drag;
 }
+.brand .close svg { pointer-events: none; }
 button[type=submit] { background: var(--accent); border-color: #d57e29; }
 button:not(:disabled):hover { background: #ffefda; }
 button[type=submit]:not(:disabled):hover { background: #ffbb65; }
@@ -41,6 +47,13 @@ input:focus-visible, button:focus-visible { outline: 2px solid #a75020; outline-
 .form-error { color: #922737; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 5px; }
 
 .notice { color: #654127; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 5px; }
+/* 默认高度留出一行登录反馈，消息较长或窗口过矮时才滚动表单。 */
+.account-content:has(#login:not([hidden])) { padding-block: 8px 12px; }
+.account-content:has(#login:not([hidden])) h1 { margin-bottom: 8px; }
+#login input { margin-bottom: 7px; }
+.login-feedback { min-height: 1.4em; min-width: 0; font-size: 13px; }
+.login-feedback p { margin-bottom: 0; }
+
 .form-link { border: 0; min-height: 27px; background: transparent; justify-self: end; color: #98401b; font-size: 12px; padding: 2px 6px; margin-top: 3px; }
 .avatar-row { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 7px; }
 .avatar-row button { min-height: 31px; flex-shrink: 0; font-size: 12px; }

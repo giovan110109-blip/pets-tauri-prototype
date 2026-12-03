@@ -3,7 +3,7 @@ import { dirname } from 'node:path'
 import { safeStorage } from 'electron'
 
 import { PRODUCTION_ORIGIN } from './backend-config'
-export type Account = { id: string; username: string; nickname?: string; avatar?: string; roleId?: string | null; relationshipId?: string | null }
+export type Account = { id: string; username: string; nickname?: string; bio?: string; avatar?: string; roleId?: string | null; relationshipId?: string | null }
 type Session = { token: string; account: Account }
 const ID = /^[a-f0-9]{24}$/i
 const TOKEN = /^[A-Za-z0-9_.~-]{16,1024}$/
@@ -16,9 +16,10 @@ function accountOf(value: unknown): Account | undefined {
   if (typeof a.id !== 'string' || !ID.test(a.id) || typeof a.username !== 'string' || !a.username ||
     (a.roleId != null && (typeof a.roleId !== 'string' || !/^[a-z0-9-]{1,50}$/.test(a.roleId)))) return
   return { id: a.id.toLowerCase(), username: a.username, nickname: typeof a.nickname === 'string' ? a.nickname : undefined,
+    bio: typeof a.bio === 'string' && [...a.bio].length <= 120 ? a.bio : undefined,
     avatar: typeof a.avatar === 'string' && a.avatar.length <= 2048 ? a.avatar : undefined, roleId: a.roleId, relationshipId: typeof a.relationshipId === 'string' ? a.relationshipId : undefined }
 }
-async function request<T>(origin: string, path: 'login' | 'register' | 'session' | 'logout' | 'profile' | 'profile/avatar' | 'profile/password', token?: string, body?: object, signal?: AbortSignal, image?: { bytes: Uint8Array<ArrayBuffer>; mime: string }): Promise<T> {
+async function request<T>(origin: string, path: 'login' | 'register' | 'session' | 'logout' | 'profile' | 'profile/avatar' | 'profile/password' | 'profile/bio', token?: string, body?: object, signal?: AbortSignal, image?: { bytes: Uint8Array<ArrayBuffer>; mime: string }): Promise<T> {
   const endpoint = image ? '/api/upload' : path === 'register' ? '/api/admin/register' :
     path === 'profile' || path === 'profile/password' ? '/api/admin/profile' : '/api/pets/auth/' + path
   const file = image ? new FormData() : undefined
@@ -94,7 +95,7 @@ export function createAccountSession(file: string, changed: () => void, origin =
     const metadata = before?.id === account.id && before.roleId === account.roleId && before.relationshipId === account.relationshipId
     if (JSON.stringify(before) !== JSON.stringify(account)) set({ ...value, account }, metadata)
   }
-  async function mutate(path: 'profile' | 'profile/avatar' | 'profile/password', body?: object, signal?: AbortSignal,
+  async function mutate(path: 'profile' | 'profile/avatar' | 'profile/password' | 'profile/bio', body?: object, signal?: AbortSignal,
     image?: { bytes: Uint8Array<ArrayBuffer>; mime: string }) {
     const value = session
     if (!value) throw new AuthError(401, '请登录桌宠账号')
@@ -108,6 +109,8 @@ export function createAccountSession(file: string, changed: () => void, origin =
       if (session?.token !== value.token) throw new AuthError(409, '账号已切换，请重试。')
       const account = accountOf(result?.account)
       if (!account || account.id !== value.account.id) throw new Error('无效的个人资料响应')
+      // 旧的后台昵称/上传接口可能没有回传新增字段；不要用缺失字段覆盖简介。
+      if (path !== 'profile/bio' && account.bio === undefined) account.bio = session?.account.bio
       updateAccount(value, account)
       return account
     } catch (error) {
@@ -116,6 +119,7 @@ export function createAccountSession(file: string, changed: () => void, origin =
     }
   }
   return {
+    saveBio: (bio: string, signal?: AbortSignal) => mutate('profile/bio', { bio }, signal),
     saveNickname: (nickname: string, signal?: AbortSignal) => mutate('profile', { nickname }, signal),
     saveAvatar: (image: { bytes: Uint8Array<ArrayBuffer>; mime: string }, signal?: AbortSignal) => mutate('profile/avatar', undefined, signal, image),
     changePassword: (oldPassword: string, newPassword: string) => mutate('profile/password', { oldPassword, newPassword }),

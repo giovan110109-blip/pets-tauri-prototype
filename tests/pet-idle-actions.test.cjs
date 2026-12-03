@@ -9,7 +9,10 @@ const source = (name) => fs.readFileSync(path.join(__dirname, '..', 'ui', name),
 function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
   const callbacks = {}
   const requests = []
+  const images = []
   const incoming = []
+  const roleResults = []
+  let imageDecode
   const frames = []
   const timers = new Map()
   const classNames = new Set()
@@ -21,14 +24,17 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
   }
   const heartEffect = {hidden:true}, textEffect = {hidden:true}
   class Image {
+    constructor() { images.push(this) }
+    complete = true
     naturalWidth = 1000
     naturalHeight = 1000
-    decode() { return Promise.resolve() }
+    decode() { return imageDecode ? imageDecode(this) : Promise.resolve() }
   }
   const registrar = (name) => (fn) => { callbacks[name] = fn }
   const pet = {
-    onRole: registrar('role'), onVisibility: registrar('visibility'), onTyping: registrar('typing'),
-    onMotion: registrar('motion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'),
+    checkRole: registrar('checkRole'), cancelRoleCheck: registrar('cancelRoleCheck'),
+    reportRoleCheck: (id, ok) => roleResults.push([id, ok]), onVisibility: registrar('visibility'), onTyping: registrar('typing'),
+    onMotion: registrar('motion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'), onIncomingConfirmation: registrar('confirmation'),
     incomingActionResult: (attempt, started) => incoming.push([attempt, started]),
     incomingActionReady: () => incoming.push('ready'),
     idleActionIds: async (roleId) => { requests.push(['pool', roleId]); return ids },
@@ -50,6 +56,14 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
   const role = (id) => ({ id, displayName: id, cellWidth: 32, cellHeight: 32,
     motions: { idle: motion('idle', true), wave: motion('wave'), typing: motion('typing', true),
       runRight: motion('run', true), loveYou: motion('heart'), water: motion('water') } })
+  callbacks.role = (visual) => {
+    box.fixtureVisual = visual
+    vm.runInContext(`applyVisual(fixtureVisual, new Map(Object.values(fixtureVisual.motions ?? {}).map((m) => {
+      const asset = new Image()
+      asset.src = roleAsset(fixtureVisual, m.sheet)
+      return [m.sheet, asset]
+    })))`, box)
+  }
   callbacks.role(role('test-role'))
   callbacks.visibility(true)
   async function advance(until) {
@@ -63,7 +77,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
     }
     time = until
   }
-  return { callbacks, requests, incoming, frames, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
+  return { callbacks, requests, incoming, roleResults, decodeWith: (fn) => { imageDecode = fn }, frames, images, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
 }
 
 test('idle picks from character motions plus cached actions and returns to blinking after the clip', async () => {
@@ -119,14 +133,18 @@ test('blocked or unreadable cached actions do not stop the idle timer', async ()
   assert.equal(corrupt.read('lastIdleMotion'), 'built-in:water')
 })
 
-test('received heart plays the role animation or a visible fallback when the role has no heart asset', async () => {
+test('receiving a heart plays this role’s shy animation, not loveYou, or a visible fallback if missing', async () => {
   const f = fixture()
+  const visual = f.role('has-shy')
+  visual.motions.shy = { ...visual.motions.loveYou, sheet: 'shy.webp' }
+  f.callbacks.role(visual)
   f.callbacks.visibility(false)
   f.callbacks.heart(1, 'first-heart')
   assert.deepEqual(f.incoming, [[1, false]])
   f.callbacks.visibility(true)
   f.callbacks.heart(2, 'first-heart')
-  assert.equal(f.read('currentMotion'), 'loveYou')
+  assert.equal(f.read('currentMotion'), 'shy')
+  assert.match(f.frames.at(-1), /has-shy\/shy\.webp$/)
   assert.equal(f.read('incomingHeart.hidden'), false)
   assert.deepEqual(f.incoming.at(-1), [2, true])
   await f.advance(1500)
@@ -134,8 +152,7 @@ test('received heart plays the role animation or a visible fallback when the rol
   f.callbacks.heart(3, 'first-heart')
   assert.equal(f.read('incomingHeart.hidden'), true, 'a retry repeats only the receipt')
   assert.deepEqual(f.incoming.at(-1), [3, true])
-  const r = f.role('imported-without-love')
-  delete r.motions.loveYou
+  const r = f.role('imported-without-shy')
   f.callbacks.role(r)
   f.callbacks.heart(4, 'second-heart')
   assert.equal(f.read('incomingHeart.hidden'), false)
@@ -151,6 +168,7 @@ test('ordinary text uses the recipient look-around sprite or a small fallback an
   const f = fixture()
   const r = f.role('with-look-around')
   r.motions.lookAround = {...r.motions.wave, sheet:'look-around.webp'}
+  r.motions.shy = { ...r.motions.loveYou, sheet: 'shy.webp' }
   f.callbacks.role(r)
   f.callbacks.motion('water')
   f.callbacks.text(1)
@@ -162,7 +180,7 @@ test('ordinary text uses the recipient look-around sprite or a small fallback an
   assert.equal(f.read('currentMotion'),'lookAround')
   assert.equal(f.read('incomingText.hidden'),false)
   f.callbacks.heart(3, 'first-heart')
-  assert.equal(f.read('currentMotion'),'loveYou')
+  assert.equal(f.read('currentMotion'),'shy')
   assert.equal(f.read('incomingText.hidden'),true)
   await f.advance(1700)
   f.callbacks.role(f.role('without-look-around'))
@@ -172,4 +190,69 @@ test('ordinary text uses the recipient look-around sprite or a small fallback an
   await f.advance(3200)
   assert.equal(f.classNames.has('text-received'),false)
   assert.equal(f.read('incomingText.hidden'),true)
+})
+
+test('explicit reminder confirmation plays a single nod with a labeled status and restores the text effect', async () => {
+  const f = fixture()
+  f.callbacks.typing(true)
+  f.callbacks.confirmation(1, 'confirmed-message')
+  assert.deepEqual(f.incoming.at(-1), [1, false])
+  f.callbacks.typing(false)
+  f.callbacks.confirmation(2, 'confirmed-message')
+  assert.deepEqual(f.incoming.at(-1), [2, true])
+  assert.equal(f.classNames.has('confirmation-received'), true)
+  assert.equal(f.read('incomingText.textContent'), '收到啦')
+  await f.advance(1600)
+  assert.equal(f.classNames.has('confirmation-received'), false)
+  assert.equal(f.read('incomingText.hidden'), true)
+  assert.equal(f.read('incomingText.textContent'), '···')
+})
+
+test('incoming heart waits for shy art to settle instead of consuming the event early', async () => {
+  const f = fixture()
+  f.callbacks.role({ id: 'chibi-glasses', displayName: '阿强' })
+  const image = f.images.find((asset) => asset.src.endsWith('/reaction-sprites.webp'))
+  image.complete = false
+  image.naturalWidth = 0
+  f.callbacks.heart(1, 'new-heart')
+  assert.deepEqual(f.incoming.at(-1), [1, false])
+  assert.equal(f.read('incomingHeart.hidden'), true)
+  image.complete = true
+  image.naturalWidth = 64
+  image.onload()
+  assert.equal(f.incoming.at(-1), 'ready')
+  f.callbacks.heart(2, 'new-heart')
+  assert.deepEqual(f.incoming.at(-1), [2, true])
+  assert.equal(f.read('currentMotion'), 'shy')
+  // The next heart waits until both the effect and the animation end.
+  await f.advance(220)
+  f.callbacks.heart(3, 'next-heart')
+  assert.deepEqual(f.incoming.at(-1), [3, false])
+  await f.advance(1520)
+  assert.equal(f.incoming.at(-1), 'ready')
+  f.callbacks.heart(4, 'next-heart')
+  assert.equal(f.read('currentMotion'), 'shy')
+  assert.deepEqual(f.incoming.at(-1), [4, true])
+})
+
+test('desktop only acknowledges a role after its first frame; failed or superseded checks keep the visible role', async () => {
+  const f = fixture()
+  let done
+  f.decodeWith(() => new Promise((resolve) => { done = resolve }))
+  const slow = f.callbacks.checkRole('slow-switch', { ...f.role('jingjing'), motions: { idle: f.role('jingjing').motions.idle } }, true)
+  assert.match(f.frames.at(-1), /test-role/)
+  assert.deepEqual(f.roleResults, [])
+  f.callbacks.cancelRoleCheck('slow-switch')
+  done()
+  await slow
+  assert.match(f.frames.at(-1), /test-role/)
+  assert.deepEqual(f.roleResults, [])
+  f.decodeWith(() => Promise.reject(new Error('missing image')))
+  await f.callbacks.checkRole('broken', f.role('jingjing'), true)
+  assert.deepEqual(f.roleResults, [['broken', false]])
+  assert.match(f.frames.at(-1), /test-role/)
+  f.decodeWith(undefined)
+  await f.callbacks.checkRole('valid', f.role('jingjing'), true)
+  assert.deepEqual(f.roleResults, [['broken', false], ['valid', true]])
+  assert.match(f.frames.at(-1), /jingjing/)
 })

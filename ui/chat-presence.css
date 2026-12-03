@@ -1,0 +1,20 @@
+.pet-presence {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  color: var(--muted, #6e5b50);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.pet-presence::before {
+  content: '';
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.pet-presence.pet-presence-online { color: #37614b; }
+.identity-copy .pet-presence { margin-inline-start: 7px; vertical-align: baseline; }

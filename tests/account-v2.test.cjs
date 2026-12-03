@@ -10,7 +10,7 @@ function loadSource(name, substitutions = {}, globals = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', name + '.ts'), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (id === './backend-config' ? loadSource('backend-config') : require(id)),
+  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (['./backend-config', './pet-chat-push'].includes(id) ? loadSource(id.slice(2), {}, globals) : require(id)),
     process, Buffer, URL, FormData, Blob, AbortController, AbortSignal, setTimeout, clearTimeout, console, ...globals })
   return module.exports
 }
@@ -659,4 +659,58 @@ test('signup sends a bounded image and credentials without changing the active s
     { mime:'image/png', bytes:Uint8Array.from([137,80,78,71]) }, new AbortController().signal)
   assert.equal(result.id, ID_A)
   assert.equal(session.getToken(), undefined)
+})
+
+
+test('push authenticates in a frame and stops or reconnects cleanly when the heartbeat goes away', () => {
+  const timers = new Map()
+  let now = 0, nextId = 0
+  function tick(ms) {
+    const target = now + ms
+    while (true) {
+      const next = [...timers].filter(([, t]) => t.at <= target).sort((a, b) => a[1].at - b[1].at)[0]
+      if (!next) break
+      now = next[1].at
+      timers.delete(next[0])
+      next[1].fn()
+    }
+    now = target
+  }
+  const created = [], sent = [], changes = []
+  class Socket {
+    constructor(url) { this.url = url.href; this.events = new Map(); created.push(this) }
+    addEventListener(name, fn) { this.events.set(name, fn) }
+    send(data) { sent.push(JSON.parse(data)) }
+    close() { this.closed = true; this.fire('close') }
+    fire(name, data) { this.events.get(name)?.(data) }
+  }
+  const { createPetChatPush } = loadSource('pet-chat-push', {}, {
+    WebSocket: Socket,
+    setTimeout: (fn, ms) => { timers.set(++nextId, { fn, at: now + ms }); return nextId },
+    clearTimeout: (id) => timers.delete(id),
+  })
+  const key = 'pets_' + '1'.repeat(64)
+  const push = createPetChatPush({ origin: 'https://fixture.test', getToken: () => key,
+    onReady: () => changes.push('ready'), onChange: (id) => changes.push(id), onDisconnect: () => changes.push('offline') })
+  push.start()
+  push.start()
+  assert.equal(created.length, 1)
+  const ws = created[0]
+  assert.equal(ws.url, 'wss://fixture.test/api/pets/chat/push')
+  ws.fire('open')
+  assert.deepEqual(sent[0], { type:'auth', token:key })
+  ws.fire('message', { data:'{"type":"ready"}' })
+  assert.equal(push.ready, true)
+  tick(25_000)
+  ws.fire('message', { data:'{"type":"revision","revision":42}' })
+  tick(69_000)
+  assert.equal(push.ready, true)
+  tick(1_000)
+  assert.equal(push.ready, false)
+  assert.deepEqual(changes, ['ready',42,'offline'])
+  tick(2_100)
+  assert.equal(created.length, 2)
+  push.stop()
+  tick(120_000)
+  assert.equal(created.length, 2)
 })

@@ -22,7 +22,8 @@
     "appId": "com.giovan.glasses-pet",
     "productName": "醒酒器桌宠",
     "asarUnpack": [
-      "node_modules/koffi/build/koffi/**/*.node"
+      "node_modules/koffi/build/koffi/**/*.node",
+      "build/pet-watchdog.js"
     ],
     "directories": {
       "output": "dist"
@@ -43,6 +44,7 @@
       "useMultipleRangeRequest": false
     },
     "nsis": {
+      "include": "installer/lifecycle.nsh",
       "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
       "oneClick": false,
       "allowElevation": false,

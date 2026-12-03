@@ -114,8 +114,7 @@ export class RoleLibrary {
   fallback(account?: Account): RoleVisual {
     return resolveAccountRole(this.root, account)
   }
-  list(account?: Account): ListedRole[] {
-    const selected = this.current(account).id
+  list(account?: Account, selected = this.current(account).id): ListedRole[] {
     const result: ListedRole[] = []
     for (const id of BUILTIN_ROLE_IDS) {
       const role = resolveRole(this.root,id)
@@ -145,8 +144,8 @@ export class RoleLibrary {
     catch (error) { if (!existsSync(join(this.dir,id))) throw new Error('找不到此角色'); throw error }
     return withAssets(pkg.role,pkg.assets)
   }
-  select(id: string, account?: Account): RoleVisual {
-    const role = this.candidate(id)
+  select(id: string, account?: Account, verified?: RoleVisual): RoleVisual {
+    const role = verified?.id === id ? verified : this.candidate(id)
     const key = this.key(account)
     const next = { ...this.selections, [key]: id }
     const tmp = join(this.userData,'.role-selections-' + randomUUID())

@@ -52,6 +52,7 @@ function showLogin({ username, notice } = {}) {
 }
 
 function close() {
+  if (closed) return
   closed = true
   login.elements.password.value = ''
   register.reset()

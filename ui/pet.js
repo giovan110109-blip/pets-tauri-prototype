@@ -16,6 +16,7 @@ const heartFeedback = document.querySelector('#pet-heart-feedback')
 const unreadDot = document.querySelector('#pet-unread-dot')
 const incomingHeart = document.querySelector('#incoming-heart-effect')
 let incomingHeartTimer
+let pendingHeartSheet
 const incomingText = document.querySelector('#incoming-text-effect')
 let incomingTextTimer
 
@@ -52,7 +53,12 @@ function roleAsset(visual, name) {
   return visual.assetUrls?.[name] ?? '../assets/roles/' + visual.id + '/' + name
 }
 
-window.pet.checkRole?.(async (requestId, visual) => {
+let pendingRoleCheck
+window.pet.cancelRoleCheck?.((id) => {
+  if (pendingRoleCheck === id) pendingRoleCheck = undefined
+})
+window.pet.checkRole?.(async (requestId, visual, activate) => {
+  pendingRoleCheck = requestId
   try {
     const images = new Map()
     if (visual.motions) {
@@ -70,8 +76,13 @@ window.pet.checkRole?.(async (requestId, visual) => {
     } else {
       await sheet.decode()
     }
+    if (pendingRoleCheck !== requestId) return
+    if (activate) applyVisual(visual, images)
+    pendingRoleCheck = undefined
     window.pet.reportRoleCheck(requestId, true)
   } catch {
+    if (pendingRoleCheck !== requestId) return
+    pendingRoleCheck = undefined
     window.pet.reportRoleCheck(requestId, false)
   }
 })
@@ -171,7 +182,7 @@ function play(name, restart = false, reminderMotion = false, once = false) {
   const roleMotion = role?.motions?.[name]
   const source = role?.motions ? roleSheets.get(roleMotion?.sheet) :
     legacyMotionSheet(name)
-  if (!source?.naturalWidth || !isVisible) return
+  if (!role || !source?.naturalWidth || !isVisible) return
 
   context.filter = role?.motions ? 'none' : (sheetFilters.get(source) ?? 'none')
   const motion = roleMotion ?? typing ?? reminder ?? reaction ?? motions[name]
@@ -226,9 +237,11 @@ reminderSheet.onerror = () => {
 }
 reactionSheet.onload = () => {
   if (!role?.motions && reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+  heartSheetReady(reactionSheet)
 }
 reactionSheet.onerror = () => {
   if (reactionMotions[currentMotion]) playResting()
+  heartSheetReady(reactionSheet)
 }
 typingSheet.onload = () => {
   if (!role?.motions && currentMotion === 'typing') play(currentMotion, true, isReminderMotion)
@@ -237,9 +250,11 @@ sheet.src = '../assets/spritesheet.webp'
 reminderSheet.src = '../assets/reminder-sprites.webp'
 reactionSheet.src = '../assets/reaction-sprites.webp'
 typingSheet.src = '../assets/typing-sprites.webp'
-window.pet.onRole((visual) => {
+function applyVisual(visual, images) {
+  const interruptedHeart = pendingHeartSheet || !incomingHeart.hidden
   localActionGeneration++
   roleGeneration++
+  pendingHeartSheet = undefined
   pendingHeartId = undefined
   heartRetryAt = 0
   clearHeartFeedback()
@@ -250,28 +265,21 @@ window.pet.onRole((visual) => {
   dragMotion = undefined
   lastGesture = lastIdleMotion = undefined
   role = visual
-  roleSheets = new Map()
+  roleSheets = images
   roleEffects = visual.effects ? new Image() : undefined
   if (roleEffects) roleEffects.src = '../assets/roles/' + visual.id + '/effects.svg'
   document.title = visual.displayName
   canvas.setAttribute('aria-label', visual.displayName)
   clearTimeout(frameTimer)
   clearTimeout(idleTimer)
-  const generation = roleGeneration
-  for (const name of new Set(Object.values(visual.motions ?? {}).map((m) => m.sheet))) {
-    const image = new Image()
-    roleSheets.set(name, image)
-    image.onload = () => {
-      if (generation !== roleGeneration || visual.motions[currentMotion]?.sheet !== name) return
-      play(currentMotion, true, isReminderMotion)
-    }
-    image.onerror = () => {
-      if (generation === roleGeneration && visual.motions[currentMotion]?.sheet === name && currentMotion !== 'idle') play('idle', true)
-    }
-    image.src = roleAsset(visual, name)
-  }
+  // 使用已解码的同一张图集先画一帧；即使窗口还没显示，也不把旧角色留在画布上。
+  const idle = visual.motions?.idle
+  context.filter = 'none'
+  draw(idle ? images.get(idle.sheet) : sheet, idle?.row ?? 0, idle?.frames[0] ?? 0, idle?.effectFrames?.[0])
   playResting(true)
-})
+  if (interruptedHeart && isVisible) window.pet.incomingActionReady()
+}
+
 async function playLocalAction(action, ambient = false) {
   if ((ambient && !canStartIdleMotion()) || !isVisible || dragMotion || (isReminderMotion && !action.official) || (action.roleId && role?.id !== action.roleId)) return
   const generation = ++localActionGeneration
@@ -309,6 +317,12 @@ function clearIncomingHeart() {
   canvas.classList.remove('heart-received')
 }
 
+function heartSheetReady(image) {
+  if (pendingHeartSheet !== image) return
+  pendingHeartSheet = undefined
+  if (isVisible) window.pet.incomingActionReady()
+}
+
 let lastReceivedHeartId
 function canPlayIncomingAction() {
   return isVisible && pressedPointer === undefined && !dragMotion && !isReminderMotion && incomingHeart.hidden
@@ -323,15 +337,24 @@ window.pet.onIncomingHeart?.((attempt, id) => {
     window.pet.incomingActionResult(attempt, false)
     return
   }
+  const motion = role?.motions?.shy
+  const source = role?.motions ? roleSheets.get(motion?.sheet) : reactionSheet
+  // 图集仍在加载时不要把爱心标成播过；角色确实没提供害羞帧才只显示反馈。
+  if (source && !source.complete && !source.naturalWidth) {
+    pendingHeartSheet = source
+    window.pet.incomingActionResult(attempt, false)
+    return
+  }
   clearIncomingText()
   clearIncomingHeart()
   void canvas.offsetWidth // Restart only the small fallback motion on repeated hearts.
   incomingHeart.hidden = false
-  const motion = role?.motions?.loveYou
-  const source = role?.motions ? roleSheets.get(motion?.sheet) : reactionSheet
-  if (source?.naturalWidth) play('loveYou', true, true)
+  if (source?.naturalWidth) play('shy', true, true)
   else canvas.classList.add('heart-received')
-  incomingHeartTimer = setTimeout(clearIncomingHeart, 1_400)
+  incomingHeartTimer = setTimeout(() => {
+    clearIncomingHeart()
+    if (isVisible && !isReminderMotion) window.pet.incomingActionReady()
+  }, 1_400)
   lastReceivedHeartId = id
   window.pet.incomingActionResult(attempt, true)
 })
@@ -340,7 +363,27 @@ function clearIncomingText() {
   clearTimeout(incomingTextTimer)
   if (incomingText) incomingText.hidden = true
   canvas.classList.remove('text-received')
+  canvas.classList.remove('confirmation-received')
+  if (incomingText) {
+    incomingText.textContent = '···'
+    incomingText.ariaLabel = '收到新消息'
+  }
 }
+
+window.pet.onIncomingConfirmation?.((attempt) => {
+  if (!canPlayIncomingAction() || isTyping) {
+    window.pet.incomingActionResult(attempt, false)
+    return
+  }
+  clearIncomingText()
+  void canvas.offsetWidth
+  incomingText.textContent = '收到啦'
+  incomingText.ariaLabel = '对方已确认提醒'
+  incomingText.hidden = false
+  canvas.classList.add('confirmation-received')
+  incomingTextTimer = setTimeout(clearIncomingText, 1_400)
+  window.pet.incomingActionResult(attempt, true)
+})
 
 window.pet.onIncomingText?.((attempt) => {
   if (!canPlayIncomingAction() || isTyping) {

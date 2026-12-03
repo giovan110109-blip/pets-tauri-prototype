@@ -31,6 +31,15 @@
           </div>
         </form>
         <p id="status" role="status" hidden></p>
+        <form id="bio-form" hidden>
+          <label for="bio">个人简介</label>
+          <textarea id="bio" name="bio" rows="3" maxlength="240" placeholder="写一段简介，好友和同群成员可见" disabled></textarea>
+          <div class="field-row bio-actions">
+            <span id="bio-length" aria-hidden="true">0 / 120</span>
+            <button id="save-bio" class="primary" type="submit" disabled>保存简介</button>
+          </div>
+          <p id="bio-status" role="status" hidden></p>
+        </form>
       </section>
       <section class="profile-section" aria-labelledby="security">
         <h2 id="security">账号安全</h2>

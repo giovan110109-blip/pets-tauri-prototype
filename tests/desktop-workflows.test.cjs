@@ -18,10 +18,13 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   })
   const windows = [], handlers = new Map()
   const incomingActions = []
+  let delayRole
+  let finishRole
   let finishIncomingAction
   let tray, friends = [], dialogCalls = [], rendered = [], chatModes = []
   const aid = 'a'.repeat(24), bid = 'b'.repeat(24), cid = 'c'.repeat(24)
   const owner = { id: aid, username: 'fixture-owner', nickname: '测试用户', roleId: 'jingjing' }
+  let currentAccount = owner
   const makeFriend = (id, nickname) => ({
     id: aid + ':' + id, conversationId: 'pet-friends:' + aid + ':' + id,
     status: 'active', canSend: true, peer: { id, nickname },
@@ -33,8 +36,14 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
       this.webContents = Object.assign(new EventEmitter(), {
         mainFrame: {}, isDestroyed: () => false, isLoadingMainFrame: () => false, setWindowOpenHandler() {},
         send: (name, ...args) => {
-          if (name === 'pet:check-role') queueMicrotask(() => listeners.emit('pet:role-checked', this.event(), args[0], true))
-          if (name === 'pet:role') rendered.push(args[0].id)
+          if (name === 'pet:check-role') {
+            const finish = (ok = true) => {
+              if (ok && args[2]) rendered.push(args[1].id)
+              listeners.emit('pet:role-checked', this.event(), args[0], ok)
+            }
+            if (delayRole && args[2]) finishRole = finish
+            else queueMicrotask(finish)
+          }
           if (name === 'pet:chat-mode') chatModes.push(args[0])
           if (name === 'pet:incoming-text' || name === 'pet:incoming-heart') incomingActions.push([name, args[0]])
         },
@@ -70,6 +79,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   const chat = {
     friends: async () => ({ ok: true, data: { friendships: friends, requests: [] } }),
     send: async (d) => { sent.push(d); return cooldownResult ?? { ok: true, data: { ...d } } },
+    socialCapabilities: async () => ({ ok: false }),
     refresh() {}, resume() {}, pause() {}, accessChanged() {},
   }
   const electron = {
@@ -93,9 +103,13 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   const { createTextMessageNudge, chatActionsForPoll, chatActionTimeLeft, createReceivedHeartQueue } = compileHelper('pet-chat')
   const substitutes = {
     electron,
-    './account-session': { createAccountSession: () => ({
-      getToken: () => 'fixture-token', getAccount: () => owner, verify: async () => {}, dispose() {},
+    './account-session': { createAccountSession: (_file, changed) => ({
+      getToken: () => currentAccount ? 'fixture-token' : undefined,
+      getAccount: () => currentAccount, verify: async () => {}, dispose() {},
+      logout: () => { currentAccount = undefined; changed() },
+      login: async () => { currentAccount = owner; changed(); return true },
     }) },
+    './pet-lifecycle': { createPetLifecycle: () => ({ start: async () => false, stop() {}, menuItems: () => [] }) },
     './official-actions': { createOfficialActions: () => ({ reportRole: async () => {}, clear() {} }) },
     './updates': { createWindowsUpdater: () => ({ menu() {}, dispose() {}, accessChanged() {} }) },
     './typing': { watchTyping: () => () => {} },
@@ -131,8 +145,21 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   await wait()
   const chooser = windows.find((w) => w.name === 'role-picker.html')
   assert.equal(handlers.get('pet:roles-list')(chooser.event()).length, 3)
-  await handlers.get('pet:roles-select')(chooser.event(), 'xingjiuqi')
+  delayRole = true
+  const pendingRole = handlers.get('pet:roles-select')(chooser.event(), 'xingjiuqi')
+  assert.equal(rendered.at(-1), 'jingjing')
+  assert.equal(handlers.get('pet:roles-list')(chooser.event()).find((entry) => entry.selected).id, 'jingjing')
+  assert.ok(tray.menu.some((item) => item.label === '隐藏婧婧'))
+  finishRole(false)
+  await assert.rejects(pendingRole, /未能切换/)
+  assert.equal(rendered.at(-1), 'jingjing')
+  const validRole = handlers.get('pet:roles-select')(chooser.event(), 'xingjiuqi')
+  finishRole()
+  await validRole
+  delayRole = false
   assert.equal(rendered.at(-1), 'xingjiuqi')
+  assert.equal(handlers.get('pet:roles-list')(chooser.event()).find((entry) => entry.selected).id, 'xingjiuqi')
+  assert.ok(tray.menu.some((item) => item.label === '隐藏醒酒器'))
   const pet = windows.find((w) => w.name === 'pet.html')
   listeners.emit('pet:chat-open', pet.event())
   await wait()
@@ -148,7 +175,8 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
 
   const bubble = windows.find((w) => w.name === 'bubble.html')
   incoming([message(bid, 'reminder', { preset: 'water' })])
-  incoming([message(cid, 'heart')])
+  // Cursor-only hearts arrive through the same recent-heart lane after client authorization.
+  chatOptions.onPoll({ messages: [], recentHearts: [message(cid, 'heart')], unread: false, serverTime: now })
   assert.equal(bubble.isVisible(), true)
   assert.deepEqual(incomingActions.at(-1), ['pet:incoming-heart', 2])
   const played = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).accounts[aid].chatActions ?? []
@@ -207,6 +235,23 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     reopened = windows.findLast((window) => window.name === 'chat.html')
     assert.equal(chatModes.at(-1), view)
   }
+  const features = ['桌宠聊天', '角色选择…', '动作']
+  const labels = () => tray.menu.map((item) => item.label)
+  assert.ok(features.every((label) => labels().includes(label)))
+  const staleMenu = tray.menu
+  staleMenu.find((item) => item.label?.startsWith('账号 · ')).submenu.find((item) => item.label === '退出登录').click()
+  assert.ok(features.every((label) => !labels().includes(label)))
+  const beforeGuestClick = windows.length
+  staleMenu.find((item) => item.label === '角色选择…').click()
+  staleMenu.find((item) => item.label === '动作').submenu.find((item) => item.label === '打开动作库…').click()
+  staleMenu.find((item) => item.label === '桌宠聊天').click()
+  assert.equal(windows.length, beforeGuestClick, 'old native menu items cannot reopen gated windows')
+  tray.menu.find((item) => item.label === '登录桌宠账号…').click()
+  await wait()
+  const loginWindow = windows.findLast((window) => window.name === 'account.html')
+  assert.equal((await handlers.get('pet:login')(loginWindow.event(), 'fixture', 'fixture-password')).ok, true)
+  assert.ok(features.every((label) => labels().includes(label)), 'logged-in features return immediately')
+
   app.emit('before-quit')
 
 })

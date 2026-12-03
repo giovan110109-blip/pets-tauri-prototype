@@ -1,5 +1,7 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join } from 'node:path'
+import { createPetLifecycle, type PetLifecycle } from './pet-lifecycle'
+import { isPhotoRoleFrame, isSocialPose, readSocialPhoto, socialRole, type SocialRecord } from './pet-social-contract'
 import {
   app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, Tray,
   type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Point, type Rectangle,
@@ -9,7 +11,7 @@ import { fetchReminderConfig, readReminderConfig, ReminderAccessError, type Remi
 import { chatPresets, createPetChat, isChatMessageId, isGroupChatId, chatActionsForPoll, createTextMessageNudge, createReceivedHeartQueue, chatActionTimeLeft, type ChatMessage, type ChatSend } from './pet-chat'
 import type { PetMotion } from './preload'
 import { AuthError, createAccountSession } from './account-session'
-import type { RoleVisual } from './roles'
+import { DEFAULT_ROLE, type RoleVisual } from './roles'
 import { RoleLibrary, readWebpDimensions } from './role-library'
 import { createOfficialActions } from './official-actions'
 import { LocalActionLibrary, type LocalActionSummary, type LocalActionVisual } from './local-actions'
@@ -19,6 +21,7 @@ import { resolveBackendConfig } from './backend-config'
 import { createChatAvatarCache } from './chat-avatar-cache'
 import { createChatDataCache } from './chat-data-cache'
 import { readProfileAvatar } from './profile-avatar'
+import { fetchPetPresence, presenceScope } from './pet-presence'
 import { createPublicAssets, publicActionLocalId } from './public-assets'
 
 const root = join(__dirname, '..')
@@ -31,10 +34,13 @@ const { displayName } = JSON.parse(readFileSync(join(root, 'assets', 'pet.json')
 type AccountState = { shown: string[]; reminderConfig?: ReminderConfig; chatActions?: string[] }
 type State = AccountState & { position?: Point }
 const safeStrings = (value: unknown): string[] => Array.isArray(value) ? value.filter((x) => typeof x === 'string').slice(-12_000) : []
-type DesktopNotice = Notice & { fromChat?: boolean; official?: boolean; action?: ChatMessage['reminderAction'] }
+type DesktopNotice = Notice & { fromChat?: boolean; official?: boolean; action?: ChatMessage['reminderAction']; confirmConversation?: string }
 type ChatMode = 'contacts' | 'heart'
 const isConversationId = (value: unknown): value is string => typeof value === 'string' &&
   (/^(?:[a-f0-9]{24}:jingjing|pet-friends:[a-f0-9]{24}:[a-f0-9]{24})$/.test(value) || isGroupChatId(value))
+const isPrivateConversation = (value: unknown): value is string => isConversationId(value) && !isGroupChatId(value)
+const isSocialClientId = (value: unknown): value is string => typeof value === 'string' &&
+  /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
 const isFriendshipId = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{24}:[a-f0-9]{24}$/.test(value)
 const isQuickReminderId = (value: unknown): value is string => typeof value === 'string' && /^[a-z0-9][a-z0-9-]{0,63}$/.test(value)
 const isFriendCode = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{16}$/i.test(value)
@@ -72,13 +78,17 @@ if (!backend) {
   app.quit()
 } else {
   const { origin } = backend
-  app.whenReady().then(() => start(origin)).catch((error: unknown) => {
+  app.whenReady().then(async () => {
+    const lifecycle = createPetLifecycle(app)
+    if (await lifecycle.start()) return
+    start(origin, lifecycle)
+  }).catch((error: unknown) => {
     console.error(error)
     app.quit()
   })
 }
 
-function start(origin: string) {
+function start(origin: string, lifecycle: PetLifecycle) {
   app.dock?.hide()
   app.setAppUserModelId('com.giovan.glasses-pet')
 
@@ -216,6 +226,11 @@ function start(origin: string) {
   let typing = false
   let drag: Drag | undefined
   let dismissTimer: ReturnType<typeof setTimeout> | undefined
+  let visitorWindow: BrowserWindow | undefined
+  let visitorTimer: ReturnType<typeof setTimeout> | undefined
+  let socialCheckedAt = 0
+  let socialAvailable: boolean | undefined
+  let socialPoll: Promise<void> | undefined
   let chatWindow: BrowserWindow | undefined
   let chatMode: ChatMode | undefined
   // null means the legacy single conversation is visible; undefined means directory/contacts.
@@ -228,7 +243,9 @@ function start(origin: string) {
   let menuActions: LocalActionSummary[] = []
   let queuedLocalAction: LocalActionVisual | undefined
   let roleOperation = false
-  let roleCheck: { id: string; finish: (ok: boolean) => void } | undefined
+  let roleEpoch = 0
+  let rolePainted = false
+  let roleCheck: { id: string; activate: boolean; finish: (ok: boolean) => void } | undefined
   let loginRequest: AbortController | undefined
   let registerRequest: AbortController | undefined
   let registerAvatar: Awaited<ReturnType<typeof readProfileAvatar>> | undefined
@@ -250,8 +267,9 @@ function start(origin: string) {
   let petCanShowIncomingActions = false
   const textNudge = createTextMessageNudge()
   const receivedHearts = createReceivedHeartQueue()
+  const receivedConfirmations = createReceivedHeartQueue()
   let incomingAttempt = 0
-  let incomingAction: { attempt: number; heartId?: string; timer: ReturnType<typeof setTimeout>; started: boolean } | undefined
+  let incomingAction: { attempt: number; heartId?: string; confirmationId?: string; timer: ReturnType<typeof setTimeout>; started: boolean } | undefined
   const chat = createPetChat({
     origin,
     cache: chatCache,
@@ -270,10 +288,41 @@ function start(origin: string) {
     onPoll: (data) => {
       textNudge.receive(data)
       if (chatWindow?.isVisible()) {
-        if (data.messages.length) chatWindow.webContents.send('pet:chat-messages', data.messages)
+        const displayed = new Map(data.messages.map((row) => [row.id, row]))
+        for (const row of data.sync?.messages ?? []) displayed.set(row.id, row)
+        if (displayed.size) chatWindow.webContents.send('pet:chat-messages', [...displayed.values()])
+        if (data.sync?.reset) chatWindow.webContents.send('pet:chat-sync-reset')
         if (data.conversations || data.incomingRequests) {
           chatWindow.webContents.send('pet:chat-conversations', data.conversations ?? [], data.incomingRequests ?? [])
         }
+      }
+      const confirmations = data.recentConfirmations ?? []
+      if (confirmations.length && chatWindow?.isVisible()) chatWindow.webContents.send('pet:chat-confirmations', confirmations)
+      const quietConfirmations: string[] = []
+      let mayAnimateConfirmation = petCanShowIncomingActions && pet.isVisible() && !pet.webContents.isLoadingMainFrame() &&
+        !drag && !typing && !active && !incomingAction && !receivedHearts.next()
+      for (const row of confirmations) {
+        if (row.sender !== 'pet' || row.kind !== 'reminder' || !row.confirmedAt || state.chatActions?.includes(row.id)) continue
+        const remaining = chatActionTimeLeft(row.confirmedAt, data.serverTime)
+        if (remaining <= 0) continue
+        // 忙碌、隐藏或同批多条时只更新卡片，不留一串待播动作。
+        if (mayAnimateConfirmation) {
+          receivedConfirmations.enqueue(row.id, Date.now() + Math.min(remaining, 1_600))
+          mayAnimateConfirmation = false
+        } else quietConfirmations.push(row.id)
+      }
+      if (quietConfirmations.length) recordChatActions(quietConfirmations)
+      // 另一台电脑先确认时，当前电脑气泡不再保留可点击的回执。
+      for (const row of confirmations) {
+        if (!row.confirmedAt || row.sender !== 'admin') continue
+        for (let index = queue.length - 1; index >= 0; index--) {
+          if (queue[index].confirmConversation === row.conversationId && queue[index].reminder.id === row.id) queue.splice(index, 1)
+        }
+        if (active?.confirmConversation === row.conversationId && active?.reminder.id === row.id) dismiss()
+      }
+      if (data.sync?.social || data.sync?.reset || data.messages.some((row) => row.social) ||
+          (!data.sync && Date.now() - socialCheckedAt >= 60_000) || !socialCheckedAt) {
+        void syncSocial(Boolean(data.sync?.social || data.messages.some((row) => row.social)))
       }
       queueChatActions(chatActionsForPoll(data), data.serverTime)
     },
@@ -284,6 +333,69 @@ function start(origin: string) {
     showNext()
   }
 
+  function closeVisitor() {
+    clearTimeout(visitorTimer)
+    const current = visitorWindow
+    visitorWindow = undefined
+    if (current && !current.isDestroyed()) current.destroy()
+  }
+
+  function showVisit(item: SocialRecord, phase: 'enter' | 'leave') {
+    if (quitting || visitorWindow || !pet.isVisible() || drag || typing || active) return false
+    const pos = pet.getBounds()
+    const area = screen.getDisplayMatching(pos).workArea
+    const targetX = Math.round(pos.x + pos.width / 2 - area.x)
+    const targetY = Math.round(pos.y + pos.height - area.y - 7)
+    const window = new BrowserWindow({
+      ...windowOptions, ...area, focusable: false, movable: false, resizable: false, acceptFirstMouse: false,
+    })
+    visitorWindow = window
+    configureMacOverlay(window, 0)
+    window.setIgnoreMouseEvents(true)
+    window.webContents.on('will-navigate', (event) => event.preventDefault())
+    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    window.webContents.once('did-finish-load', () => {
+      if (visitorWindow !== window || !pet.isVisible() || quitting) { if (visitorWindow === window) closeVisitor(); return }
+      window.webContents.send('pet:social-visit', { id: item.id, roleId: socialRole(item.roleId), phase, targetX, targetY })
+      window.showInactive()
+    })
+    window.on('closed', () => {
+      if (visitorWindow === window) {
+        visitorWindow = undefined
+        clearTimeout(visitorTimer)
+      }
+    })
+    visitorTimer = setTimeout(() => { if (visitorWindow === window) closeVisitor() }, 5_000)
+    void window.loadFile(join(root, 'ui', 'pet-visitor.html')).catch(() => { if (visitorWindow === window) closeVisitor() })
+    return true
+  }
+
+  async function syncSocial(force = false) {
+    if (socialPoll || !session.getToken() || quitting) return
+    if (!force && socialCheckedAt && Date.now() - socialCheckedAt < 60_000) return
+    const token = session.getToken()
+    socialCheckedAt = Date.now()
+    const run = (async () => {
+      if (socialAvailable !== true) {
+        const capability = await chat.socialCapabilities()
+        if (token !== session.getToken()) return
+        socialAvailable = capability.ok && capability.data.version === 1
+        if (!socialAvailable) return
+      }
+      if (chatWindow?.isVisible()) chatWindow.webContents.send('pet:social-changed')
+      const recent = await chat.socialRecent()
+      if (token !== session.getToken() || !recent.ok || !Array.isArray(recent.data.items)) return
+      for (const item of recent.data.items) {
+        if (item.type !== 'visit' || item.mine || !isChatMessageId(item.id) || state.chatActions?.includes(item.id)) continue
+        recordChatAction(item.id)
+        // 不积压访客动画；看过或忙时跳过的访客都可从卡片手动播放。
+        if (chatActionTimeLeft(item.createdAt, Date.now()) > 0) showVisit(item, 'enter')
+      }
+    })().finally(() => { if (socialPoll === run) socialPoll = undefined })
+    socialPoll = run
+    return run
+  }
+
   function profileChanged() {
     if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible())
     if (chatWindow && !chatWindow.isDestroyed()) chatWindow.webContents.send('pet:profile-changed')
@@ -291,12 +403,15 @@ function start(origin: string) {
 
   function accountChanged() {
     profileWindow?.close()
+    closeVisitor()
+    socialCheckedAt = 0
+    socialAvailable = undefined
+    socialPoll = undefined
     save()
     officialScope.abort()
     officialScope = new AbortController()
     official.clear()
     selectAccount(session.getAccount()?.id)
-    role = roles.current(session.getAccount())
     queuedLocalAction = undefined
     menuActions = []
     void refreshActions()
@@ -309,6 +424,7 @@ function start(origin: string) {
     clearTimeout(incomingAction?.timer)
     incomingAction = undefined
     receivedHearts.clear()
+    receivedConfirmations.clear()
     textNudge.clear()
     active = undefined
     drag = undefined
@@ -320,15 +436,13 @@ function start(origin: string) {
     roleCheck?.finish(false)
     chat.accessChanged()
     updates.accessChanged()
-    const candidate = role
-    void verifyRoleVisual(candidate).then((ok) => {
-      if (role === candidate && !pet.isDestroyed()) applyRole(ok ? candidate : roles.fallback(session.getAccount()))
-    })
+    if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible())
+    void restoreAccountRole()
     void syncReminders(true)
   }
 
   function openRolePicker() {
-    if (quitting) return
+    if (quitting || !session.getAccount()) return
     if (rolePicker) { rolePicker.focus(); return }
     const window = new BrowserWindow({
       ...windowOptions, width: 414, height: 500, transparent: true, hasShadow: false, backgroundColor: '#00000000',
@@ -343,33 +457,55 @@ function start(origin: string) {
     void window.loadFile(join(root, 'ui', 'role-picker.html')).catch(() => window.destroy())
   }
 
-  function verifyRoleVisual(visual: RoleVisual): Promise<boolean> {
-    if (pet.isDestroyed() || pet.webContents.isLoadingMainFrame()) return Promise.resolve(false)
+  function verifyRoleVisual(visual: RoleVisual, activate = false): Promise<boolean> {
+    if (pet.isDestroyed() || pet.webContents.isLoadingMainFrame() || (!activate && roleCheck?.activate)) return Promise.resolve(false)
     roleCheck?.finish(false)
     return new Promise((resolve) => {
       const id = crypto.randomUUID()
       const timer = setTimeout(() => finish(false), 7000)
       function finish(ok: boolean) {
         clearTimeout(timer)
-        if (roleCheck?.id === id) roleCheck = undefined
+        if (roleCheck?.id === id) {
+          roleCheck = undefined
+          if (!ok && !pet.isDestroyed() && !pet.webContents.isLoadingMainFrame()) pet.webContents.send('pet:cancel-role-check', id)
+        }
         resolve(ok)
       }
-      roleCheck = { id, finish }
-      pet.webContents.send('pet:check-role', id, visual)
+      roleCheck = { id, activate, finish }
+      pet.webContents.send('pet:check-role', id, visual, activate)
     })
+  }
+
+  async function showRole(visual: RoleVisual, epoch: number) {
+    if (epoch !== roleEpoch || !await verifyRoleVisual(visual, true) || epoch !== roleEpoch || pet.isDestroyed()) return false
+    applyRole(visual)
+    return true
+  }
+
+  async function restoreAccountRole() {
+    const epoch = ++roleEpoch
+    const account = session.getAccount()
+    const wanted = roles.current(account)
+    if (await showRole(wanted, epoch) || epoch !== roleEpoch || pet.isDestroyed() || pet.webContents.isLoadingMainFrame()) return
+    const fallback = roles.fallback(account)
+    if (fallback.id !== wanted.id && await showRole(fallback, epoch)) return
+    if (!rolePainted && wanted.id !== DEFAULT_ROLE.id) await showRole(DEFAULT_ROLE, epoch)
   }
 
   function applyRole(visual: RoleVisual) {
     role = visual
+    rolePainted = true
+    petCanShowIncomingActions = true
     const token = session.getToken()
     if (token) void official.reportRole(token, visual.id, officialScope.signal)
     queuedLocalAction = undefined
     menuActions = []
     void refreshActions()
     if (pet.isDestroyed()) return
-    pet.webContents.send('pet:role', role)
     if (active) playNoticeMotion(active)
     syncPetVisibility(pet.isVisible())
+    if (rolePicker && !rolePicker.isDestroyed()) rolePicker.webContents.send('pet:role-current-changed')
+    showNext()
   }
 
   async function refreshActions() {
@@ -381,7 +517,7 @@ function start(origin: string) {
   }
 
   function openActionLibrary(id = role.id) {
-    if (quitting) return
+    if (quitting || !session.getAccount()) return
     if (actionsWindow && actionsTarget?.id === id) { actionsWindow.focus(); return }
     let target
     try { target = roles.candidate(id) } catch { return }
@@ -403,10 +539,12 @@ function start(origin: string) {
   }
 
   async function requestLocalAction(id: string) {
+    const accountId = session.getAccount()?.id
+    if (!accountId) return
     const idOfRole = role.id
     try {
       const visual = await actions.load(idOfRole, id)
-      if (role.id !== idOfRole || quitting || !visual) return
+      if (session.getAccount()?.id !== accountId || role.id !== idOfRole || quitting || !visual) return
       queuedLocalAction = visual
       showNext()
     } catch {
@@ -441,7 +579,7 @@ function start(origin: string) {
       if (url) avatarSrc = await avatars.get(account.id, 'pet', url.href, '__profile__')
     }
     if (expectedToken !== session.getToken()) return { ok: false, message: '账号已切换，请重新打开个人资料。' } as const
-    return { ok: true, username: account.username, nickname: account.nickname ?? '', avatarSrc } as const
+    return { ok: true, username: account.username, nickname: account.nickname ?? '', bio: account.bio ?? '', avatarSrc } as const
   }
 
   function openAccount() {
@@ -483,31 +621,37 @@ function start(origin: string) {
     pet.webContents.send('pet:chat-unread', visible && chatUnread)
   }
 
-  function recordChatAction(id: string) {
-    state.chatActions = [...(state.chatActions ?? []).slice(-255), id]
+  function recordChatActions(ids: string[]) {
+    state.chatActions = [...new Set([...(state.chatActions ?? []), ...ids])].slice(-256)
     save()
   }
+
+  function recordChatAction(id: string) { recordChatActions([id]) }
 
   function playChatAction(message: ChatMessage, serverTime: number) {
     if (state.chatActions?.includes(message.id) || (active?.fromChat && active.reminder.id === message.id) ||
         queue.some((item) => item.fromChat && item.reminder.id === message.id)) return
+    if (message.kind === 'reminder' && message.confirmedAt) return
     const expiresAt = Date.now() + chatActionTimeLeft(message.createdAt, serverTime)
     if (message.kind === 'heart') {
       receivedHearts.enqueue(message.id, expiresAt)
     } else {
       const preset = message.preset && Object.hasOwn(chatPresets, message.preset) ? message.preset : undefined
+      const knock = message.interaction === 'knock'
       const text = message.reminderId && typeof message.text === 'string' ? message.text.trim().slice(0, 150) : ''
-      if (!preset && !text) return
+      if (!preset && !text && !knock) return
       const now = new Date()
       const title = message.senderName || '对方'
       queue.push({
-        fromChat: true, expiresAt, official: !preset, action: message.reminderAction,
+        fromChat: true, expiresAt, official: !preset && !knock, action: message.reminderAction,
+        confirmConversation: message.kind === 'reminder' && !message.confirmedAt &&
+          isConversationId(message.conversationId) && !isGroupChatId(message.conversationId) ? message.conversationId : undefined,
         reminder: {
           id: message.id,
-          motion: preset ?? 'wave',
+          motion: knock ? 'lookAround' : preset ?? 'wave',
           time: formatTime(now.getHours(), now.getMinutes()),
           title,
-          body: `${title} 提醒你${preset ? chatPresets[preset] : '：' + text}`,
+          body: knock ? `${title} 敲敲你` : `${title} 提醒你${preset ? chatPresets[preset] : '：' + text}`,
         },
       })
     }
@@ -553,16 +697,22 @@ function start(origin: string) {
   function showIncomingAction() {
     if (!petCanShowIncomingActions || pet.isDestroyed() || !pet.isVisible() || drag || pet.webContents.isLoadingMainFrame()) return
     const heartId = receivedHearts.next()
-    if (!heartId && (typing || !textNudge.ready())) return
+    const confirmationId = !heartId && !typing ? receivedConfirmations.next() : undefined
+    if (!heartId && !confirmationId && (typing || !textNudge.ready())) return
     const attempt = ++incomingAttempt
     const timer = setTimeout(() => {
       if (incomingAction?.attempt !== attempt) return
       const { started } = incomingAction
       incomingAction = undefined
+      if (!started && confirmationId) {
+        receivedConfirmations.remove(confirmationId)
+        recordChatAction(confirmationId)
+      }
       if (started) showNext()
     }, 1_600)
-    incomingAction = { attempt, heartId, timer, started: false }
+    incomingAction = { attempt, heartId, confirmationId, timer, started: false }
     if (heartId) pet.webContents.send('pet:incoming-heart', attempt, heartId)
+    else if (confirmationId) pet.webContents.send('pet:incoming-confirmation', attempt, confirmationId)
     else pet.webContents.send('pet:incoming-text', attempt)
   }
 
@@ -588,7 +738,7 @@ function start(origin: string) {
     }
     active = queue.splice(next, 1)[0]
     placeBubble()
-    bubble.webContents.send('pet:reminder', active.reminder)
+    bubble.webContents.send('pet:reminder', active.reminder, active.confirmConversation ? active.reminder.id : undefined)
     bubble.showInactive()
     bubble.moveTop() // 保持弹窗在桌宠和聊天窗口上方，不抢键盘焦点。
     if (active.fromChat) recordChatAction(active.reminder.id)
@@ -624,6 +774,16 @@ function start(origin: string) {
   void bubble.loadFile(join(root, 'ui', 'bubble.html'))
   ipcMain.on('pet:dismiss', (event) => {
     if (event.sender === bubble.webContents && event.senderFrame === bubble.webContents.mainFrame) dismiss()
+  })
+  ipcMain.handle('pet:bubble-confirm', async (event, id: unknown) => {
+    const notice = active
+    if (!fromWindow(event, bubble) || !notice?.confirmConversation || notice.reminder.id !== id || !isChatMessageId(id)) return invalidChatRequest
+    const result = await chat.confirmReminder(id, notice.confirmConversation)
+    if (result.ok) {
+      if (chatWindow?.isVisible()) chatWindow.webContents.send('pet:chat-confirmations', [result.data])
+      if (active === notice) dismiss()
+    }
+    return result
   })
   ipcMain.on('pet:bubble-height', (event, height: unknown) => {
     if (event.sender !== bubble.webContents || event.senderFrame !== bubble.webContents.mainFrame ||
@@ -703,12 +863,19 @@ function start(origin: string) {
     if (!started) {
       clearTimeout(action.timer)
       incomingAction = undefined
+      if (action.confirmationId) {
+        receivedConfirmations.remove(action.confirmationId)
+        recordChatAction(action.confirmationId)
+      }
       return
     }
     action.started = true
     if (action.heartId) {
       receivedHearts.remove(action.heartId)
       recordChatAction(action.heartId)
+    } else if (action.confirmationId) {
+      receivedConfirmations.remove(action.confirmationId)
+      recordChatAction(action.confirmationId)
     } else textNudge.started()
   })
   ipcMain.on('pet:incoming-action-ready', (event) => {
@@ -733,7 +900,7 @@ function start(origin: string) {
   })
   ipcMain.on('pet:roles-close', (event) => { if (fromWindow(event, rolePicker)) rolePicker?.close() })
   ipcMain.handle('pet:roles-list', (event) =>
-    fromWindow(event, rolePicker) ? roles.list(session.getAccount()) : [])
+    fromWindow(event, rolePicker) ? roles.list(session.getAccount(), rolePainted ? role.id : '') : [])
   ipcMain.handle('pet:roles-preview', (event, id: unknown) => {
     if (!fromWindow(event, rolePicker) || typeof id !== 'string') throw new Error('无效的角色预览请求')
     return roles.candidate(id)
@@ -744,9 +911,11 @@ function start(origin: string) {
     roleOperation = true
     try {
       const visual = roles.candidate(id)
-      if (!await verifyRoleVisual(visual)) throw new Error('角色图集无法加载，已保留当前角色')
-      if (session.getAccount()?.id !== account?.id || !fromWindow(event, rolePicker)) return
-      applyRole(roles.select(id, account))
+      const epoch = ++roleEpoch
+      if (!await showRole(visual, epoch)) throw new Error('角色未能切换，请重试')
+      if (epoch !== roleEpoch || session.getAccount()?.id !== account?.id) return
+      try { roles.select(id, account, visual) }
+      catch { throw new Error('角色已切换，但未能保存下次启动的选择') }
     } finally { roleOperation = false }
   })
   async function cachePublicRole(entry: Awaited<ReturnType<typeof publicAssets.manifest>>) {
@@ -974,6 +1143,17 @@ function start(origin: string) {
     catch (error) { return profileError(error) }
     finally { profileBusy = false }
   })
+  ipcMain.handle('pet:profile-bio', async (event, value: unknown) => {
+    const token = session.getToken()
+    if (!fromWindow(event, profileWindow) || !token || profileBusy) return badProfile
+    if (typeof value !== 'string' || [...value.trim()].length > 120 || Buffer.byteLength(value) > 960) {
+      return { ok: false, message: '简介不能超过 120 个字符。' }
+    }
+    profileBusy = true
+    try { await session.saveBio(value.trim()); return await profileView(token) }
+    catch (error) { return profileError(error) }
+    finally { profileBusy = false }
+  })
   ipcMain.handle('pet:profile-avatar', async (event) => {
     const token = session.getToken()
     const window = profileWindow
@@ -1026,11 +1206,126 @@ function start(origin: string) {
       chatCache.save()
     }
   })
+  ipcMain.on('pet:social-visit-done', (event) => {
+    if (fromWindow(event, visitorWindow)) closeVisitor()
+  })
+  ipcMain.handle('pet:social-capabilities', async (event) => {
+    if (!fromWindow(event, chatWindow)) return invalidChatRequest
+    const token = session.getToken()
+    const result = await chat.socialCapabilities()
+    if (token !== session.getToken()) return invalidChatRequest
+    if (result.ok) socialAvailable = result.data.version === 1
+    return result
+  })
+  ipcMain.handle('pet:social-list', (event, conversationId: unknown, before: unknown) =>
+    fromWindow(event, chatWindow) && isPrivateConversation(conversationId) && (before === undefined || isChatMessageId(before))
+      ? chat.socialList(conversationId, before) : invalidChatRequest)
+  ipcMain.handle('pet:social-record', (event, conversationId: unknown, id: unknown) =>
+    fromWindow(event, chatWindow) && isPrivateConversation(conversationId) && isChatMessageId(id)
+      ? chat.socialRecord(conversationId, id) : invalidChatRequest)
+  ipcMain.handle('pet:social-send-visit', async (event, conversationId: unknown, clientId: unknown) => {
+    if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isSocialClientId(clientId)) return invalidChatRequest
+    const token = session.getToken()
+    const receipt = await chat.socialVisit(conversationId, clientId, socialRole(role.id))
+    if (receipt.ok && token === session.getToken() && isChatMessageId(receipt.data.id) && !state.chatActions?.includes(receipt.data.id)) {
+      recordChatAction(receipt.data.id)
+      showVisit(receipt.data, 'leave')
+    }
+    return receipt
+  })
+  const isShareableRole = (id: string) => id === 'xingjiuqi' || id === 'chibi-glasses' || id === 'jingjing'
+  let photoPreview: { id: string; visual: RoleVisual; token: string; pose: string } | undefined
+  ipcMain.handle('pet:social-photo-preview', (event, pose: unknown) => {
+    const token = session.getToken()
+    if (!fromWindow(event, chatWindow) || !token || !rolePainted || !isSocialPose(pose)) return invalidChatRequest
+    const visual = role
+    const id = crypto.randomUUID()
+    const basic = { ok: true, id, name: visual.displayName, roleId: visual.id, pose }
+    if (isShareableRole(visual.id)) {
+      photoPreview = { id, visual, token, pose }
+      return basic
+    }
+    const motion = visual.motions?.[pose]
+    if (!motion) return { ok: false, message: '当前角色没有这个表情，请选其他表情或待机。' }
+    const sheet = visual.assetUrls?.[motion.sheet]
+    if (!sheet || !visual.cellWidth || !visual.cellHeight) {
+      return { ok: false, message: '当前角色素材还没准备好，请稍后重试。' }
+    }
+    photoPreview = { id, visual, token, pose }
+    return { ...basic, sheet, width: visual.cellWidth, height: visual.cellHeight, row: motion.row,
+      column: motion.frames[pose === 'idle' ? 0 : Math.floor(motion.frames.length / 2)],
+      poses: ['idle', 'cheer', 'loveYou', 'shy'].filter((key) => visual.motions?.[key]) }
+  })
+  const confirmedPhotoRole = (id: unknown, pose: unknown, frame: unknown) => {
+    if (!photoPreview || id !== photoPreview.id || photoPreview.visual !== role ||
+        photoPreview.token !== session.getToken() || pose !== photoPreview.pose) return
+    if (isShareableRole(role.id)) return frame === undefined ? role.id : undefined
+    if (isPhotoRoleFrame(frame)) return 'local-custom'
+  }
+  const stalePhoto = { ok: false, message: '角色或预览已经变化，请重新预览再确认。' } as const
+  ipcMain.handle('pet:social-invite-photo', (event, conversationId: unknown, clientId: unknown, pose: unknown, previewId: unknown, frame: unknown) => {
+    if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isSocialClientId(clientId) || !isSocialPose(pose)) return invalidChatRequest
+    const roleId = confirmedPhotoRole(previewId, pose, frame)
+    return roleId ? chat.socialPhotoInvite(conversationId, clientId, roleId, pose, isPhotoRoleFrame(frame) ? frame : undefined) : stalePhoto
+  })
+  ipcMain.handle('pet:social-photo-respond', (event, conversationId: unknown, id: unknown, action: unknown, pose: unknown, previewId: unknown, frame: unknown) => {
+    if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isChatMessageId(id)) return invalidChatRequest
+    if (action === 'reject' || action === 'cancel') return chat.socialPhotoRespond(conversationId, id, action)
+    if (action !== 'accept' || !isSocialPose(pose)) return invalidChatRequest
+    const roleId = confirmedPhotoRole(previewId, pose, frame)
+    return roleId ? chat.socialPhotoRespond(conversationId, id, action, roleId, pose, isPhotoRoleFrame(frame) ? frame : undefined) : stalePhoto
+  })
+  ipcMain.handle('pet:social-play-visit', async (event, conversationId: unknown, id: unknown) => {
+    if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isChatMessageId(id)) return invalidChatRequest
+    const token = session.getToken()
+    const receipt = await chat.socialRecord(conversationId, id)
+    if (!receipt.ok) return receipt
+    if (token !== session.getToken() || receipt.data.type !== 'visit' || receipt.data.canReplay !== true) return invalidChatRequest
+    return showVisit(receipt.data, receipt.data.mine ? 'leave' : 'enter')
+      ? { ok: true } : { ok: false, message: '桌宠正在忙，请稍后再看。' }
+  })
+  ipcMain.handle('pet:social-save-photo', async (event, conversationId: unknown, id: unknown, content: unknown) => {
+    const owner = chatWindow
+    if (!owner || !fromWindow(event, owner) || !isPrivateConversation(conversationId) || !isChatMessageId(id)) return invalidChatRequest
+    const png = readSocialPhoto(content)
+    if (!png) return { ok: false, message: '预览图片无效，请重新生成。' }
+    const token = session.getToken()
+    try {
+      const receipt = await chat.socialRecord(conversationId, id)
+      if (!receipt.ok) return receipt
+      if (receipt.data.type !== 'photo' || receipt.data.status !== 'accepted' || receipt.data.canExport !== true ||
+          token !== session.getToken() || !fromWindow(event, owner)) return invalidChatRequest
+      const dest = await dialog.showSaveDialog(owner, { title: '保存双人合照', defaultPath: '醒酒器桌宠双人合照.png',
+        filters: [{ name: 'PNG 图片', extensions: ['png'] }] })
+      if (dest.canceled || !dest.filePath) return { ok: false, canceled: true }
+      if (!fromWindow(event, owner) || token !== session.getToken()) return invalidChatRequest
+      const staged = join(dirname(dest.filePath), '.pet-photo-' + crypto.randomUUID())
+      try {
+        writeFileSync(staged, png, { flag: 'wx', mode: 0o600 })
+        renameSync(staged, dest.filePath)
+      } finally { rmSync(staged, { force: true }) }
+      return { ok: true }
+    } catch { return { ok: false, message: '保存失败，请换个位置重试。' } }
+  })
   ipcMain.handle('pet:chat-quick-reminders', (event, conversationId: unknown) =>
     fromWindow(event, chatWindow) && (conversationId === undefined || (isConversationId(conversationId) && !isGroupChatId(conversationId)))
       ? chat.quickReminders(conversationId) : invalidChatRequest)
-  ipcMain.handle('pet:chat-friends', (event, fresh: unknown) =>
-    fromWindow(event, chatWindow) ? chat.friends(fresh === true) : invalidChatRequest)
+  ipcMain.handle('pet:chat-friends', async (event, fresh: unknown) => {
+    if (!fromWindow(event, chatWindow)) return invalidChatRequest
+    const selfId = session.getAccount()?.id
+    const token = session.getToken()
+    const result = await chat.friends(fresh === true)
+    if (token !== session.getToken()) return invalidChatRequest
+    return result.ok ? { ...result, data: { ...result.data, selfId } } : result
+  })
+  ipcMain.handle('pet:chat-presence', async (event, userIds: unknown, conversationId: unknown) => {
+    const owner = chatWindow
+    const token = session.getToken()
+    const scope = presenceScope(userIds, conversationId)
+    if (!owner?.isVisible() || !fromWindow(event, owner) || !token || !scope) return
+    const data = await fetchPetPresence(origin, token, scope).catch(() => undefined)
+    if (data && owner === chatWindow && token === session.getToken()) return data
+  })
   const validGroupMembers = (ids: unknown): ids is string[] => Array.isArray(ids) && ids.length >= 1 &&
     ids.length <= 19 && ids.every((id) => typeof id === 'string' && /^[a-f0-9]{24}$/.test(id)) && new Set(ids).size === ids.length
   ipcMain.handle('pet:chat-group-create', (event, name: unknown, ids: unknown) =>
@@ -1041,6 +1336,15 @@ function start(origin: string) {
       ? chat.addGroupMembers(id, ids) : invalidChatRequest)
   ipcMain.handle('pet:chat-group-leave', (event, id: unknown) =>
     fromWindow(event, chatWindow) && isGroupChatId(id) ? chat.leaveGroup(id) : invalidChatRequest)
+  ipcMain.handle('pet:chat-contact-profile', (event, userId: unknown, groupId: unknown) =>
+    fromWindow(event, chatWindow) && isChatMessageId(userId) && (groupId === undefined || isGroupChatId(groupId))
+      ? chat.contactProfile(userId, groupId) : invalidChatRequest)
+  ipcMain.handle('pet:chat-group-friend-request', (event, peerId: unknown, groupId: unknown) =>
+    fromWindow(event, chatWindow) && isChatMessageId(peerId) && isGroupChatId(groupId)
+      ? chat.groupFriendRequest(peerId, groupId) : invalidChatRequest)
+  ipcMain.handle('pet:chat-group-invitation-respond', (event, id: unknown, action: unknown) =>
+    fromWindow(event, chatWindow) && isChatMessageId(id) && (action === 'accept' || action === 'reject')
+      ? chat.respondGroupInvitation(id, action) : invalidChatRequest)
   ipcMain.handle('pet:chat-friend-lookup', (event, code: unknown) =>
     fromWindow(event, chatWindow) && isFriendCode(code) ? chat.friendLookup(code) : invalidChatRequest)
   ipcMain.handle('pet:chat-friend-request', (event, code: unknown) =>
@@ -1068,13 +1372,22 @@ function start(origin: string) {
     fromWindow(event, chatWindow) && chatWindow?.isFocused() && isChatMessageId(id) &&
       (conversationId === undefined || isConversationId(conversationId))
       ? chat.read(id, conversationId) : invalidChatRequest)
+  ipcMain.handle('pet:chat-confirm-reminder', async (event, id: unknown, conversationId: unknown) => {
+    if (!fromWindow(event, chatWindow) || !isChatMessageId(id) || !isConversationId(conversationId) || isGroupChatId(conversationId)) return invalidChatRequest
+    const notice = active
+    const result = await chat.confirmReminder(id, conversationId)
+    if (result.ok && active === notice && notice?.confirmConversation === conversationId && notice.reminder.id === id) dismiss()
+    return result
+  })
   ipcMain.handle('pet:chat-send', async (event, value: Partial<ChatSend> | null) => {
     const fromPet = fromWindow(event, pet)
     if ((!fromPet && !fromWindow(event, chatWindow)) || !value || typeof value.clientId !== 'string' ||
       !/^[a-f0-9-]{36}$/i.test(value.clientId) ||
       !(value.kind === 'heart' || (!fromPet && ((value.kind === 'text' && typeof value.text === 'string' &&
         value.text.trim().length > 0 && value.text.length <= 500) ||
-        (value.kind === 'reminder' && (isQuickReminderId(value.reminderId) || (typeof value.preset === 'string' && Object.hasOwn(chatPresets, value.preset)))))))) return invalidChatRequest
+        (value.kind === 'reminder' && (isQuickReminderId(value.reminderId) || (typeof value.preset === 'string' && Object.hasOwn(chatPresets, value.preset)))) ||
+        (value.kind === 'knock' && isConversationId(value.conversationId) && !isGroupChatId(value.conversationId) &&
+          value.text === undefined && value.preset === undefined && value.reminderId === undefined))))) return invalidChatRequest
     if (!session.getToken()) {
       openAccount()
       return { ok: false, message: '请先登录桌宠账号。' }
@@ -1101,8 +1414,14 @@ function start(origin: string) {
       }
     }
     if (isGroupChatId(conversationId) && value.kind !== 'text') return invalidChatRequest
+    const mentionIds = value.mentionIds
+    const ownId = session.getAccount()?.id
+    if (mentionIds !== undefined && (fromPet || !isGroupChatId(conversationId) || value.kind !== 'text' ||
+        !Array.isArray(mentionIds) || mentionIds.length < 1 || mentionIds.length > 5 ||
+        mentionIds.some((id) => typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id) || id === ownId) ||
+        new Set(mentionIds).size !== mentionIds.length)) return invalidChatRequest
     const result = await chat.send({ clientId: value.clientId, kind: value.kind, text: value.text, preset: value.preset,
-      conversationId, reminderId: value.kind === 'reminder' ? value.reminderId : undefined })
+      conversationId, reminderId: value.kind === 'reminder' ? value.reminderId : undefined, ...(mentionIds ? { mentionIds } : {}) })
     if (fromPet && token === session.getToken() && !quitting && !pet.isDestroyed()) {
       if (!result.ok && !result.retryAfterSeconds) void dialog.showMessageBox(pet, { type: 'warning', title: '发送爱心', message: result.message }).catch(() => {})
       else if (result.ok && recipient) return { ...result, message: '已发给 ' + recipient }
@@ -1115,27 +1434,27 @@ function start(origin: string) {
     const updateMenu = updates.menu()
     const template: MenuItemConstructorOptions[] = [
       {
-        label: (visible ? '隐藏' : '显示') + role.displayName,
+        label: (visible ? '隐藏' : '显示') + (rolePainted ? role.displayName : '桌宠'),
         click: () => {
           if (pet.isVisible()) pet.hide()
           else pet.showInactive()
         },
       },
-      {
-        label: '桌宠聊天',
-        click: () => openChat(),
-      },
-      { label: '角色选择…', click: openRolePicker },
-      { label: '动作', submenu: [
-        ...menuActions.map((item): MenuItemConstructorOptions => ({ label: item.name, click: () => void requestLocalAction(item.id) })),
-        { label: '打开动作库…', click: () => openActionLibrary() },
-      ] },
+      ...(account ? ([
+        { label: '桌宠聊天', click: () => { if (session.getAccount()) openChat() } },
+        { label: '角色选择…', click: openRolePicker },
+        { label: '动作', submenu: [
+          ...menuActions.map((item): MenuItemConstructorOptions => ({ label: item.name, click: () => void requestLocalAction(item.id) })),
+          { label: '打开动作库…', click: () => openActionLibrary() },
+        ] },
+      ] satisfies MenuItemConstructorOptions[]) : []),
       { type: 'separator' },
       account ? { label: '账号 · ' + (account.nickname || account.username), submenu: [
         { label: '个人资料…', click: openProfile },
         { label: '切换账号…', click: openAccount },
         { label: '退出登录', click: () => { accountWindow?.close(); session.logout() } },
       ] } : { label: '登录桌宠账号…', click: openAccount },
+      ...lifecycle.menuItems(() => syncPetVisibility(pet.isVisible())),
       ...(updateMenu ? [updateMenu] : []),
       { label: '退出', click: () => app.quit() },
     ]
@@ -1159,18 +1478,22 @@ function start(origin: string) {
     showNext()
   })
   pet.on('hide', () => {
+    closeVisitor()
     chatWindow?.close()
     if (active?.fromChat) dismiss()
     syncPetVisibility(false)
   })
   // Chromium 的页面可见性可能受遮挡和后台节流影响，动画以桌宠窗口自身为准。
-  pet.webContents.on('did-start-loading', () => { petCanShowIncomingActions = false })
+  pet.webContents.on('did-start-loading', () => {
+    petCanShowIncomingActions = false
+    rolePainted = false
+    roleEpoch++
+    roleCheck?.finish(false)
+  })
   pet.webContents.on('did-finish-load', () => {
-    const initial = role
-    void verifyRoleVisual(initial).then((ok) => {
+    void restoreAccountRole().then(() => {
       if (pet.isDestroyed() || pet.webContents.isLoadingMainFrame()) return
-      if (role === initial) applyRole(ok ? initial : roles.fallback(session.getAccount()))
-      petCanShowIncomingActions = true
+      petCanShowIncomingActions = rolePainted
       showNext()
     })
     pet.webContents.send('pet:typing', typing)
@@ -1314,7 +1637,14 @@ function start(origin: string) {
 
   const timer = setInterval(checkReminders, 5_000)
   const reminderSyncTimer = setInterval(() => { void session.verify(); void syncReminders() }, 60_000)
-  powerMonitor.on('suspend', chat.pause)
+  powerMonitor.on('suspend', () => { closeVisitor(); chat.pause() })
+  if (process.platform === 'darwin') powerMonitor.on('shutdown', () => lifecycle.stop('shutdown'))
+  if (process.platform === 'win32') {
+    pet.on('query-session-end', () => lifecycle.stop('shutdown'))
+    pet.on('session-end', () => lifecycle.stop('shutdown'))
+  }
+  screen.on('display-removed', closeVisitor)
+  screen.on('display-metrics-changed', closeVisitor)
   powerMonitor.on('resume', () => {
     void session.verify()
     void syncReminders(true)
@@ -1327,9 +1657,12 @@ function start(origin: string) {
   chat.resume()
   app.on('before-quit', () => {
     quitting = true
+    lifecycle.stop('quit')
+    closeVisitor()
     clearTimeout(incomingAction?.timer)
     incomingAction = undefined
     receivedHearts.clear()
+    receivedConfirmations.clear()
     officialScope.abort()
     roleCheck?.finish(false)
     if (!pet.isDestroyed()) {

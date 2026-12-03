@@ -20,11 +20,27 @@ const empty = document.querySelector('#empty')
 const error = document.querySelector('#error')
 const form = document.querySelector('.composer form')
 const field = document.querySelector('#draft')
+const mentions = globalThis.petGroupMentions
 const send = document.querySelector('#send')
 const presetOptions = document.querySelector('#preset-options')
 const presetEmpty = document.querySelector('#preset-empty')
 const quickSettings = document.querySelector('#quick-settings')
 const heart = document.querySelector('#chat-heart')
+const knock = document.querySelector('#knock')
+const socialOpen = document.querySelector('#social-open')
+let socialVersion
+async function openSocialRecord(id) {
+  const entry = selected
+  if (!entry || isGroup(entry)) return
+  const cap = await window.pet.socialCapabilities?.()
+  if (selected !== entry) return
+  const version = cap?.ok ? cap.data?.version : undefined
+  if (version !== 1) return
+  socialVersion = version
+  const photoVersion = cap.data?.photoVersion
+  if (id) window.petSocial?.openRecord(entry.conversationId, id, conversationName(entry), photoVersion)
+  else window.petSocial?.open(entry.conversationId, conversationName(entry), photoVersion)
+}
 const chatStatus = document.querySelector('#chat-status')
 const composer = document.querySelector('.composer')
 const chatList = document.querySelector('#chat-list')
@@ -34,6 +50,8 @@ const query = document.querySelector('#contact-query')
 const match = document.querySelector('#contact-match')
 const contactsOpen = document.querySelector('#contacts-open')
 const groupDialog = document.querySelector('#group-dialog')
+const profileDialog = document.querySelector('#contact-profile-dialog')
+let profileGeneration = 0
 const groupForm = document.querySelector('#group-form')
 const groupName = document.querySelector('#group-name')
 const groupChoices = document.querySelector('#group-choices')
@@ -64,7 +82,9 @@ let contactBusy = false
 let contactGeneration = 0
 let contactLoad = 0
 let unread = new Map()
+let mentionedUnread = new Set()
 const retryDrafts = new Map()
+const pendingReminders = new Map()
 const textByConversation = new Map()
 let listSignature
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -129,14 +149,61 @@ function groupMembersById() {
   return new Map((selected?.members ?? []).map((member) => [member.id, member]))
 }
 
+function renderMentionText(content, message, members) {
+  content.textContent = message.text ?? ''
+  if (!Array.isArray(message.mentionIds) || !message.mentionIds.length) return
+  if (message.sender !== 'pet' && message.mentionIds.includes(friends?.selfId)) {
+    const notice = document.createElement('strong')
+    notice.className = 'mention-message-label'
+    notice.textContent = '提到了你'
+    content.prepend(notice, ' ')
+  }
+  const tokens = [...new Set(message.mentionIds.map((id) => members.get(id)?.nickname?.trim()).filter(Boolean))]
+    .map((name) => '@' + name).sort((a, b) => b.length - a.length)
+  const text = message.text ?? ''
+  if (!tokens.length || !text) return
+  const rendered = document.createDocumentFragment()
+  let from = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] !== '@' || (i > 0 && !/[\s([{，。！？：；、]/u.test(text[i - 1]))) continue
+    const token = tokens.find((value) => text.startsWith(value, i) &&
+      (i + value.length === text.length || /[\s)\]}，。！？：；、,.!?;:]/u.test(text[i + value.length])))
+    if (!token) continue
+    const mark = document.createElement('mark')
+    mark.className = 'mention-highlight'
+    mark.textContent = token
+    rendered.append(text.slice(from, i), mark)
+    from = i + token.length
+    i = from - 1
+  }
+  if (!from) return
+  rendered.append(text.slice(from))
+  for (const node of [...content.childNodes]) if (node.nodeType === Node.TEXT_NODE) node.remove()
+  if (content.firstChild) content.append(' ')
+  content.append(rendered)
+}
+
 function addMessages(items, position, animateHearts = false) {
-  rememberPreviews(items)
+  rememberPreviews(items.filter((item) => !item.localDelivery))
   const oldHeight = conversation.scrollHeight
   const nearEnd = oldHeight - conversation.scrollTop - conversation.clientHeight < 48
   const group = isGroup(selected)
   const members = group ? groupMembersById() : undefined
   for (const message of items) {
-    if (messages.has(message.id)) continue
+    if (message.kind === 'reminder' && message.sender === 'pet' && typeof message.clientId === 'string') {
+      const localId = 'local:' + message.clientId
+      const pending = pendingReminders.get(localId)
+      if (pending && pending.item.conversationId === selected?.conversationId && message.conversationId === pending.item.conversationId) {
+        pendingReminders.delete(localId)
+        retryDrafts.delete(pending.key)
+        messages.get(localId)?.row.remove()
+        messages.delete(localId)
+      }
+    }
+    if (messages.has(message.id)) {
+      if (message.confirmedAt) applyConfirmation(message)
+      continue
+    }
     const row = document.createElement('li')
     if (message.sender === 'pet') row.className = 'mine'
     const avatar = document.createElement('span')
@@ -154,6 +221,8 @@ function addMessages(items, position, animateHearts = false) {
       icon.className = 'heart-icon'
       icon.textContent = '♥'
       content.append(icon, '爱心')
+    } else if (group && message.kind === 'text') {
+      renderMentionText(content, message, members)
     } else {
       content.textContent = message.text
     }
@@ -174,8 +243,25 @@ function addMessages(items, position, animateHearts = false) {
       bubble.append(sender)
     }
     bubble.append(content, time)
-    row.append(avatar, bubble)
-    messages.set(message.id, { message, row, avatar })
+    if (!group && (message.social === 'visit' || message.social === 'photo')) {
+      const details = document.createElement('button')
+      details.type = 'button'
+      details.className = 'reminder-confirm-button social-message-open'
+      details.textContent = message.social === 'visit' ? '看串门' : '查看合照'
+      details.addEventListener('click', () => void openSocialRecord(message.id))
+      bubble.append(details)
+    }
+    const receipt = message.kind === 'reminder' && !group ? document.createElement('div') : undefined
+    if (receipt) {
+      receipt.className = 'reminder-receipt'
+      bubble.append(receipt)
+    }
+    const profile = group && message.senderId
+      ? profileTrigger(avatar, message.senderId, selected.conversationId, message.senderName || '群成员') : avatar
+    row.append(profile, bubble)
+    const entry = { message, row, avatar, receipt }
+    messages.set(message.id, entry)
+    renderConfirmation(entry)
     const next = [...messages.values()].filter((entry) => compareMessages(entry.message, message) > 0)
       .sort((a, b) => compareMessages(a.message, b.message))[0]
     timeline.insertBefore(row, next?.row ?? null)
@@ -197,13 +283,83 @@ function addMessages(items, position, animateHearts = false) {
   else if (position === 'end' || nearEnd) conversation.scrollTop = conversation.scrollHeight
 }
 
+function renderConfirmation(entry) {
+  const { message, receipt } = entry
+  if (!receipt) return
+  receipt.replaceChildren()
+  if (message.localDelivery) {
+    const draft = pendingReminders.get(message.id)
+    if (draft) {
+      const status = document.createElement('span')
+      status.role = 'status'
+      status.className = draft.error ? 'reminder-send-error' : 'reminder-send-status'
+      status.textContent = draft.error ? '发送失败' : '发送中…'
+      if (draft.error) status.title = draft.error
+      receipt.append(status)
+      if (draft.error) {
+        const retry = document.createElement('button')
+        retry.type = 'button'
+        retry.className = 'reminder-confirm-button'
+        retry.textContent = '重试'
+        retry.title = draft.error
+        retry.setAttribute('aria-label', '重试发送提醒：' + message.text)
+        retry.onclick = () => void sendCurrent(draft.value, draft)
+        receipt.append(retry)
+      }
+    }
+  } else if (message.confirmedAt) {
+    const status = document.createElement('span')
+    status.role = 'status'
+    status.textContent = message.sender === 'pet' ? '✓ 对方已确认' : '✓ 已确认'
+    receipt.append(status)
+  } else if (message.sender === 'pet') {
+    const status = document.createElement('span')
+    status.className = 'reminder-send-status'
+    status.role = 'status'
+    status.textContent = '已发送'
+    receipt.append(status)
+  } else if (message.sender === 'admin' && friends?.interactions === true &&
+      selected?.canSend && !isGroup(selected) && selected.conversationId === message.conversationId) {
+    const confirm = document.createElement('button')
+    confirm.type = 'button'
+    confirm.className = 'reminder-confirm-button'
+    confirm.textContent = '收到啦'
+    confirm.onclick = async () => {
+      const scope = selection
+      confirm.disabled = true
+      showError()
+      try {
+        const result = await window.pet.confirmChatReminder(message.id, message.conversationId)
+        if (scope !== selection) return
+        if (result.ok) applyConfirmation(result.data)
+        else showError(result.message || '未能确认提醒，请重试')
+      } catch {
+        if (scope === selection) showError('未能确认提醒，请重试')
+      } finally {
+        confirm.disabled = false
+      }
+    }
+    receipt.append(confirm)
+  }
+  receipt.hidden = !receipt.childElementCount
+}
+
+function applyConfirmation(message) {
+  const entry = messages.get(message.id)
+  if (!entry || entry.message.conversationId !== message.conversationId || entry.message.kind !== 'reminder' ||
+      !message.confirmedAt || entry.message.confirmedAt) return
+  entry.message = { ...entry.message, confirmedAt: message.confirmedAt }
+  renderConfirmation(entry)
+}
+
 function compareMessages(a, b) {
   if (Number.isSafeInteger(a.seq) && Number.isSafeInteger(b.seq) && a.seq !== b.seq) return a.seq - b.seq
+  if (a.localDelivery || b.localDelivery) return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)
   return a.id.localeCompare(b.id)
 }
 
 async function markRead() {
-  if ((mode && mode !== 'groups') || groupDialog.open || readInFlight || document.visibilityState !== 'visible' || !document.hasFocus()) return
+  if ((mode && mode !== 'groups') || groupDialog.open || profileDialog.open || readInFlight || document.visibilityState !== 'visible' || !document.hasFocus()) return
   const viewport = conversation.getBoundingClientRect()
   let latest
   for (const { message, row } of messages.values()) {
@@ -221,6 +377,8 @@ async function markRead() {
       lastRead = latest
       if (selected) {
         unread.set(selected.conversationId, result.data.unreadCount ?? result.data.unread)
+        if (result.data.mentionedUnread === true) mentionedUnread.add(selected.conversationId)
+        else if (result.data.mentionedUnread === false || !result.data.unread) mentionedUnread.delete(selected.conversationId)
         renderList()
       }
     }
@@ -311,6 +469,7 @@ function enableSend() {
   field.disabled = !canSend()
   send.disabled = disabled || !(field.value ?? '').trim()
   heart.disabled = reminderToggle.disabled = disabled
+  knock.disabled = disabled
 }
 
 function isGroup(entry) { return entry?.conversationId?.startsWith('pet-group:') === true }
@@ -344,6 +503,84 @@ function button(label, callback) {
   return control
 }
 
+function profileTrigger(content, userId, conversationId, name) {
+  if (!userId || !friends?.friendProfiles || typeof window.pet.chatContactProfile !== 'function') return content
+  const trigger = button(content, () => void openContactProfile(userId, conversationId))
+  trigger.className = 'profile-trigger'
+  trigger.setAttribute('aria-label', '查看' + name + '的资料')
+  return trigger
+}
+
+async function openContactProfile(userId, conversationId, existing = false) {
+  const version = ++profileGeneration
+  const info = document.querySelector('#contact-profile-info')
+  const status = document.querySelector('#contact-profile-status')
+  const actions = document.querySelector('#contact-profile-actions')
+  const note = (message = '') => { status.textContent = message; status.hidden = !message }
+  const current = () => version === profileGeneration && profileDialog.open
+  info.replaceChildren()
+  actions.replaceChildren()
+  note('正在读取资料…')
+  if (!existing) profileDialog.showModal()
+  try {
+    const result = await window.pet.chatContactProfile(userId, conversationId)
+    if (!current()) return
+    if (!result.ok) { note(result.message || '暂时无法查看这份资料。'); return }
+    const entry = result.data
+    const bio = document.createElement('p')
+    bio.className = 'contact-profile-bio'
+    bio.textContent = entry.bio || '还没有填写简介'
+    info.append(person(entry), bio)
+    note()
+    if (entry.friendStatus === 'available') {
+      const add = button('添加好友', async () => {
+        add.disabled = true
+        note('正在发送申请…')
+        try {
+          const reply = await window.pet.chatGroupFriendRequest(userId, conversationId)
+          if (!current()) return
+          if (!reply.ok) { note(reply.message || '发送失败，请重试。'); return }
+          actions.replaceChildren()
+          note('申请已发出。')
+          await refreshFriends(true)
+        } catch { if (current()) note('暂时无法发送申请，请重试。') }
+        finally { if (current() && add.isConnected) add.disabled = false }
+      })
+      actions.append(add)
+    } else if (entry.friendStatus === 'friend') {
+      actions.append(button('发消息', async () => {
+        try { await refreshFriends(true) } catch { if (current()) note('暂时无法开始私聊，请重试。'); return }
+        if (!current()) return
+        const friend = friends?.friendships.find((row) => row.peer.id === userId && row.canSend && row.conversationId)
+        if (!friend) { note('当前无法开始私聊。'); return }
+        profileDialog.close()
+        if (groupDialog.open) groupDialog.close()
+        openConversation(friend)
+      }))
+    } else if (entry.friendStatus === 'incoming') {
+      actions.append(button('处理好友申请', async () => {
+        profileDialog.close()
+        if (groupDialog.open) groupDialog.close()
+        await setMode('contacts')
+        document.querySelector('#friend-requests').open = true
+        document.querySelector('#friend-requests summary').focus()
+      }))
+    } else if (entry.friendStatus === 'outgoing') note('申请已发出。')
+  } catch {
+    if (current()) {
+      note('暂时无法读取资料。')
+      actions.append(button('重试', () => void openContactProfile(userId, conversationId, true)))
+    }
+  }
+}
+
+document.querySelector('#contact-profile-close').addEventListener('click', () => profileDialog.close())
+profileDialog.addEventListener('close', () => {
+  profileGeneration++
+  document.querySelector('#contact-profile-info').replaceChildren()
+  scheduleMarkRead()
+})
+
 function showStatus(message = '') {
   chatStatus.textContent = message
   chatStatus.hidden = !message
@@ -367,7 +604,7 @@ function renderIdentity() {
   const group = isGroup(selected)
   const url = participants?.admin?.avatar || selected?.peer?.avatar
   const name = conversationLabel(selected)
-  const signature = JSON.stringify([name, group, url, selected?.members, selected?.memberCount])
+  const signature = JSON.stringify([name, group, url, selected?.peer?.id, selected?.members, selected?.memberCount, friends?.friendProfiles])
   if (signature === identitySignature) return
   identitySignature = signature
   const avatar = group ? groupAvatar(selected) : person({ nickname: name, avatar: url }).firstElementChild
@@ -379,7 +616,11 @@ function renderIdentity() {
   const meta = document.createElement('small')
   meta.textContent = group ? '群聊 · ' + selected.memberCount + ' 人' : '私聊'
   copy.append(title, meta)
-  identitySlot.replaceChildren(avatar, copy)
+  if (!group && selected?.status === 'active' && selected.canSend) {
+    const presence = window.petPresence?.badge(selected.peer.id)
+    if (presence) meta.append(presence)
+  }
+  identitySlot.replaceChildren(group ? avatar : profileTrigger(avatar, selected?.peer?.id, undefined, name), copy)
   document.title = name + ' · 桌宠聊天'
 }
 
@@ -405,7 +646,8 @@ function matchesSearch(query, ...values) {
 
 function renderList() {
   const pending = friends?.requests.filter((row) => row.direction === 'incoming' && row.status === 'pending').length ?? 0
-  showBadge(document.querySelector('#friend-count'), pending)
+  const invites = friends?.groupInvitations?.filter((row) => row.status === 'pending').length ?? 0
+  showBadge(document.querySelector('#friend-count'), pending + invites)
   showBadge(document.querySelector('#request-count'), pending)
   const open = mode === 'groups' || mode === 'directory'
   chatList.hidden = !open
@@ -420,7 +662,7 @@ function renderList() {
     matchesSearch(search, conversationName(entry), entry.peer?.username))
   entries.sort((a, b) => (seenPreviews.get(b.conversationId)?.createdAt ?? '').localeCompare(seenPreviews.get(a.conversationId)?.createdAt ?? ''))
   const signature = JSON.stringify([mode, search, Boolean(friends), Array.isArray(friends?.groups), entries.map((entry) =>
-    [entry, unread.get(entry.conversationId), seenPreviews.get(entry.conversationId)])])
+    [entry, unread.get(entry.conversationId), mentionedUnread.has(entry.conversationId), seenPreviews.get(entry.conversationId)])])
   if (listSignature === signature) return
   listSignature = signature
   const list = document.querySelector('#conversation-items')
@@ -436,6 +678,12 @@ function renderList() {
     preview.textContent = message
       ? (group && message.senderName ? message.senderName + '：' : '') + (message.kind === 'heart' ? '爱心' : message.text)
       : group ? entry.memberCount + ' 位成员' : '私聊'
+    if (group && mentionedUnread.has(entry.conversationId)) {
+      const flag = document.createElement('span')
+      flag.className = 'mention-directory-label'
+      flag.textContent = '有人 @ 我'
+      preview.prepend(flag, ' ')
+    }
     copy.append(name, preview)
     const aside = document.createElement('span')
     aside.className = 'directory-aside'
@@ -501,11 +749,12 @@ function switchConversation(entry, force = false) {
   lastRead = undefined
   readInFlight = undefined
   field.value = textByConversation.get(entry?.conversationId ?? '') ?? ''
-  field.placeholder = isGroup(entry) ? '发群消息…' : '写条消息…'
+  field.placeholder = isGroup(entry) ? (friends?.mentionsVersion === 1 ? '发群消息，输入 @ 提及成员…' : '发群消息…') : '写条消息…'
   toggleReminders(false)
   showError()
   showStatus()
   updateView()
+  restorePendingReminders()
   if (entry || friends?.legacy) void loadHistory()
   void loadQuickReminders(true)
 }
@@ -515,6 +764,52 @@ function row(personNode, ...controls) {
   element.className = 'contact-row'
   element.append(personNode, ...controls)
   return element
+}
+
+let invitationSignature
+function renderGroupInvitations(hidden) {
+  const section = document.querySelector('#group-invitations')
+  section.hidden = hidden || !friends?.friendProfiles
+  if (section.hidden) return
+  const records = friends.groupInvitations ?? []
+  const pending = records.filter((entry) => entry.status === 'pending')
+  showBadge(document.querySelector('#invitation-count'), pending.length)
+  const signature = JSON.stringify(records)
+  if (signature === invitationSignature) return
+  invitationSignature = signature
+  if (pending.length) section.open = true
+  const list = document.querySelector('#invitation-items')
+  list.replaceChildren()
+  if (!pending.length) list.append('暂无待处理的群聊邀请')
+  for (const entry of pending) {
+    const card = document.createElement('article')
+    const title = document.createElement('strong')
+    title.textContent = entry.groupName
+    const inviter = person(entry.inviter)
+    const controls = document.createElement('div')
+    const note = document.createElement('p')
+    note.setAttribute('role', 'status')
+    const respond = async (action) => {
+      if (contactBusy) return
+      contactBusy = true
+      accept.disabled = reject.disabled = true
+      note.textContent = '处理中…'
+      try {
+        const result = await window.pet.respondChatGroupInvitation(entry.id, action)
+        if (!result.ok) { note.textContent = result.message || '暂时无法处理邀请。'; return }
+        contactStatus.textContent = action === 'accept' ? '已加入群聊。' : '已拒绝群聊邀请。'
+        if (friends?.groupInvitations) friends.groupInvitations = friends.groupInvitations.filter((item) => item.id !== entry.id)
+        renderGroupInvitations(mode !== 'contacts')
+        await refreshFriends(true)
+      } catch { note.textContent = '暂时无法处理邀请，请重试。' }
+      finally { contactBusy = false; accept.disabled = reject.disabled = false }
+    }
+    const accept = button('接受', () => void respond('accept'))
+    const reject = button('拒绝', () => void respond('reject'))
+    controls.append(accept, reject)
+    card.append(title, row(inviter, document.createTextNode('邀请你加入')), controls, note)
+    list.append(card)
+  }
 }
 
 function renderContacts() {
@@ -529,11 +824,12 @@ function renderContacts() {
   addContact.lastChild.textContent = adding ? ' 收起' : ' 添加好友'
   document.querySelector('#friend-search-box').hidden = chooser || !ready
   document.querySelector('#friend-requests').hidden = chooser || !ready
+  renderGroupInvitations(chooser || !ready)
   document.querySelector('#contact-tools').hidden = chooser || !ready || !adding
   document.querySelector('#contact-code').textContent = friends?.code || '尚未获取'
   document.querySelector('#contact-copy').disabled = !friends?.code
   const search = friendSearch.value.trim().toLocaleLowerCase()
-  const signature = JSON.stringify([mode, search, friends?.friendships, friends?.requests])
+  const signature = JSON.stringify([mode, search, friends?.friendships, friends?.requests, friends?.friendProfiles])
   if (contactSignature === signature) return
   contactSignature = signature
   const expanded = [...items.querySelectorAll('.friend-actions:not([hidden])')].map((element) => element.dataset.friendId)
@@ -556,6 +852,10 @@ function renderContacts() {
     const status = { active: entry.canSend ? '' : '暂不可发送', removed: '已解除', blocked: '不可发送' }[entry.status]
     const controls = []
     const identity = person(entry.peer)
+    if (entry.status === 'active' && entry.canSend) {
+      const presence = window.petPresence?.badge(entry.peer.id)
+      if (presence) identity.append(presence)
+    }
     if (status) {
       const label = document.createElement('small')
       label.className = 'friend-state'
@@ -587,7 +887,7 @@ function renderContacts() {
     menu.setAttribute('aria-label', peerName(entry.peer) + '的好友操作')
     menu.setAttribute('aria-controls', actions.id)
     menu.setAttribute('aria-expanded', String(!actions.hidden))
-    const friendRow = row(identity, ...controls, menu, actions)
+    const friendRow = row(entry.status === 'active' ? profileTrigger(identity, entry.peer.id, undefined, peerName(entry.peer)) : identity, ...controls, menu, actions)
     friendRow.classList.add('friend-row')
     actions.dataset.friendId = entry.id
     items.append(friendRow)
@@ -636,6 +936,12 @@ function updateView() {
   groupCreate.hidden = mode !== 'groups' || !Array.isArray(friends?.groups)
   groupManage.hidden = !activeGroup
   reminderToggle.hidden = heart.hidden = activeGroup
+  knock.hidden = !inChat || activeGroup || friends?.interactions !== true || !selected?.canSend
+  if (socialOpen) socialOpen.hidden = !inChat || activeGroup || socialVersion !== 1 || !selected?.canSend
+  for (const entry of messages.values()) if (entry.receipt && entry.message.sender === 'admin' && !entry.message.confirmedAt) {
+    const canConfirm = !knock.hidden && entry.message.sender === 'admin' && entry.message.conversationId === selected?.conversationId
+    if (canConfirm !== !entry.receipt.hidden) renderConfirmation(entry)
+  }
   if (!inChat || activeGroup) toggleReminders(false)
   panel.hidden = !contacts
   chatHeading.hidden = !inChat
@@ -643,6 +949,7 @@ function updateView() {
   conversation.hidden = !inChat
   conversation.classList.toggle('group-conversation', activeGroup)
   composer.hidden = !inChat
+  mentions?.set(selected, friends?.selfId, inChat && activeGroup && friends?.mentionsVersion === 1 && canSend())
   if (mode) showStatus()
   if (contacts) renderContacts()
   if (inChat) {
@@ -668,7 +975,10 @@ async function refreshFriends(fresh = false) {
   const { previews, conversations: lastConversations, ...directory } = result.data
   friends = directory
   rememberPreviews(previews ?? [])
-  if (lastConversations?.length) unread = new Map(lastConversations.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
+  if (lastConversations?.length) {
+    unread = new Map(lastConversations.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
+    mentionedUnread = new Set(lastConversations.filter((row) => row.mentionedUnread === true).map((row) => row.conversationId))
+  }
   const entries = conversations()
   const validIds = new Set(entries.map((row) => row.conversationId))
   for (const id of seenPreviews.keys()) if (!validIds.has(id)) seenPreviews.delete(id)
@@ -737,7 +1047,7 @@ async function lookup() {
 }
 
 function savedDraft(conversationId, channel, value) {
-  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId])
+  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId, value.mentionIds])
   let item = retryDrafts.get(key)
   if (!item) {
     item = { ...value, conversationId, clientId: crypto.randomUUID() }
@@ -778,27 +1088,81 @@ function lightSentHeart() {
   heartGlowTimer = setTimeout(() => heart.classList.remove('heart-sent'), 3500)
 }
 
-async function sendCurrent(value) {
-  if (!canSend() || sending || mode || (isGroup(selected) && value.kind !== 'text')) return
+function restorePendingReminders() {
+  const id = selected?.conversationId
+  if (mode || isGroup(selected) || (!id && !friends?.legacy)) return
+  const rows = [...pendingReminders.values()].filter((entry) => entry.item.conversationId === id).map((entry) => entry.message)
+  if (rows.length) addMessages(rows, 'end')
+}
+
+// 本地卡片不会进入聊天缓存或未读。重试直接复用卡片绑定的请求，
+// 即使服务端已写入但响应丢失，也只会返回原消息。
+function stageReminder(item, key, value, existing) {
+  const id = 'local:' + item.clientId
+  const draft = existing ?? pendingReminders.get(id) ?? {
+    item, key, value,
+    message: { id, conversationId: item.conversationId, createdAt: new Date().toISOString(), sender: 'pet',
+      kind: 'reminder', localDelivery: true, text: value.label || builtinPresets.get(value.preset) || '快捷提醒' },
+  }
+  draft.error = undefined
+  pendingReminders.set(id, draft)
+  const entry = messages.get(id)
+  if (entry) renderConfirmation(entry)
+  else addMessages([draft.message], 'end')
+  return draft
+}
+
+async function sendCurrent(value, retry) {
+  if (!canSend() || sending || mode || (isGroup(selected) && value.kind !== 'text') ||
+      (value.kind === 'knock' && (friends?.interactions !== true || !selected?.canSend))) return
   const scope = selection
-  const { key, item } = savedDraft(selected?.conversationId, 'chat', value)
+  if (retry && (retry.item.conversationId !== selected?.conversationId ||
+      pendingReminders.get(retry.message.id) !== retry || !retry.error)) return
+  const { key, item } = retry ?? savedDraft(selected?.conversationId, 'chat',
+    value.kind === 'reminder' ? { kind: 'reminder', ...(value.reminderId ? { reminderId: value.reminderId } : { preset: value.preset }) } : value)
   const recipient = conversationLabel(selected)
   sending = true
   enableSend()
   showError()
   showStatus()
+  const draft = value.kind === 'reminder' ? stageReminder(item, key, value, retry) : undefined
+  if (draft) toggleReminders(false)
   try {
-    const result = await window.pet.sendChat(item)
-    if (result.ok) retryDrafts.delete(key)
-    if (scope !== selection) return
+    let result
+    try { result = await window.pet.sendChat(item) } catch {
+      result = { ok: false, message: '暂时无法确认发送结果，请重试' }
+    }
+    const sameConversation = scope === selection || (draft && !mode && selected?.conversationId === draft.item.conversationId)
+    if (draft && !result.ok && !pendingReminders.has(draft.message.id)) return // HTTPS 增量已确认发送结果。
+    if (result.ok) {
+      retryDrafts.delete(key)
+      if (draft) {
+        pendingReminders.delete(draft.message.id)
+        if (sameConversation) {
+          messages.get(draft.message.id)?.row.remove()
+          messages.delete(draft.message.id)
+        }
+      }
+    } else if (draft) {
+      draft.error = result.message || '暂时无法确认发送结果，请重试'
+      if (sameConversation) {
+        const entry = messages.get(draft.message.id)
+        if (entry) renderConfirmation(entry)
+      }
+    }
+    if (!sameConversation) return
     if (!result.ok) {
-      showError('未能发给' + recipient + '：' + result.message)
+      if (!draft) showError('未能发给' + recipient + '：' + result.message)
       if (value.reminderId) void loadQuickReminders()
       if (!friends?.legacy) void refreshFriends()
       return
     }
-    if (value.kind === 'text' && (field.value ?? '').trim() === value.text) field.value = ''
-    if (value.kind === 'reminder') toggleReminders(false)
+    if (value.kind === 'text' && (field.value ?? '').trim() === value.text) {
+      field.value = ''
+      mentions?.clear()
+    }
+    if (value.kind === 'reminder' || value.kind === 'knock') toggleReminders(false)
+    if (value.kind === 'knock') showStatus('已敲敲' + recipient)
     if (value.kind === 'heart') {
       showStatus('已发给' + recipient)
       lightSentHeart()
@@ -834,7 +1198,7 @@ function renderQuickSelection() {
     button.addEventListener('click', () => {
       if (quickReminders.hidden || !canSend() || sending || mode || isGroup(selected)) return
       toggleReminders(false)
-      void sendCurrent({ kind: 'reminder', ...value })
+      void sendCurrent({ kind: 'reminder', ...value, label: title })
     })
     return button
   })
@@ -886,8 +1250,9 @@ function groupNote(message = '') {
 
 function eligibleGroupFriends(target) {
   const memberIds = new Set((target?.members ?? []).map((entry) => entry.id))
+  const pending = new Set(target?.pendingInvitationUserIds ?? [])
   return (friends?.friendships ?? []).filter((entry) => entry.status === 'active' && entry.canSend &&
-    entry.peer?.id && !memberIds.has(entry.peer.id))
+    entry.peer?.id && !memberIds.has(entry.peer.id) && !pending.has(entry.peer.id))
 }
 
 function openGroupDialog(target) {
@@ -900,10 +1265,21 @@ function openGroupDialog(target) {
   document.querySelector('#group-dialog-title').textContent = target?.name || '创建群聊'
   const memberSummary = document.querySelector('#group-members')
   memberSummary.hidden = !target
-  memberSummary.textContent = target
-    ? '成员（' + target.memberCount + '）' + ((target.members ?? []).length ? '：' + target.members.map(peerName).join('、') : '')
-    : ''
-  const canInvite = !target || (target.canManage === true && target.memberCount < 20)
+  memberSummary.replaceChildren()
+  if (target) {
+    const heading = document.createElement('strong')
+    heading.textContent = '群成员（' + target.memberCount + '）'
+    const list = document.createElement('div')
+    list.className = 'group-member-list'
+    for (const member of target.members ?? []) {
+      const identity = person(member)
+      const presence = window.petPresence?.badge(member.id, target.conversationId)
+      if (presence) identity.append(presence)
+      list.append(profileTrigger(identity, member.id, target.conversationId, peerName(member)))
+    }
+    memberSummary.append(heading, list)
+  }
+  const canInvite = !target || (target.canInvite === true && target.memberCount < 20)
   document.querySelector('#group-select').hidden = !canInvite
   groupChoices.replaceChildren()
   if (canInvite) {
@@ -920,11 +1296,12 @@ function openGroupDialog(target) {
     }
   }
   groupSubmit.hidden = !canInvite
-  groupSubmit.textContent = target ? '邀请入群' : '创建群聊'
+  groupSubmit.textContent = target ? '发送邀请' : '创建群聊'
   groupLeave.hidden = !target
   groupLeave.disabled = false
   groupLeave.textContent = '退出群聊'
-  if (target?.canManage && target.memberCount >= 20) groupNote('群聊人数已满。')
+  if (target && target.memberCount >= 20) groupNote('群聊人数已满。')
+  else if (target && !friends?.friendProfiles) groupNote('当前服务器尚不支持确认式群邀请。')
   enableGroupSubmit()
   groupDialog.showModal()
   if (!target) groupName.focus()
@@ -962,8 +1339,19 @@ groupForm.addEventListener('submit', async (event) => {
     if (!result.ok) { groupNote(result.message || '操作失败，请稍后重试。'); return }
     contactLoad++
     groupDialog.close()
-    applyGroupResult(result.data)
-    await refreshFriends(true)
+    const results = result.data?.results ?? result.data?.invitationResults
+    if (Array.isArray(results)) {
+      const invited = results.filter((entry) => entry.status === 'invited').length
+      const pending = results.filter((entry) => entry.status === 'pending').length
+      const other = results.length - invited - pending
+      const summary = [invited && ('已邀请 ' + invited + ' 人'), pending && (pending + ' 人已有待处理邀请'), other && (other + ' 人当前不可邀请')].filter(Boolean).join('，')
+      if (!target) applyGroupResult(result.data)
+      await refreshFriends(true)
+      if (summary) showStatus(summary + '。')
+    } else {
+      applyGroupResult(result.data)
+      await refreshFriends(true)
+    }
   } catch {
     groupNote('无法连接群聊服务，请稍后重试。')
   } finally {
@@ -992,6 +1380,8 @@ groupLeave.addEventListener('click', async () => {
     groupDialog.close()
     if (selected?.conversationId === id) switchConversation(conversations()[0])
     textByConversation.delete(id)
+    mentionedUnread.delete(id)
+    mentions?.delete(id)
     showStatus('已退出群聊。')
     await refreshFriends(true)
   } catch {
@@ -1033,6 +1423,10 @@ quickSettings.addEventListener('click', () => {
 document.querySelector('#quick-close').addEventListener('click', () => quickDialog.close())
 document.querySelector('#quick-reset').addEventListener('click', () => updateQuickPreference(undefined))
 
+window.pet.onChatSyncReset?.(() => { if (!mode) void loadHistory(undefined, true, true) })
+window.pet.onChatConfirmations?.((items) => {
+  for (const item of items) applyConfirmation(item)
+})
 window.pet.onChatMessages((items) => {
   rememberPreviews(items)
   renderList()
@@ -1051,6 +1445,7 @@ window.pet.onChatMessages((items) => {
 })
 window.pet.onChatConversations?.((items) => {
   unread = new Map(items.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
+  mentionedUnread = new Set(items.filter((row) => row.mentionedUnread === true).map((row) => row.conversationId))
   renderList()
   if (!mode && isGroup(selected)) {
     const group = items.find((row) => row.conversationId === selected.conversationId)
@@ -1059,7 +1454,10 @@ window.pet.onChatConversations?.((items) => {
   if (selected && Date.now() - lastQuickRefresh >= 30_000) void loadQuickReminders()
 })
 window.pet.onChatDirectoryChanged?.(() => { if (!contactBusy && !groupBusy) void refreshFriends() })
-window.pet.onProfileChanged?.(() => { void refreshFriends(true); void loadHistory(undefined, true, true) })
+window.pet.onProfileChanged?.(() => {
+  if (profileDialog.open) profileDialog.close()
+  void refreshFriends(true); void loadHistory(undefined, true, true)
+})
 window.pet.onChatMode?.((view) => {
   viewReady = true
   if (view === 'directory' || view === 'groups' || view === 'contacts' || view === 'heart') {
@@ -1122,12 +1520,14 @@ quickReminders.addEventListener('keydown', (event) => {
   items[next].focus()
 })
 field.addEventListener('keydown', (event) => {
+  if (mentions?.key(event)) return
   if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
   event.preventDefault()
   form.requestSubmit()
 })
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || quickDialog.open || groupDialog.open) return
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || quickDialog.open || groupDialog.open || profileDialog.open || document.querySelector('.pet-social-dialog[open]')) return
+  if (mentions?.isOpen()) { mentions.close(); event.preventDefault(); return }
   if (!quickReminders.hidden) { toggleReminders(false); reminderToggle.focus() }
   else if (mode === 'heart') void setMode(undefined)
   else if (mode && mode !== 'directory') void setMode('directory')
@@ -1136,7 +1536,15 @@ document.addEventListener('keydown', (event) => {
 form.addEventListener('submit', (event) => {
   event.preventDefault()
   const text = (field.value ?? '').trim()
-  if (text) void sendCurrent({ kind: 'text', text })
+  const mentionIds = isGroup(selected) ? mentions?.ids() : undefined
+  if (text) void sendCurrent({ kind: 'text', text, ...(mentionIds?.length ? { mentionIds } : {}) })
 })
 heart.addEventListener('click', () => void sendCurrent({ kind: 'heart' }))
+knock.addEventListener('click', () => void sendCurrent({ kind: 'knock' }))
+socialOpen?.addEventListener('click', () => void openSocialRecord())
+if (window.pet.socialCapabilities) void window.pet.socialCapabilities().then((cap) => {
+  if (!cap?.ok) return
+  socialVersion = cap.data?.version
+  updateView()
+}).catch(() => {})
 renderQuickSelection()

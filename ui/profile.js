@@ -2,7 +2,11 @@ const api = window.petProfile
 const byId = (id) => document.getElementById(id)
 const nickname = byId('nickname')
 const saveName = byId('save-nickname')
-const controls = ['avatar', 'nickname', 'old-password', 'new-password', 'confirm-password', 'save-password'].map(byId)
+const bio = byId('bio')
+const saveBio = byId('save-bio')
+let savedBio = ''
+byId('bio-form').hidden = typeof api.bio !== 'function'
+const controls = ['avatar', 'nickname', 'bio', 'old-password', 'new-password', 'confirm-password', 'save-password'].map(byId)
 let ready = false
 let running = false
 let savedName = ''
@@ -10,6 +14,9 @@ let savedName = ''
 function disable(isBusy) {
   running = isBusy
   for (const control of controls) control.disabled = running || !ready
+  const bioLength = [...bio.value.trim()].length
+  byId('bio-length').textContent = bioLength + ' / 120'
+  saveBio.disabled = running || !ready || bio.value.trim() === savedBio || bioLength > 120
   saveName.disabled = running || !ready || !nickname.value.trim() || nickname.value.trim() === savedName
 }
 function announce(id, text, error = false) {
@@ -22,6 +29,9 @@ function display(reply, keepDraft = false) {
   byId('username').textContent = reply.username
   byId('username').title = reply.username
   const dirty = nickname.value !== savedName
+  const dirtyBio = bio.value !== savedBio
+  savedBio = typeof reply.bio === 'string' ? reply.bio : ''
+  if (!keepDraft || !dirtyBio) bio.value = savedBio
   savedName = typeof reply.nickname === 'string' ? reply.nickname : ''
   byId('display-name').textContent = savedName || reply.username
   if (!keepDraft || !dirty) nickname.value = savedName
@@ -59,7 +69,17 @@ byId('nickname-form').onsubmit = (event) => {
   const value = nickname.value.trim()
   if (value === savedName) return
   if (!value || [...value].length > 30) { announce('status', '昵称须为 1 到 30 个字符。', true); return }
-  void submit(() => api.nickname(value), 'status', '昵称已保存。', (reply) => display(reply))
+  void submit(() => api.nickname(value), 'status', '昵称已保存。', (reply) => { nickname.value = savedName = reply.nickname ?? value; display(reply, true) })
+}
+bio.addEventListener('input', () => disable(running))
+byId('bio-form').onsubmit = (event) => {
+  event.preventDefault()
+  const value = bio.value.trim()
+  if (saveBio.disabled) return
+  void submit(() => api.bio(value), 'bio-status', '简介已保存。', (reply) => {
+    bio.value = savedBio = reply.bio ?? value
+    display(reply, true)
+  })
 }
 byId('password-form').onsubmit = (event) => {
   event.preventDefault()
