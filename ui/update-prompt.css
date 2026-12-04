@@ -11,4 +11,3 @@ h2 { font-size: 16px; }
 #notes { white-space: pre-wrap; }
 body[data-type="warning"] h2 { color: var(--pet-danger); }
 footer { display: flex; justify-content: flex-end; gap: var(--pet-space-2); border-top: 1px solid var(--pet-line); padding: var(--pet-space-3) var(--pet-space-4); }
-#close { font-size: 19px; }

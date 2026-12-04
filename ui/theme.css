@@ -31,7 +31,10 @@
   --pet-shadow: 0 18px 32px -22px #6744336e, 0 3px 8px #51332410;
   --pet-control-height: 34px;
   --pet-titlebar-height: 48px;
+  scrollbar-color: var(--pet-control-line) transparent;
 }
+
+:where(*), wa-dialog::part(body), wa-textarea::part(textarea) { scrollbar-width: thin; }
 
 .pet-ui { color: var(--pet-text); font: 13px/1.5 var(--pet-font); }
 .pet-ui, .pet-ui *, .pet-ui *::before, .pet-ui *::after { box-sizing: border-box; }
@@ -58,7 +61,7 @@
 .pet-titlebar :is(h1, h2) { margin: 0; flex: 1; min-width: 0; font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pet-titlebar[data-drag] { -webkit-app-region: drag; app-region: drag; }
 .pet-titlebar :is(button, a, input) { -webkit-app-region: no-drag; app-region: no-drag; }
-.pet-window-body { min-height: 0; min-width: 0; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--pet-control-line) transparent; }
+.pet-window-body { min-height: 0; min-width: 0; overflow: auto; }
 
 .pet-button {
   min-height: var(--pet-control-height); padding: 0 var(--pet-space-3); display: inline-flex; align-items: center; justify-content: center; gap: 6px;

@@ -31,8 +31,8 @@ app.whenReady().then(async () => {
     }
     const button = text => [...document.querySelectorAll('button')].find(b => b.textContent === text)
     petSocial.open('friends', '好友', 2)
-    await wait(() => button('双人合照'))
-    button('双人合照').click()
+    await wait(() => button('发出邀请'))
+    button('发出邀请').click()
     const select = document.querySelector('select')
     await wait(() => !button('发出邀请').disabled)
     const options = [...select.options].map(o => o.value)

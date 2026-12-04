@@ -4,7 +4,7 @@ export type SocialRecord = {
   senderName: string; createdAt: string; roleId: string; pose?: SocialPose
   status?: 'pending' | 'accepted' | 'rejected' | 'cancelled' | 'expired' | 'unavailable'
   layoutVersion?: 1 | 2; expiresAt?: string; finishedAt?: string; partnerRoleId?: string
-  roleFrame?: string; partnerFrame?: string;
+  roleFrame?: string; partnerFrame?: string; visitArt?: string; hasVisitArt?: boolean;
   partnerPose?: SocialPose; canReplay?: boolean; canExport?: boolean
 }
 export const isSocialPose = (value: unknown): value is SocialPose =>

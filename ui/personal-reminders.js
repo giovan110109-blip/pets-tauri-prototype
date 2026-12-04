@@ -4,7 +4,6 @@ const closeButton = $('close'), add = $('add'), retry = $('retry'), status = $('
 const overview = $('overview'), editor = $('editor'), editorStatus = $('editor-status'), rulesNode = $('rules'), empty = $('empty'), kind = $('kind')
 const title = $('title'), body = $('body'), motion = $('motion')
 const weekdays = [...$('weekdays').querySelectorAll('input')]
-const confirm = $('delete-confirm')
 const motionNames = { wave: '挥手', water: '喝水', stretch: '伸懒腰', 'look-away': '远眺',
   lunch: '吃饭', 'end-of-day': '下班', missYou: '想你', loveYou: '比心', hug: '拥抱', cheer: '加油',
   shy: '害羞', think: '思考', jump: '跳跃', lookAround: '看一看', typing: '打字' }
@@ -13,9 +12,8 @@ const timeShape = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 
 function say(text = '', error = false) {
   const feedback = editor.hidden ? status : editorStatus
-  feedback.textContent = text
-  feedback.dataset.error = String(error)
-  ;(editor.hidden ? editorStatus : status).textContent = ''
+  petFeedback.callout(feedback, text, error ? 'danger' : 'brand')
+  petFeedback.callout(editor.hidden ? editorStatus : status)
 }
 function controls() {
   add.disabled = busy || rules.length >= limit
@@ -129,7 +127,6 @@ function openEditor(rule) {
   $('every').value = schedule.kind === 'interval' ? schedule.every : 60
   $('at').value = schedule.kind === 'once' ? utcAsLocal(schedule.at) : ''
   $('delete').hidden = !rule
-  confirm.hidden = true
   overview.hidden = true
   editor.hidden = false
   say()
@@ -139,7 +136,6 @@ function openEditor(rule) {
 function showList(id) {
   editor.hidden = true
   editorStatus.textContent = ''
-  confirm.hidden = true
   overview.hidden = false
   renderRules(id)
   if (!id || !rules.some((r) => r.id === id)) {
@@ -180,7 +176,8 @@ async function save(next, id, message = '已保存到这台电脑。') {
     busy = false
     controls()
     showList(focusId)
-    say(message)
+    say()
+    petFeedback.toast(message)
   } catch (error) {
     say(error.message, true)
     if (!overview.hidden) renderRules(focusId)
@@ -206,17 +203,22 @@ editor.addEventListener('submit', (event) => {
 kind.addEventListener('change', showSchedule)
 add.addEventListener('click', () => openEditor())
 retry.addEventListener('click', () => void read())
-$('delete').addEventListener('click', () => { confirm.hidden = false; $('keep').focus() })
-$('keep').addEventListener('click', () => { confirm.hidden = true; $('delete').focus() })
-$('confirm-delete').addEventListener('click', () => {
-  if (edited) void save(rules.filter((row) => row.id !== edited.id), undefined, '已删除这台电脑上的提醒。')
+$('delete').addEventListener('click', async () => {
+  const target = edited
+  if (!target || busy) return
+  const accepted = await petFeedback.confirm({
+    title: '删除提醒', message: '删除「' + target.title + '」？',
+    detail: '删除后，这台电脑不再弹出这条提醒。', confirmLabel: '删除提醒', destructive: true,
+  })
+  if (accepted && edited === target && !editor.hidden) {
+    void save(rules.filter((row) => row.id !== target.id), undefined, '已删除这台电脑上的提醒。')
+  }
 })
 $('cancel').addEventListener('click', () => { say(); showList(edited?.id) })
 closeButton.addEventListener('click', () => window.pet.closePersonalReminders())
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing) return
-  if (!confirm.hidden) $('keep').click()
-  else if (!busy && !editor.hidden) $('cancel').click()
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || petFeedback.confirming()) return
+  if (!busy && !editor.hidden) $('cancel').click()
   else if (!busy) window.pet.closePersonalReminders()
 })
 void read()

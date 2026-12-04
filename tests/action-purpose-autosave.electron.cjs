@@ -45,8 +45,10 @@ app.whenReady().then(async()=>{
     }
     await toggle(timer)
     const independentTimer=timer.checked&&!friends.checked
+    const unrelatedUses=document.querySelector("#purpose-random").textContent==="可随机播放" && document.querySelector("#purpose-photo").textContent==="合照可用" && document.querySelector("#purpose-friend").textContent==="未开启"
     await toggle(friends)
     const independentFriend=timer.checked&&friends.checked
+    const friendAllowed=document.querySelector("#purpose-friend").textContent==="可由好友触发"
     const draftKept=friendDirty&&friendDraft[0].label==='手动编辑草稿'
     fail='friends'
     await toggle(friends)
@@ -59,12 +61,18 @@ app.whenReady().then(async()=>{
     const unchecked=!timer.checked&&!friends.checked
     selectedExtra={id:'private',name:'本机动作'}
     renderAssembly()
-    return {noSave:!document.querySelector('#assembly-save'),independentTimer,independentFriend,draftKept,
-      revertedFriend,revertedTimer,unchecked,privateDisabled:friends.disabled,calls,lastRev:assembly.preferences.data.revision}
+    const privateDisabled=friends.disabled && document.querySelector("#purpose-friend").textContent.includes("不可触发")
+    selectedExtra=undefined; selectedAction={id:'runRight',group:'interaction'}
+    renderAssembly()
+    const runOnly=document.querySelector("#purpose-random").textContent==="系统专用" &&
+      document.querySelector("#purpose-photo").textContent==="合照可用" &&
+      document.querySelector("#purpose-friend").textContent==="非提醒动作"
+    return {unrelatedUses,friendAllowed,runOnly,noSave:!document.querySelector('#assembly-save'),independentTimer,independentFriend,draftKept,
+      revertedFriend,revertedTimer,unchecked,privateDisabled,calls,lastRev:assembly.preferences.data.revision}
   }catch(error){return {error:error.stack}}})()`)
   assert.equal(result.error,undefined)
   assert.equal(result.noSave,true)
-  for (const property of ['independentTimer','independentFriend','draftKept','revertedFriend','revertedTimer','unchecked','privateDisabled']) assert.equal(result[property],true,property)
+  for (const property of ['unrelatedUses','friendAllowed','runOnly','independentTimer','independentFriend','draftKept','revertedFriend','revertedTimer','unchecked','privateDisabled']) assert.equal(result[property],true,property)
   assert.deepEqual(result.calls.map(([kind])=>kind),['timer','friend','friend','timer','timer','friend'])
   assert.deepEqual(result.calls[1][2],[{id:'motion-water'},{id:'public-action-'+'a'.repeat(24)}])
   assert.equal(result.calls[5][2][1].hidden,true)

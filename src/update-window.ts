@@ -10,7 +10,7 @@ export type UpdatePrompt = {
   type: 'question' | 'info' | 'warning'
 }
 
-export function createUpdateWindow(anchor: () => Rectangle | undefined) {
+export function createUpdateWindow(anchor: () => Rectangle | undefined, feedback = false) {
   let active: {
     window: BrowserWindow
     wantsFocus: boolean
@@ -33,22 +33,23 @@ export function createUpdateWindow(anchor: () => Rectangle | undefined) {
     const window = active.window
     if (window.isMinimized()) window.restore()
     window.show()
-    window.moveTop()
+    if (!feedback) window.moveTop()
     window.focus()
   }
 
   return {
-    show(prompt: UpdatePrompt, focusNow: boolean) {
+    show(prompt: UpdatePrompt, focusNow: boolean, signal?: AbortSignal) {
+      if (signal?.aborted || (feedback && active)) return Promise.resolve(false)
       active?.finish(false)
       const bounds = anchor()
       const area = (bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()).workArea
       const width = Math.min(382, area.width)
-      const height = Math.min(prompt.notes ? 326 : 258, area.height)
+      const height = Math.min(feedback || prompt.notes ? 326 : 258, area.height)
       const window = new BrowserWindow({
         x: area.x + Math.floor((area.width - width) / 2), y: area.y + Math.floor((area.height - height) / 2),
         width, height, show: false, frame: false, transparent: false, resizable: false, maximizable: false,
-        fullscreenable: false, skipTaskbar: false, alwaysOnTop: true, backgroundColor: '#fffcf8',
-        title: '醒酒器桌宠更新', icon: join(__dirname, '..', 'assets', 'icon.png'),
+        fullscreenable: false, skipTaskbar: false, alwaysOnTop: !feedback, backgroundColor: '#fffcf8',
+        title: feedback ? '醒酒器桌宠' : '醒酒器桌宠更新', icon: join(__dirname, '..', 'assets', 'icon.png'),
         webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
       })
       window.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -59,17 +60,21 @@ export function createUpdateWindow(anchor: () => Rectangle | undefined) {
           finish(approved: boolean) {
             if (active !== entry) return
             active = undefined
+            signal?.removeEventListener('abort', cancel)
             if (!window.isDestroyed()) window.destroy()
-            resolve(approved)
+            resolve(approved && !signal?.aborted)
           },
         }
         active = entry
+        const cancel = () => entry.finish(false)
+        signal?.addEventListener('abort', cancel, { once: true })
         window.once('closed', () => entry.finish(false))
         window.webContents.once('render-process-gone', () => entry.finish(false))
-        void window.loadFile(join(__dirname, '..', 'ui', 'update-prompt.html')).then(() => {
+        void window.loadFile(join(__dirname, '..', 'ui', feedback ? 'feedback-window.html' : 'update-prompt.html')).then(() => {
           if (active !== entry || window.isDestroyed()) return
-          window.webContents.send('pet:update-prompt', prompt)
           entry.loaded = true
+          window.webContents.send('pet:update-prompt', prompt)
+          if (active !== entry) return
           if (entry.wantsFocus) focus()
           else window.showInactive()
         }).catch(() => entry.finish(false))

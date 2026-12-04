@@ -2,9 +2,10 @@ import { constants } from 'node:fs'
 import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { extname, join } from 'node:path'
+import { publicActionLocalId } from './public-assets'
 
 export type LocalActionRole = { id: string; frameWidth: number; frameHeight: number }
-export type LocalActionSummary = { id: string; roleId: string; name: string; frameWidth: number; frameHeight: number; frameCount: number; frameMs: number; publicAssetId?: string; sourceRoleId?: string }
+export type LocalActionSummary = { id: string; roleId: string; name: string; frameWidth: number; frameHeight: number; frameCount: number; frameMs: number; publicAssetId?: string; sourceRoleId?: string; cacheVersion?: string; cacheBytes?: number; cacheDownloaded?: true }
 export type LocalActionVisual = LocalActionSummary & { imageUrl: string }
 export type LocalActionDraft = Omit<LocalActionVisual, 'name'|'id'|'publicAssetId'> & { draftId: string }
 const SIZE_LIMIT = 8 * 1024 * 1024
@@ -139,10 +140,16 @@ export class LocalActionLibrary {
       }
       const safe = { ...action, name: actionName(action.name) }
       if (cached) {
-        if (cached.imageUrl !== dataUrl(bytes) || cached.name !== safe.name || cached.frameMs !== safe.frameMs) {
-          throw new Error('本机已有同 ID 的不同动作，未覆盖')
+        if (!cached.cacheDownloaded) delete safe.cacheDownloaded
+        const same = cached.imageUrl === dataUrl(bytes) && cached.name === safe.name && cached.frameMs === safe.frameMs
+        const knownCache = safe.publicAssetId && safe.publicAssetId === cached.publicAssetId &&
+          safe.id === publicActionLocalId(safe.publicAssetId) && cached.sourceRoleId === safe.roleId
+        if (!same) {
+          if (!knownCache || !safe.cacheVersion || (!cached.cacheDownloaded && cached.imageUrl !== dataUrl(bytes))) throw new Error('本机已有同 ID 的不同动作，未覆盖')
+          return this.storeAction(safe, bytes, undefined, undefined, true)
         }
-        if (safe.publicAssetId && (!cached.publicAssetId || (safe.sourceRoleId && !cached.sourceRoleId))) {
+        if (safe.publicAssetId && (!cached.publicAssetId || (safe.sourceRoleId && !cached.sourceRoleId) ||
+            (knownCache && safe.cacheVersion !== cached.cacheVersion))) {
           const actionDir = join(this.dir, safe.roleId, safe.id)
           const temp = join(actionDir, '.meta-' + randomUUID())
           try {
@@ -153,6 +160,29 @@ export class LocalActionLibrary {
         return safe
       }
       return this.storeAction(safe, bytes)
+    })
+    this.saveQueue = result.catch(() => {})
+    return result
+  }
+
+  clearPublicCache(roleId: string, assetId: string, expectedBytes: number, authorized: () => boolean) {
+    checkRole(roleId)
+    const id = publicActionLocalId(assetId)
+    const result = this.saveQueue.then(async () => {
+      const cached = await this.metadata(roleId,id)
+      if (cached.publicAssetId !== assetId || cached.sourceRoleId !== roleId || !cached.cacheDownloaded ||
+          !cached.cacheBytes || cached.cacheBytes !== expectedBytes) throw new Error('不是可清理的下载缓存，已保留本机素材')
+      const dir = join(this.dir,roleId)
+      const staged = await mkdtemp(join(dir,'.remove-cache-'))
+      try {
+        if (!authorized()) throw new Error('角色或账号已切换，未清理')
+        await rename(join(dir,id), join(staged,'action'))
+      } catch (error) {
+        await rm(staged,{recursive:true,force:true}).catch(() => {})
+        throw error
+      }
+      try { await rm(staged,{recursive:true,force:true}); return { cleanupPending:false } }
+      catch { return { cleanupPending:true } }
     })
     this.saveQueue = result.catch(() => {})
     return result
@@ -205,19 +235,27 @@ export class LocalActionLibrary {
     return result
   }
 
-  private async storeAction(action: LocalActionSummary, bytes: Buffer, ownerId?: string, authorized?: () => boolean) {
+  private async storeAction(action: LocalActionSummary, bytes: Buffer, ownerId?: string, authorized?: () => boolean, replaceCache = false) {
     const roleDir = join(this.dir, action.roleId)
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
     if (!(await lstat(this.dir)).isDirectory()) throw new Error('动作目录不可用')
     await mkdir(roleDir, { recursive: true, mode: 0o700 })
     if (!(await lstat(roleDir)).isDirectory()) throw new Error('动作目录不可用')
-    if ((await readdir(roleDir)).filter((entry) => ACTION_ID.test(entry)).length >= MAX_ACTIONS_PER_ROLE) throw new Error('每个角色最多缓存 24 个自定义动作')
+    if (!replaceCache && (await readdir(roleDir)).filter((entry) => ACTION_ID.test(entry)).length >= MAX_ACTIONS_PER_ROLE) throw new Error('每个角色最多缓存 24 个自定义动作')
     const tmp = await mkdtemp(join(roleDir, '.import-'))
     try {
       await writeFile(join(tmp, 'sheet.webp'), bytes, { flag: 'wx', mode: 0o600 })
       await writeFile(join(tmp, 'action.json'), JSON.stringify({ ...action, ...(ownerId ? { ownerId } : {}) }), { flag: 'wx', mode: 0o600 })
       if (authorized && !authorized()) throw new Error('账号或窗口已切换，未保存。')
-      await rename(tmp, join(roleDir, action.id))
+      const dest = join(roleDir, action.id)
+      if (replaceCache) {
+        const backup = await mkdtemp(join(roleDir, '.previous-cache-'))
+        const previous = join(backup,'action')
+        await rename(dest, previous)
+        try { await rename(tmp, dest) }
+        catch (error) { await rename(previous,dest); throw error }
+        await rm(backup,{recursive:true,force:true}).catch(() => {})
+      } else await rename(tmp, dest)
     } finally { await rm(tmp, { recursive: true, force: true }) }
     return action
   }
@@ -237,7 +275,11 @@ export class LocalActionLibrary {
     if (data.sourceRoleId !== undefined && data.sourceRoleId !== roleId) throw new Error('该动作属于其他角色')
     return { id, roleId, name: actionName(data.name), frameWidth: data.frameWidth, frameHeight: data.frameHeight, frameCount: data.frameCount, frameMs: data.frameMs,
       ...(typeof data.publicAssetId === 'string' && /^[a-f0-9]{24}$/.test(data.publicAssetId) ? { publicAssetId: data.publicAssetId } : {}),
-      ...(data.sourceRoleId === roleId ? { sourceRoleId: roleId } : {}) }
+      ...(data.sourceRoleId === roleId ? { sourceRoleId: roleId } : {}),
+      ...(typeof data.cacheVersion === 'string' && /^[a-f0-9]{64}$/.test(data.cacheVersion) ? { cacheVersion: data.cacheVersion } : {}),
+      ...(typeof data.cacheBytes === 'number' && Number.isSafeInteger(data.cacheBytes) && data.cacheBytes > 0 &&
+        data.cacheBytes <= SIZE_LIMIT ? { cacheBytes: data.cacheBytes } : {}),
+      ...(data.cacheDownloaded === true ? { cacheDownloaded:true } : {}) }
   }
 
   async list(roleId: string): Promise<LocalActionSummary[]> {

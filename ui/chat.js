@@ -110,8 +110,7 @@ let readInFlight
 let readFrame = 0
 
 function showError(message = '') {
-  error.textContent = message
-  error.hidden = !message
+  petFeedback.callout(error, message)
 }
 
 function updateAvatar(avatar, sender) {
@@ -547,11 +546,13 @@ async function openContactProfile(userId, conversationId, existing = false) {
         note('正在发送申请…')
         try {
           const reply = await window.pet.chatGroupFriendRequest(userId, conversationId)
-          if (!current()) return
-          if (!reply.ok) { note(reply.message || '发送失败，请重试。'); return }
-          actions.replaceChildren()
-          note('申请已发出。')
-          await refreshFriends(true)
+          if (!reply.ok) { if (current()) note(reply.message || '发送失败，请重试。'); return }
+          if (current()) {
+            actions.replaceChildren()
+            note('申请已发出。')
+          }
+          petFeedback.toast('好友申请已发送。')
+          await refreshFriends(true).catch(() => {})
         } catch { if (current()) note('暂时无法发送申请，请重试。') }
         finally { if (current() && add.isConnected) add.disabled = false }
       })
@@ -680,7 +681,6 @@ function renderList() {
   const groups = mode === 'groups'
   const open = groups || mode === 'directory'
   chatList.hidden = !open
-  document.querySelector('#group-invitation-status').hidden = !groups
   renderGroupInvitations(!groups)
   if (!open) return
   const search = directorySearch.value.trim().toLocaleLowerCase()
@@ -830,10 +830,10 @@ function renderGroupInvitations(hidden) {
       try {
         const result = await window.pet.respondChatGroupInvitation(entry.id, action)
         if (!result.ok) { note.textContent = result.message || '暂时无法处理邀请。'; return }
-        document.querySelector('#group-invitation-status').textContent = action === 'accept' ? '已加入群聊。' : '已拒绝群聊邀请。'
+        petFeedback.toast(action === 'accept' ? '已加入群聊。' : '已拒绝群聊邀请。')
         if (friends?.groupInvitations) friends.groupInvitations = friends.groupInvitations.filter((item) => item.id !== entry.id)
         renderList()
-        await refreshFriends(true)
+        await refreshFriends(true).catch(() => {})
       } catch { note.textContent = '暂时无法处理邀请，请重试。' }
       finally { contactBusy = false; accept.disabled = reject.disabled = false }
     }
@@ -955,6 +955,8 @@ function toggleReminders(show) {
 }
 
 function updateView() {
+  // The legacy single conversation is only available after the backend confirms it.
+  if (!mode && !selected && !friends?.legacy) mode = 'directory'
   const contacts = mode === 'contacts' || mode === 'heart'
   const inChat = !mode
   if (viewReady && !restoreConversation && (mode || selected || friends?.legacy)) {
@@ -1038,7 +1040,6 @@ async function setMode(next) {
     if (next === 'contacts') { friendSearch.value = ''; adding = false }
   }
   mode = next
-  document.querySelector('#group-invitation-status').textContent = ''
   match.replaceChildren()
   contactStatus.textContent = ''
   showError()
@@ -1055,30 +1056,50 @@ async function contactAction(run, message) {
   try {
     const result = await run()
     if (scope === contactGeneration) {
-      contactStatus.textContent = result.ok ? message : result.message
+      contactStatus.textContent = ''
       if (result.ok) match.replaceChildren()
+      petFeedback.toast(result.ok ? message : result.message, result.ok ? 'success' : 'danger')
     }
-    if (result.ok) await refreshFriends(true)
+    if (result.ok) await refreshFriends(true).catch(() => {})
+  } catch {
+    if (scope === contactGeneration) {
+      contactStatus.textContent = ''
+      petFeedback.toast('暂时无法处理好友操作，请重试。', 'danger')
+    }
   } finally {
     contactBusy = false
   }
 }
 
-function changeFriend(entry, action) {
+async function changeFriend(entry, action) {
+  if (contactBusy) return
   const verb = { remove: '解除好友', block: '拉黑', unblock: '解除拉黑' }[action]
-  if (action !== 'unblock' && !window.confirm('确认' + verb + '：' + peerName(entry.peer) + '？')) return
+  const scope = contactGeneration
+  if (action !== 'unblock') {
+    const accepted = await petFeedback.confirm({
+      title: verb, message: verb + '「' + peerName(entry.peer) + '」？',
+      detail: action === 'block' ? '拉黑后，对方无法继续给你发送消息。' : '解除后将无法继续私聊，历史消息仍可查看。',
+      confirmLabel: verb, destructive: true,
+    })
+    if (!accepted || scope !== contactGeneration) return
+  }
   void contactAction(() => window.pet.chatFriendChange(entry.id, action), '已' + verb + '：' + peerName(entry.peer))
 }
 
 async function lookup() {
   const code = query.value.trim().toUpperCase()
   match.replaceChildren()
-  if (!/^[0-9A-F]{16}$/.test(code)) { contactStatus.textContent = '请输入 16 位好友码。'; return }
+  if (!/^[0-9A-F]{16}$/.test(code)) {
+    contactStatus.textContent = ''
+    petFeedback.toast('请输入 16 位好友码。', 'warning')
+    query.focus()
+    return
+  }
   const scope = ++contactGeneration
   contactStatus.textContent = '查找中…'
-  const result = await window.pet.chatFriendLookup(code)
+  const result = await window.pet.chatFriendLookup(code).catch(() => ({ message: '暂时无法查找好友，请重试。' }))
   if (scope !== contactGeneration || code !== query.value.trim().toUpperCase()) return
-  if (!result.ok) { contactStatus.textContent = result.message; return }
+  if (!result.ok) { contactStatus.textContent = ''; petFeedback.toast(result.message, 'danger'); return }
   contactStatus.textContent = '确认是这位好友后再发送申请。'
   const preview = person(result.data.peer)
   match.replaceChildren(row(preview, button('发送申请', () =>
@@ -1103,17 +1124,17 @@ async function sendSelectedHeart(entry) {
   const { key, item } = savedDraft(entry.conversationId, 'home', { kind: 'heart' })
   try {
     contactStatus.textContent = '正在发给 ' + peerName(entry.peer) + '…'
-    const result = await window.pet.sendChat(item)
+    const result = await window.pet.sendChat(item).catch(() => ({ ok: false, message: '暂时无法确认发送结果，请重试。' }))
     if (result.ok) retryDrafts.delete(key)
     if (scope !== contactGeneration) return
     if (result.ok) {
       await setMode(undefined)
       switchConversation(entry)
       addMessages([result.data], 'end', true)
-      showStatus('已发给' + peerName(entry.peer))
+      petFeedback.toast('已发给' + peerName(entry.peer))
     } else {
       contactStatus.textContent = '未能发给' + peerName(entry.peer) + '：' + result.message
-      await refreshFriends()
+      await refreshFriends().catch(() => {})
     }
   } finally {
     contactBusy = false
@@ -1205,9 +1226,9 @@ async function sendCurrent(value, retry) {
       mentions?.clear()
     }
     if (value.kind === 'reminder' || value.kind === 'knock') toggleReminders(false)
-    if (value.kind === 'knock') showStatus('已敲敲' + recipient)
+    if (value.kind === 'knock') petFeedback.toast('已敲敲' + recipient)
     if (value.kind === 'heart') {
-      showStatus('已发给' + recipient)
+      petFeedback.toast('已发给' + recipient)
       lightSentHeart()
     }
     addMessages([result.data], 'end', true)
@@ -1267,7 +1288,7 @@ function renderQuickSelection() {
     control.type = 'button'
     control.dataset.preset = id
     control.textContent = title
-    control.title = basicOnly ? '基础文字提醒：' + text : text
+    control.title = text
     control.disabled = !catalog && !builtin && !personalSupported
     limited ||= control.disabled
     control.addEventListener('click', () => {
@@ -1285,7 +1306,6 @@ function renderQuickSelection() {
     : modern && (roleReminderFailed || !catalog) ? '暂时读不到对方的提醒，重新打开可重试。' : '暂无可用提醒'
   presetEmpty.hidden = buttons.length > 0
   document.querySelector('#preset-limited').hidden = !limited
-  document.querySelector('#preset-basic').hidden = !basicOnly
   if (focused) (buttons.find((item) => item.dataset.preset === focused && !item.disabled) ??
     buttons.find((item) => !item.disabled) ?? quickSettings).focus({ preventScroll: true })
 }
@@ -1461,12 +1481,13 @@ groupForm.addEventListener('submit', async (event) => {
       const other = results.length - invited - pending
       const summary = [invited && ('已邀请 ' + invited + ' 人'), pending && (pending + ' 人已有待处理邀请'), other && (other + ' 人当前不可邀请')].filter(Boolean).join('，')
       if (!target) applyGroupResult(result.data)
-      await refreshFriends(true)
-      if (summary) showStatus(summary + '。')
+      if (summary) petFeedback.toast(summary + '。', other ? 'warning' : 'success')
+      else if (!target) petFeedback.toast('群聊已创建。')
     } else {
       applyGroupResult(result.data)
-      await refreshFriends(true)
+      petFeedback.toast(target ? '已添加群成员。' : '群聊已创建。')
     }
+    await refreshFriends(true).catch(() => {})
   } catch {
     groupNote('无法连接群聊服务，请稍后重试。')
   } finally {
@@ -1478,12 +1499,12 @@ groupForm.addEventListener('submit', async (event) => {
 
 groupLeave.addEventListener('click', async () => {
   if (!groupTarget || groupBusy) return
-  if (groupLeave.textContent !== '确认退出') {
-    groupLeave.textContent = '确认退出'
-    groupNote('退出后将不能查看本群消息。')
-    return
-  }
   const id = groupTarget.conversationId
+  const accepted = await petFeedback.confirm({
+    title: '退出群聊', message: '退出「' + groupTarget.name + '」？',
+    detail: '退出后将不能查看本群消息。', confirmLabel: '退出群聊', destructive: true, trigger: groupLeave,
+  })
+  if (!accepted || !groupDialog.open || groupTarget?.conversationId !== id || groupBusy) return
   groupBusy = true
   groupLeave.disabled = groupSubmit.disabled = true
   try {
@@ -1497,7 +1518,7 @@ groupLeave.addEventListener('click', async () => {
     textByConversation.delete(id)
     mentionedUnread.delete(id)
     mentions?.delete(id)
-    showStatus('已退出群聊。')
+    petFeedback.toast('已退出群聊。')
     await refreshFriends(true)
   } catch {
     groupNote('无法连接群聊服务，请稍后重试。')
@@ -1570,6 +1591,7 @@ quickEditor.addEventListener('submit', async (event) => {
     quickPreference = result.data
     renderQuickSelection()
     quickDialog.close()
+    petFeedback.toast('快捷提醒已保存。')
   } catch (error) {
     setQuickFeedback(error.message || '未能保存本机提醒，请重试。')
   } finally {
@@ -1667,8 +1689,9 @@ document.querySelector('#contact-copy').addEventListener('click', async () => {
   if (!friends?.code) return
   try {
     await navigator.clipboard.writeText(friends.code)
-    contactStatus.textContent = '已复制好友码。'
-  } catch { contactStatus.textContent = '请选择好友码并手动复制。' }
+    contactStatus.textContent = ''
+    petFeedback.toast('已复制好友码。')
+  } catch { petFeedback.toast('请选择好友码并手动复制。', 'warning') }
 })
 previous.addEventListener('click', () => void loadHistory(historyBefore))
 reload.addEventListener('click', () => void loadHistory(undefined, false, true))
@@ -1690,7 +1713,7 @@ field.addEventListener('keydown', (event) => {
   form.requestSubmit()
 })
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || quickDialog.open || groupDialog.open || profileDialog.open || document.querySelector('.pet-social-dialog[open]')) return
+  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || petFeedback.confirming() || quickDialog.open || groupDialog.open || profileDialog.open || document.querySelector('.pet-social-dialog[open]')) return
   if (mentions?.isOpen()) { mentions.close(); event.preventDefault(); return }
   if (!quickReminders.hidden) { toggleReminders(false); reminderToggle.focus() }
   else if (mode === 'heart') void setMode(undefined)

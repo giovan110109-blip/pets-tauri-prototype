@@ -113,6 +113,8 @@ button.row-main:hover { background: var(--pet-canvas); }
 .search .pet-icon { position: absolute; left: 9px; top: 9px; width: 15px; color: var(--pet-muted); pointer-events: none; }
 .search input { padding-left: 29px; }
 .message-nav { flex: none; padding: 8px 11px 3px; }
+.message-directory-header { flex: none; padding: 16px 16px 0; }
+.message-directory-body { padding: 12px 16px 16px; }
 .message-heading { min-height: 47px; padding: 4px 11px; }
 .message-heading .avatar { --avatar-size: 30px; }
 .timeline { overflow: auto; flex: 1; min-height: 0; background: var(--pet-canvas); padding: 8px 13px 12px; border-block: 1px solid var(--pet-line); }

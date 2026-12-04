@@ -17,7 +17,7 @@ function render() {
   copy.disabled = pending
 }
 function update(next) { ++revision; current=next; if(next.status !== 'ready') manual=false; render() }
-function message(text='', error=false) { feedback.textContent=text; feedback.dataset.error=String(error) }
+function message(text='', error=false) { petFeedback.callout(feedback, text, error ? 'danger' : 'brand') }
 api.onState(update)
 const initial = revision
 api.get().then(next => { if (revision === initial) update(next) }, () => message('无法读取 MCP 设置。',true))
@@ -52,8 +52,8 @@ connect.addEventListener('click',async () => {
 copy.addEventListener('click',async () => {
   if (pending || current.status !== 'ready') return
   pending=true; render()
-  try { await api.copy(); message('命令已复制。') }
-  catch { message('复制失败，请确认服务已就绪。',true) }
+  try { await api.copy(); message(); petFeedback.toast('命令已复制。') }
+  catch { petFeedback.toast('复制失败，请确认服务已就绪。','danger') }
   finally { pending=false; render() }
 })
 $('close').addEventListener('click', () => api.close())

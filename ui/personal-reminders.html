@@ -8,19 +8,20 @@
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="personal-reminders.css">
   <link rel="stylesheet" href="pet-select.css">
+  <script src="../build/chat-controls.js" defer></script>
   <script src="personal-reminders.js" defer></script>
+  <link rel="stylesheet" href="../build/chat-controls.css">
+  <link rel="stylesheet" href="feedback.css">
 </head>
 <body class="pet-ui">
 <main class="pet-window">
   <header class="pet-titlebar" data-drag>
     <img src="../assets/icon.png" alt="">
     <h1>我的定时提醒</h1>
-    <button id="close" type="button" class="pet-button" data-icon aria-label="关闭">
-      <svg class="pet-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-    </button>
+    <button id="close" type="button" data-pet-close aria-label="关闭定时提醒" title="关闭定时提醒"></button>
   </header>
   <section class="pet-window-body reminder-panel">
-    <p id="status" role="status">正在读取本机提醒…</p>
+    <wa-callout id="status" class="pet-callout" role="status" size="s">正在读取本机提醒…</wa-callout>
     <div id="overview">
       <div class="row intro">
         <p>仅当前账号、这台电脑生效。不上传，也不会提醒别人。</p>
@@ -71,7 +72,7 @@
       <label class="pet-label">播放动作
         <select id="motion" class="pet-field pet-select"></select>
       </label>
-      <p id="editor-status" role="status"></p>
+      <wa-callout id="editor-status" class="pet-callout" role="status" size="s"></wa-callout>
       <div class="row">
         <button id="delete" type="button" class="pet-button" data-tone="danger" hidden>删除</button>
         <div class="row end">
@@ -79,13 +80,6 @@
           <button type="submit" class="pet-button" data-tone="primary">保存提醒</button>
         </div>
       </div>
-      <section id="delete-confirm" class="confirm" aria-labelledby="delete-title" hidden>
-        <p id="delete-title">删除后，这台电脑不再弹出该提醒。</p>
-        <div class="row end">
-          <button id="keep" type="button" class="pet-button" data-tone="outline">保留</button>
-          <button id="confirm-delete" type="button" class="pet-button" data-tone="danger">确认删除</button>
-        </div>
-      </section>
     </form>
   </section>
 </main>

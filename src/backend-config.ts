@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { parseEnv } from 'node:util'
 
-export const PRODUCTION_ORIGIN = 'https://serve.giovan.cn'
+export const PRODUCTION_ORIGIN = 'https://pets-api.giovan.cn'
 
 export function resolveBackendConfig(options: { packaged: boolean; root: string; override?: string }) {
   if (options.packaged) return { origin: PRODUCTION_ORIGIN }

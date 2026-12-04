@@ -8,6 +8,9 @@
   <link rel="stylesheet" href="../../ui/theme.css">
   <link rel="stylesheet" href="preview.css">
   <link rel="stylesheet" href="../../ui/pet-select.css">
+  <link rel="stylesheet" href="../../build/chat-controls.css">
+  <link rel="stylesheet" href="../../ui/feedback.css">
+  <script src="../../build/chat-controls.js" defer></script>
   <script src="preview.js" defer></script>
 </head>
 <body class="pet-ui">
@@ -28,6 +31,16 @@
       <button type="button" data-section="update">版本更新</button>
     </nav>
     <div id="board" class="board"></div>
+    <details id="feedback-preview" hidden>
+      <summary>应用内提示</summary>
+      <div class="button-row">
+        <button type="button" class="pet-button" data-feedback-preview="toast">导入成功</button>
+        <button type="button" class="pet-button" data-feedback-preview="confirm">删除提醒</button>
+        <button type="button" class="pet-button" data-feedback-preview="error">读取失败</button>
+        <button type="button" data-pet-close aria-label="关闭提示预览" title="关闭提示预览"></button>
+      </div>
+      <wa-callout class="pet-callout" role="status" size="s" hidden></wa-callout>
+    </details>
     <p id="board-status" class="visually-hidden" role="status"></p>
   </main>
   <dialog id="confirm" aria-labelledby="confirm-title">

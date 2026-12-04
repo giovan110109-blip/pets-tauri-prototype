@@ -8,12 +8,13 @@
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="update-prompt.css">
   <script src="update-prompt.js" defer></script>
+  <link rel="stylesheet" href="feedback.css">
 </head>
 <body class="pet-ui pet-window">
   <header class="pet-titlebar" data-drag>
     <img src="../assets/icon.png" alt="">
     <h1>桌宠更新</h1>
-    <button id="close" type="button" class="pet-button" data-icon aria-label="关闭更新窗口">×</button>
+    <button id="close" type="button" data-pet-close aria-label="关闭更新窗口" title="关闭更新窗口"></button>
   </header>
   <main class="pet-window-body" aria-labelledby="heading">
     <h2 id="heading"></h2>

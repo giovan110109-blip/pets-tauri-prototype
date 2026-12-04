@@ -1,0 +1,75 @@
+button[data-pet-close] {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 auto;
+  width: var(--pet-close-size, 34px);
+  height: var(--pet-close-size, 34px);
+  border-radius: 9px;
+  color: var(--pet-muted, #76665d);
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+button[data-pet-close][hidden] { display: none; }
+button[data-pet-close]::before {
+  content: '';
+  width: 14px;
+  height: 14px;
+  background: linear-gradient(45deg, transparent 46%, currentColor 46% 54%, transparent 54%),
+    linear-gradient(-45deg, transparent 46%, currentColor 46% 54%, transparent 54%);
+  forced-color-adjust: none;
+}
+button[data-pet-close]:hover { color: var(--pet-text, #352923); background: var(--pet-canvas, #f8f2eb); }
+button[data-pet-close]:focus-visible { outline: 2px solid var(--pet-focus, #a84029); outline-offset: 1px; }
+button[data-pet-close]:disabled { opacity: .48; cursor: default; }
+
+.pet-confirmation {
+  --width: min(360px, calc(100vw - 24px));
+  --spacing: 16px;
+  --backdrop-color: #3529234d;
+  --wa-font-family-body: var(--pet-font, system-ui);
+  --wa-form-control-border-radius: 9px;
+  color: var(--pet-text, #352923);
+  font: 13px/1.5 var(--pet-font, system-ui);
+}
+.pet-confirmation::part(dialog) {
+  border: 1px solid var(--pet-outline, #e4d5c8);
+  border-radius: 17px;
+  background: var(--pet-surface, #fffcf8);
+  color: inherit;
+  box-shadow: 0 12px 28px #35292335;
+}
+.pet-confirmation::part(title) { font-size: 15px; font-weight: 700; }
+.pet-confirmation::part(body) { overflow-wrap: anywhere; }
+.pet-confirmation [data-detail] { margin: 8px 0 0; color: var(--pet-muted, #76665d); }
+.pet-confirmation-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.pet-confirmation-actions button {
+  box-sizing: border-box;
+  min-height: 34px;
+  padding: 4px 12px;
+  border: 1px solid var(--pet-control-line, #b99f90);
+  border-radius: 9px;
+  background: var(--pet-field, #fffefd);
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.pet-confirmation-actions button[hidden] { display: none; }
+.pet-confirmation-actions button[data-accept] { border-color: transparent; background: var(--pet-accent, #a84029); color: white; }
+.pet-confirmation-actions button[data-danger] { background: var(--pet-danger, #a52f31); }
+
+.pet-toast { --width: min(330px, calc(100vw - 16px)); width: var(--width); box-sizing: border-box; }
+.pet-toast::part(stack) { pointer-events: none; }
+.pet-toast wa-toast-item { font: 13px/1.5 var(--pet-font, system-ui); pointer-events: none; }
+.pet-toast wa-toast-item::part(content) { overflow-wrap: anywhere; }
+.pet-toast wa-toast-item::part(close-button) { display: none; }
+.pet-toast-announcement { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.pet-callout { display: block; overflow-wrap: anywhere; }
+.pet-callout[hidden], .pet-callout:empty { display: none; }
+.pet-callout::part(base), .pet-callout::part(message) { font-size: 12px; }
+
+@media (forced-colors: active) {
+  button[data-pet-close]::before { color: ButtonText; }
+}

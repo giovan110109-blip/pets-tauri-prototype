@@ -4,6 +4,7 @@ import { callImageProvider, generateAiCharacter, listAiModels, packAiSheet, prep
 import { AiRoleBatch, readRoleBatchSpecs, ROLE_FRAME_WIDTH, ROLE_FRAME_HEIGHT } from './ai-role-batch'
 import { createPetLifecycle, type PetLifecycle } from './pet-lifecycle'
 import { isPhotoRoleFrame, isSocialPose, readSocialPhoto, socialRole, type SocialRecord } from './pet-social-contract'
+import { buildVisitArt, flowerOfferName, isVisitArt } from './pet-visitor'
 import {
   app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, screen, shell, Tray,
   type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Point, type Rectangle,
@@ -21,12 +22,13 @@ import { LocalActionLibrary, inspectActionSheet, type LocalActionSummary, type L
 import { RandomPublicActions } from './random-public-actions'
 import { watchTyping } from './typing'
 import { createWindowsUpdater } from './updates'
+import { createUpdateWindow } from './update-window'
 import { resolveBackendConfig } from './backend-config'
 import { createChatAvatarCache } from './chat-avatar-cache'
 import { createChatDataCache } from './chat-data-cache'
 import { readProfileAvatar } from './profile-avatar'
 import { fetchPetPresence, presenceScope } from './pet-presence'
-import { createLocalAssemblies, isRoleReminderId, localActionId, roleAssemblyKey, validateRolePreferenceItems } from './role-action-assembly'
+import { createLocalAssemblies, isRoleReminderId, localActionId, roleAssemblyKey, STANDARD_REMINDER_IDS, validateRolePreferenceItems } from './role-action-assembly'
 import { createQuickReminderPrefs, isPersonalReminderText } from './quick-reminder-prefs'
 import { createPublicAssets, publicActionLocalId } from './public-assets'
 import type { startDesktopMcp } from './pets-mcp'
@@ -42,7 +44,7 @@ type AccountState = { mcpEnabled?: boolean; shown: string[]; localReminderRules?
 type State = AccountState & { position?: Point }
 const safeStrings = (value: unknown): string[] => Array.isArray(value) ? value.filter((x) => typeof x === 'string').slice(-12_000) : []
 type DesktopNotice = Notice & { fromChat?: boolean; official?: boolean; action?: ChatMessage['reminderAction']; confirmConversation?: string }
-type ChatMode = 'contacts' | 'heart'
+type ChatMode = 'directory' | 'contacts' | 'heart'
 const isConversationId = (value: unknown): value is string => typeof value === 'string' &&
   (/^(?:[a-f0-9]{24}:jingjing|pet-friends:[a-f0-9]{24}:[a-f0-9]{24})$/.test(value) || isGroupChatId(value))
 const isPrivateConversation = (value: unknown): value is string => isConversationId(value) && !isGroupChatId(value)
@@ -304,9 +306,12 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let typing = false
   let drag: Drag | undefined
   let dismissTimer: ReturnType<typeof setTimeout> | undefined
+  let desktopToast: { window: BrowserWindow; ready: Promise<void>; timer?: ReturnType<typeof setTimeout> } | undefined
   let visitorWindow: BrowserWindow | undefined
   let visitorTimer: ReturnType<typeof setTimeout> | undefined
   let socialCheckedAt = 0
+  let socialNotificationFloor: number | undefined
+  let chatSleeping = false
   let socialAvailable: boolean | undefined
   let socialPoll: Promise<void> | undefined
   let chatWindow: BrowserWindow | undefined
@@ -328,7 +333,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let aiCharacterReference: {id: string; bytes: Buffer} | undefined
   let aiRoleBatch: AiRoleBatch | undefined
   const aiCharacterCandidates = new Map<string,{name: string; bytes: Buffer}>()
-  let aiStudioConfirmation: { owner: BrowserWindow; id: string; finish: (accepted: boolean) => void } | undefined
+  const confirmations = new Map<BrowserWindow, { channel: string; id: string; finish: (accepted: boolean) => void }>()
   let actionsTarget: RoleVisual | undefined
   let menuActions: LocalActionSummary[] = []
   let queuedLocalAction: LocalActionVisual | undefined
@@ -355,6 +360,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     verify: session.verify,
     anchor: () => pet.isDestroyed() ? undefined : pet.getBounds(),
   })
+  const desktopFeedback = createUpdateWindow(() => pet.isDestroyed() ? undefined : pet.getBounds(), true)
   let petCanShowIncomingActions = false
   const textNudge = createTextMessageNudge()
   const receivedHearts = createReceivedHeartQueue()
@@ -377,6 +383,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       if (chatWindow?.isVisible()) chatWindow.webContents.send('pet:chat-directory-changed')
     },
     onPoll: (data) => {
+      if (data.notificationFloor !== undefined) socialNotificationFloor = data.notificationFloor
       textNudge.receive(data)
       if (chatWindow?.isVisible()) {
         const displayed = new Map(data.messages.map((row) => [row.id, row]))
@@ -395,7 +402,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       for (const row of confirmations) {
         if (row.sender !== 'pet' || row.kind !== 'reminder' || !row.confirmedAt || state.chatActions?.includes(row.id)) continue
         const remaining = chatActionTimeLeft(row.confirmedAt, data.serverTime)
-        if (remaining <= 0) continue
+        if (remaining <= 0 || (data.notificationFloor !== undefined && Date.parse(row.confirmedAt) <= data.notificationFloor)) continue
         // 忙碌、隐藏或同批多条时只更新卡片，不留一串待播动作。
         if (mayAnimateConfirmation) {
           receivedConfirmations.enqueue(row.id, Date.now() + Math.min(remaining, 1_600))
@@ -433,8 +440,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
 
   function showVisit(item: SocialRecord, phase: 'enter' | 'leave') {
     if (quitting || visitorWindow || !pet.isVisible() || drag || typing || active) return false
+    const visitArt = isVisitArt(item.visitArt) ? item.visitArt : undefined
     if (!socialRole(item.roleId) && !(item.roleId === 'local-custom' &&
-        item.roleFrame?.startsWith('data:image/webp;base64,') && item.roleFrame.length <= 240_023)) return false
+        (visitArt || item.roleFrame?.startsWith('data:image/webp;base64,') && item.roleFrame.length <= 240_023))) return false
     const pos = pet.getBounds()
     const area = screen.getDisplayMatching(pos).workArea
     const targetX = Math.round(pos.x + pos.width / 2 - area.x)
@@ -449,7 +457,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.once('did-finish-load', () => {
       if (visitorWindow !== window || !pet.isVisible() || quitting) { if (visitorWindow === window) closeVisitor(); return }
-      window.webContents.send('pet:social-visit', { id: item.id, roleId: item.roleId, roleFrame: item.roleFrame, phase, targetX, targetY })
+      window.webContents.send('pet:social-visit', { id: item.id, roleId: item.roleId, roleFrame: item.roleFrame, visitArt, phase, targetX, targetY })
       window.showInactive()
     })
     window.on('closed', () => {
@@ -482,13 +490,15 @@ function start(origin: string, lifecycle: PetLifecycle) {
         if (item.type !== 'visit' || item.mine || !isChatMessageId(item.id) || state.chatActions?.includes(item.id)) continue
         recordChatAction(item.id)
         // 不积压访客动画；看过或忙时跳过的访客都可从卡片手动播放。
-        if (chatActionTimeLeft(item.createdAt, Date.now()) <= 0) continue
-        if (item.roleId !== 'local-custom') { showVisit(item, 'enter'); continue }
+        if (chatSleeping || (socialNotificationFloor !== undefined && Date.parse(item.createdAt) <= socialNotificationFloor) ||
+            chatActionTimeLeft(item.createdAt, Date.now()) <= 0) continue
+        if (item.roleId !== 'local-custom' && !item.hasVisitArt) { showVisit(item, 'enter'); continue }
         if (!isPrivateConversation(item.conversationId)) continue
         const detail = await chat.socialRecord(item.conversationId, item.id)
         if (token !== session.getToken()) return
         if (detail.ok && detail.data.id === item.id && detail.data.type === 'visit' &&
-            detail.data.canReplay && chatActionTimeLeft(item.createdAt, Date.now()) > 0) showVisit(detail.data, 'enter')
+            detail.data.canReplay && !chatSleeping && (socialNotificationFloor === undefined || Date.parse(item.createdAt) > socialNotificationFloor) &&
+            chatActionTimeLeft(item.createdAt, Date.now()) > 0) showVisit(detail.data, 'enter')
       }
     })().finally(() => { if (socialPoll === run) socialPoll = undefined })
     socialPoll = run
@@ -503,8 +513,10 @@ function start(origin: string, lifecycle: PetLifecycle) {
   function accountChanged() {
     profileWindow?.close()
     reminderWindow?.window.close()
+    desktopToast?.window.destroy()
     closeVisitor()
     socialCheckedAt = 0
+    socialNotificationFloor = undefined
     socialAvailable = undefined
     socialPoll = undefined
     save()
@@ -553,7 +565,13 @@ function start(origin: string, lifecycle: PetLifecycle) {
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.once('ready-to-show', () => window.show())
-    window.on('closed', () => { if (rolePicker === window) rolePicker = undefined })
+    const cancelConfirmation = () => confirmations.get(window)?.finish(false)
+    window.webContents.on('did-start-loading', cancelConfirmation)
+    window.webContents.on('render-process-gone', cancelConfirmation)
+    window.on('closed', () => {
+      cancelConfirmation()
+      if (rolePicker === window) rolePicker = undefined
+    })
     void window.loadFile(join(root, 'ui', 'role-picker.html')).catch(() => window.destroy())
   }
 
@@ -679,9 +697,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     aiStudioInitialRole = (owner ? actionsTarget?.id : undefined) ?? role.id
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-    const cancelConfirmation = () => {
-      if (aiStudioConfirmation?.owner === window) aiStudioConfirmation.finish(false)
-    }
+    const cancelConfirmation = () => confirmations.get(window)?.finish(false)
     window.webContents.on('did-start-loading', cancelConfirmation)
     window.webContents.on('render-process-gone', cancelConfirmation)
     window.once('closed', cancelConfirmation)
@@ -719,15 +735,14 @@ function start(origin: string, lifecycle: PetLifecycle) {
     const accountId = session.getAccount()?.id
     if (!accountId) return
     const idOfRole = role.id
-    try {
-      const visual = await loadRoleAction(idOfRole, id)
-      if (session.getAccount()?.id !== accountId || role.id !== idOfRole || quitting || !visual) return
-      queuedLocalAction = visual
-      showNext()
-    } catch {
-      if (!pet.isDestroyed()) void dialog.showMessageBox(pet, { type: 'warning', title: '动作无法播放',
-        message: '动作素材不存在或已损坏，请在动作库检查。' }).catch(() => {})
+    const visual = await loadRoleAction(idOfRole, id).catch(() => undefined)
+    if (session.getAccount()?.id !== accountId || role.id !== idOfRole || quitting) return
+    if (!visual) {
+      showDesktopToast('动作无法播放。请在动作库检查素材。', 'warning')
+      return
     }
+    queuedLocalAction = visual
+    showNext()
   }
 
   function openPersonalReminders() {
@@ -828,8 +843,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return { ok: true, username: account.username, nickname: account.nickname ?? '', bio: account.bio ?? '', avatarSrc } as const
   }
 
-  function openAccount() {
+  function openAccount(passwordChangedFor?: string) {
     if (quitting) return
+    if (passwordChangedFor) accountWindow?.close()
     if (accountWindow) { accountWindow.focus(); return }
     const window = new BrowserWindow({
       ...windowOptions, width: 382, height: 326, transparent: false, hasShadow: true, backgroundColor: '#fffcf7',
@@ -852,7 +868,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
         loginRequest = undefined
       }
     })
-    void window.loadFile(join(root, 'ui', 'account.html')).catch(() => window.destroy())
+    const options = passwordChangedFor ? { query: { passwordChanged: '1', username: passwordChangedFor } } : undefined
+    void window.loadFile(join(root, 'ui', 'account.html'), options).catch(() => window.destroy())
   }
 
   function syncChatBadge() {
@@ -974,6 +991,41 @@ function start(origin: string, lifecycle: PetLifecycle) {
     bubble.setPosition(point.x, point.y)
   }
 
+  function showDesktopToast(message: string, variant: 'success' | 'warning' | 'danger') {
+    if (quitting || pet.isDestroyed()) return
+    const area = screen.getDisplayMatching(pet.getBounds()).workArea
+    if (!desktopToast) {
+      const window = new BrowserWindow({
+        ...windowOptions, width: Math.min(346, area.width), height: Math.min(160, area.height),
+        title: '醒酒器桌宠提示', focusable: false,
+      })
+      configureMacOverlay(window, 1)
+      window.setIgnoreMouseEvents(true)
+      window.webContents.on('will-navigate', event => event.preventDefault())
+      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      const ready = window.loadFile(join(root, 'ui', 'feedback-window.html'))
+      const entry = desktopToast = { window, ready }
+      window.once('closed', () => {
+        if (desktopToast !== entry) return
+        clearTimeout(desktopToast.timer)
+        desktopToast = undefined
+      })
+      window.webContents.once('render-process-gone', () => { if (!window.isDestroyed()) window.destroy() })
+    }
+    const entry = desktopToast
+    void entry.ready.then(() => {
+      if (quitting || desktopToast !== entry || entry.window.isDestroyed()) return
+      const window = entry.window
+      const { width, height } = window.getBounds()
+      const point = fit({ x: area.x + Math.round((area.width - width) / 2), y: area.y + area.height - height, width, height }, area)
+      window.setPosition(point.x, point.y)
+      window.webContents.send('pet:desktop-toast', message, variant)
+      if (!window.isVisible()) window.showInactive()
+      clearTimeout(entry.timer)
+      entry.timer = setTimeout(() => window.destroy(), 3000)
+    }).catch(() => { if (!entry.window.isDestroyed()) entry.window.destroy() })
+  }
+
   function showIncomingAction() {
     if (!petCanShowIncomingActions || pet.isDestroyed() || !pet.isVisible() || drag || pet.webContents.isLoadingMainFrame()) return
     const heartId = receivedHearts.next()
@@ -1085,13 +1137,13 @@ function start(origin: string, lifecycle: PetLifecycle) {
     window.setPosition(point.x, point.y)
   }
 
-  function openChat(mode?: ChatMode) {
+  function openChat(mode: ChatMode = 'directory') {
     if (quitting) return
     if (!session.getAccount()) { openAccount(); return }
-    if (mode) chatMode = mode
+    chatMode = mode
     if (chatWindow) {
       if (chatWindow.isVisible()) chatWindow.focus()
-      if (mode && !chatWindow.webContents.isLoadingMainFrame()) {
+      if (!chatWindow.webContents.isLoadingMainFrame()) {
         chatWindow.webContents.send('pet:chat-mode', mode)
         chatMode = undefined
       }
@@ -1118,7 +1170,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     })
     window.webContents.once('did-finish-load', () => {
       if (chatWindow !== window) return
-      window.webContents.send('pet:chat-mode', chatMode ?? chatCache.get()?.view ?? 'directory')
+      window.webContents.send('pet:chat-mode', chatMode ?? 'directory')
       chatMode = undefined
     })
     window.on('closed', () => {
@@ -1241,13 +1293,15 @@ function start(origin: string, lifecycle: PetLifecycle) {
       }
     } finally { roleOperation = false }
   })
-  async function cachePublicRole(entry: Awaited<ReturnType<typeof publicAssets.manifest>>) {
+  async function cachePublicRole(entry: Awaited<ReturnType<typeof publicAssets.manifest>>, justPublished = false) {
     if (!entry.manifest || (entry.manifest as Partial<RoleVisual>).id !== entry.roleId) throw new Error('角色配置不匹配')
-    return roles.installPublic(entry.manifest, await publicAssets.download(entry), verifyRoleVisual)
+    return roles.installPublic(entry.manifest,
+      await publicAssets.download(entry, roles.readCachedPublicFiles(entry.roleId, entry.id)), verifyRoleVisual, { id:entry.id, version:entry.version, downloaded:!justPublished })
   }
-  ipcMain.handle('pet:roles-cloud-list', (event, before: unknown) => {
+  ipcMain.handle('pet:roles-cloud-list', async (event, before: unknown) => {
     if (!fromWindow(event, rolePicker) || (before !== undefined && typeof before !== 'string')) throw new Error('无效的公开角色请求')
-    return publicAssets.list('role', before)
+    const page = await publicAssets.list('role', before)
+    return { ...page, items: page.items.map(item => ({ ...item, cacheState: roles.publicStatus(item.roleId,item) })) }
   })
   ipcMain.handle('pet:roles-cloud-thumbnail', (event, id: unknown) => {
     if (!fromWindow(event, rolePicker) || typeof id !== 'string') throw new Error('无效的缩略图请求')
@@ -1288,36 +1342,47 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return { window, account, authorized: () => !quitting && window === aiStudioWindow &&
       fromWindow(event, window) && session.getToken() === token }
   }
-  function confirmInStudio(owner: BrowserWindow, details: {
+  type WindowConfirmation = {
     title: string; message: string; detail?: string; confirmLabel: string; destructive?: boolean
-  }, signal?: AbortSignal): Promise<boolean> {
-    if (owner.isDestroyed() || signal?.aborted || owner !== aiStudioWindow) return Promise.resolve(false)
-    if (aiStudioConfirmation) throw new Error('请先处理当前确认。')
+  }
+  function requestConfirmation(owner: BrowserWindow, channel: string, details: WindowConfirmation, signal?: AbortSignal) {
+    if (owner.isDestroyed() || signal?.aborted || quitting) return Promise.resolve(false)
+    if (confirmations.has(owner)) throw new Error('请先处理当前确认。')
     return new Promise<boolean>((resolve) => {
       const id = crypto.randomUUID()
       const cancel = () => finish(false)
       const finish = (accepted: boolean) => {
-        if (aiStudioConfirmation?.id !== id) return
-        aiStudioConfirmation = undefined
+        if (confirmations.get(owner)?.id !== id) return
+        confirmations.delete(owner)
         clearTimeout(timer)
         signal?.removeEventListener('abort', cancel)
         if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) {
-          try { owner.webContents.send('pet:ai-studio-confirmation-dismiss', id) } catch { /* window closed */ }
+          try { owner.webContents.send(channel + '-dismiss', id) } catch { /* window closed */ }
         }
-        resolve(accepted)
+        resolve(accepted && !signal?.aborted)
       }
       const timer = setTimeout(cancel, 120_000)
-      aiStudioConfirmation = {owner, id, finish}
-      signal?.addEventListener('abort', cancel, {once:true})
-      try { owner.webContents.send('pet:ai-studio-confirmation', {id, ...details}) }
+      confirmations.set(owner, { channel, id, finish })
+      signal?.addEventListener('abort', cancel, { once: true })
+      try { owner.webContents.send(channel, { id, ...details }) }
       catch { finish(false) }
     })
   }
-  ipcMain.on('pet:ai-studio-confirmation-reply', (event, id: unknown, accepted: unknown) => {
-    const pending = aiStudioConfirmation
-    if (!pending || pending.id !== id || !fromWindow(event, pending.owner)) return
-    pending.finish(accepted === true && !quitting && Boolean(session.getToken()))
-  })
+  function confirmInStudio(owner: BrowserWindow, details: WindowConfirmation, signal?: AbortSignal) {
+    return owner === aiStudioWindow
+      ? requestConfirmation(owner, 'pet:ai-studio-confirmation', details, signal) : Promise.resolve(false)
+  }
+  function listenForConfirmation(channel: string, getOwner: () => BrowserWindow | undefined) {
+    ipcMain.on(channel + '-reply', (event, id: unknown, accepted: unknown) => {
+      const owner = getOwner()
+      if (!owner || !fromWindow(event, owner)) return
+      const pending = confirmations.get(owner)
+      if (!pending || pending.id !== id || pending.channel !== channel) return
+      pending.finish(accepted === true && !quitting && Boolean(session.getToken()))
+    })
+  }
+  listenForConfirmation('pet:ai-studio-confirmation', () => aiStudioWindow)
+  listenForConfirmation('pet:roles-public-confirmation', () => rolePicker)
   function studioProviderFile(id: string) {
     if (!/^[a-f0-9]{24}$/.test(id)) throw new Error('账号无效。')
     return join(dataDir, 'ai-provider-' + id + '.json')
@@ -1370,7 +1435,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return true
   })
   async function studioRun<T>(ms: number, work: (signal: AbortSignal) => Promise<T>) {
-    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation) throw new Error('另一个创作操作正在进行。')
+    if (aiStudioBusy || aiStudioSaving || (aiStudioWindow && confirmations.has(aiStudioWindow))) throw new Error('另一个创作操作正在进行。')
     const controller = new AbortController()
     aiStudioBusy = controller
     const timeout = setTimeout(() => controller.abort(), ms)
@@ -1435,7 +1500,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   })
   ipcMain.handle('pet:ai-character-pick', async (event) => {
     const {window, authorized} = studioContext(event)
-    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation) throw new Error('另一个创作操作正在进行。')
+    if (aiStudioBusy || aiStudioSaving || confirmations.has(window)) throw new Error('另一个创作操作正在进行。')
     aiStudioSaving = true
     try {
       const picked = await dialog.showOpenDialog(window, {title:'选择角色参考图',
@@ -1476,7 +1541,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   ipcMain.handle('pet:ai-character-export', async (event, id: unknown) => {
     const {window, authorized} = studioContext(event)
     const candidate = typeof id==='string' ? aiCharacterCandidates.get(id) : undefined
-    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation || !candidate) throw new Error('未选定有效候选，或另一个操作正在进行。')
+    if (aiStudioBusy || aiStudioSaving || confirmations.has(window) || !candidate) throw new Error('未选定有效候选，或另一个操作正在进行。')
     aiStudioSaving = true
     try {
       const name = candidate.name.replace(/[<>:"/\\|?*]/g,'_').replace(/[. ]+$/,'') || '桌宠定稿'
@@ -1492,7 +1557,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   ipcMain.handle('pet:ai-character-load-final', async (event, input: unknown) => {
     const {window, authorized} = studioContext(event)
     const name = readCharacterRequest({name:input,description:'已有定稿',useReference:false}).name
-    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation) throw new Error('另一个创作操作正在进行。')
+    if (aiStudioBusy || aiStudioSaving || confirmations.has(window)) throw new Error('另一个创作操作正在进行。')
     aiStudioSaving = true
     try {
       const picked=await dialog.showOpenDialog(window,{title:'打开已保存的角色定稿',properties:['openFile'],
@@ -1695,7 +1760,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
     roleOperation = true
     try {
       const entry = await publicAssets.manifest(id, 'role')
-      try { roles.candidate(entry.roleId); return entry.roleId } catch { /* not cached */ }
+      if (roles.publicStatus(entry.roleId,entry) === 'offline') {
+        try { roles.candidate(entry.roleId); return entry.roleId } catch { /* repair verified public cache from source */ }
+      }
       return await cachePublicRole(entry)
     } finally { roleOperation = false }
   })
@@ -1715,12 +1782,17 @@ function start(origin: string, lifecycle: PetLifecycle) {
       report('validating')
       const pkg = await roles.readForPublish(choice.filePaths[0], verifyRoleVisual)
       if (owner !== rolePicker || !fromWindow(event, owner) || session.getToken() !== token) return
+      const accepted = await requestConfirmation(owner, 'pet:roles-public-confirmation', {
+        title: '公开角色', message: '将「' + pkg.manifest.displayName + '」上传到公开角色库？',
+        detail: '所有桌宠用户都可以查看和下载该角色。', confirmLabel: '公开角色',
+      })
+      if (!accepted || owner !== rolePicker || !fromWindow(event, owner) || session.getToken() !== token || quitting) return
       report('publishing')
       const metadata = { kind: 'role' as const, manifest: pkg.manifest }
       const entry = await publicAssets.publish(token, metadata, pkg.parts)
       report('caching')
-      try { return await cachePublicRole(entry) }
-      catch { throw new Error('角色已公开，但本地缓存未完成；可从公开角色库重新下载。') }
+      try { return await cachePublicRole(entry,true) }
+      catch { return { publicCacheIncomplete: true } as const }
     } finally { roleOperation = false }
   })
 
@@ -1777,6 +1849,40 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (token !== assemblyContext(event, id).token) throw new Error('账号已切换')
     return { local, preferences, active: role.id === target.id }
   })
+  ipcMain.handle('pet:actions-reminder-names', async (event, id: unknown, raw: unknown) => {
+    const { token, target } = assemblyContext(event, id)
+    if (!Array.isArray(raw) || raw.length > 53 ||
+        !raw.every((value) => typeof value === 'string' && /^[a-f0-9]{24}$/.test(value))) {
+      throw new Error('无效的动作编号')
+    }
+    const ids = [...new Set<string>(raw)]
+    const result: ({ id: string; name: string; downloadable: boolean } | { id: string; unavailable: true })[] = []
+    const allowed = () => {
+      try { return assemblyContext(event, id).token === token && actionsTarget === target }
+      catch { return false }
+    }
+    // Only read metadata, up to four in flight. Do not download or install sprites.
+    await Promise.all(Array.from({ length: Math.min(4, ids.length) }, async () => {
+      while (allowed() && ids.length) {
+        const assetId = ids.shift()!
+        try {
+          const asset = await publicAssets.manifest(assetId, 'action')
+          if (asset.roleId === target.id) {
+            const downloadable = asset.frameWidth === (target.cellWidth ?? 192) &&
+              asset.frameHeight === (target.cellHeight ?? 208) && Boolean(asset.frameCount && asset.frameMs)
+            result.push({ id: assetId, name: asset.name, downloadable })
+          } else {
+            result.push({ id: assetId, unavailable: true })
+          }
+        } catch (error) {
+          const status = (error as { status?: number })?.status
+          if (status === 404 || status === 410) result.push({ id: assetId, unavailable: true })
+          // Timeouts, rate limits and gateway failures remain unresolved so the view can retry.
+        }
+      }
+    }))
+    return allowed() ? result : []
+  })
   ipcMain.handle('pet:actions-assembly-local', async (event, id: unknown, actionId: unknown, forTimer: unknown) => {
     const { owner, token, target } = assemblyContext(event, id)
     if (!localActionId(actionId) || !(forTimer === null || typeof forTimer === 'boolean')) throw new Error('装配参数无效')
@@ -1798,12 +1904,24 @@ function start(origin: string, lifecycle: PetLifecycle) {
   })
   ipcMain.handle('pet:actions-try-out', async (event, id: unknown, actionId: unknown) => {
     const { token, target } = assemblyContext(event, id)
-    if (!localActionId(actionId) || role.id !== target.id || !pet.isVisible() || pet.isDestroyed())
-      throw new Error('请先在桌面启用并显示这个角色')
+    const selected = role
+    const visible = () => role === selected && role.id === target.id && rolePainted && !pet.isDestroyed() && pet.isVisible()
+    if (!visible()) throw new Error('请先在桌面启用并显示这个角色')
+    const ready = () => {
+      if (token !== assemblyContext(event, id).token || !visible()) throw new Error('角色已切换或隐藏，未试播')
+      if (active || incomingAction || drag || typing || queuedLocalAction) throw new Error('桌宠正忙，请稍后再试')
+    }
+    ready()
+    if (typeof actionId === 'string' && STANDARD_REMINDER_IDS.has(actionId)) {
+      const motion = actionId.slice('motion-'.length) as PetMotion
+      if (selected.motions ? !Object.hasOwn(selected.motions, motion) : selected.id !== DEFAULT_ROLE.id)
+        throw new Error('这个角色没有该动作素材')
+      playMotion(motion, true)
+      return
+    }
+    if (!localActionId(actionId)) throw new Error('这个提醒暂时没有可试播的动作素材')
     const visual = await loadRoleAction(target.id, actionId)
-    if (token !== assemblyContext(event, id).token || role.id !== target.id || !pet.isVisible() || pet.isDestroyed())
-      throw new Error('角色已切换或隐藏，未试播')
-    if (active || incomingAction || drag) throw new Error('桌宠正忙，请稍后再试')
+    ready()
     pet.webContents.send('pet:local-action', visual)
   })
   ipcMain.handle('pet:actions-pick', async (event, id: unknown) => {
@@ -1823,25 +1941,35 @@ function start(origin: string, lifecycle: PetLifecycle) {
         !entry.frameCount || !entry.frameMs) throw new Error('该动作帧尺寸与当前角色不兼容')
     const id = publicActionLocalId(entry.id)
     const found = (await actions.list(target.id)).find((action) => action.id === id)
+    const buffers = new Map<string, Buffer>()
     if (found?.publicAssetId === entry.id && found.sourceRoleId === target.id) {
-      await loadRoleAction(target.id, id)
-      return found
+      const local = await loadRoleAction(target.id, id)
+      if (local && (!entry.version || entry.version === found.cacheVersion)) return found
+      if (local) buffers.set('sheet.webp', Buffer.from(local.imageUrl.slice('data:image/webp;base64,'.length),'base64'))
     }
-    const data = await publicAssets.download(entry)
+    const data = await publicAssets.download(entry,buffers)
+    const bytes = data.get('sheet.webp')!
+    const alreadyHadLocal = Boolean(found)
     return actions.installPublic({
       id, roleId: target.id, name: entry.name, frameWidth: entry.frameWidth, frameHeight: entry.frameHeight,
       frameCount: entry.frameCount, frameMs: entry.frameMs, publicAssetId: entry.id, sourceRoleId: target.id,
-    }, data.get('sheet.webp')!)
+      ...(entry.version ? { cacheVersion:entry.version } : {}), cacheBytes:bytes.length,
+      ...(!justPublished && (!alreadyHadLocal || found?.cacheDownloaded) ? { cacheDownloaded:true as const } : {}),
+    }, bytes)
   }
   ipcMain.handle('pet:actions-cloud-list', async (event, before: unknown) => {
     const target = actionsTarget
     if (!fromWindow(event, actionsWindow) || !target ||
         (before !== undefined && typeof before !== 'string')) throw new Error('无效的公开动作请求')
     const [page, local] = await Promise.all([publicAssets.list('action', before), roleActionsList(target.id)])
-    const cache = new Set(local.map((item) => item.id))
+    const cache = new Map(local.map((item) => [item.id,item]))
     return { ...page, items: page.items.map((item) => {
       const localId = publicActionLocalId(item.id)
-      return { ...item, cachedId: cache.has(localId) ? localId : undefined,
+      const stored = cache.get(localId)
+      const cacheState = stored ? (item.version && item.version !== stored.cacheVersion ? 'outdated' : 'offline')
+        : 'missing'
+      return { ...item, cachedId: stored ? localId : undefined,
+        cacheState, cacheBytes:stored?.cacheBytes, cacheRemovable:stored?.cacheDownloaded === true,
         compatible: item.roleId === target.id && item.frameWidth === (target.cellWidth ?? 192) && item.frameHeight === (target.cellHeight ?? 208),
         ...(item.roleId !== target.id ? { incompatibility: item.roleId === 'unbound' ? '未绑定角色' : '其他角色' } : {}) }
     }) }
@@ -1854,6 +1982,18 @@ function start(origin: string, lifecycle: PetLifecycle) {
       const entry = await cachePublicAction(target, await publicAssets.manifest(id, 'action'))
       await refreshActions()
       return entry
+    } finally { actionCloudBusy = false }
+  })
+  ipcMain.handle('pet:actions-cloud-clear-cache', async (event, id: unknown, bytes: unknown) => {
+    const target = actionsTarget, owner = session.getAccount()?.id
+    if (!fromWindow(event,actionsWindow) || !target || !owner || typeof id !== 'string' || typeof bytes !== 'number' ||
+        !Number.isSafeInteger(bytes) || bytes <= 0 || actionCloudBusy) throw new Error('暂时不能清理下载缓存')
+    actionCloudBusy = true
+    try {
+      const result = await actions.clearPublicCache(target.id,id,bytes,
+        () => !quitting && fromWindow(event,actionsWindow) && target === actionsTarget && owner === session.getAccount()?.id)
+      await refreshActions()
+      return result
     } finally { actionCloudBusy = false }
   })
   ipcMain.handle('pet:actions-publish-local', async (event, roleId: unknown, id: unknown) => {
@@ -1897,7 +2037,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
         const entry = await cachePublicAction(target, result, true)
         await refreshActions()
         return entry
-      } catch { throw new Error('动作已公开，但本地缓存未完成；可从公开动作库重新下载。') }
+      } catch { return { publicCacheIncomplete: true } as const }
     } finally { actionCloudBusy = false }
   })
   ipcMain.handle('pet:actions-load', (event, roleId: unknown, id: unknown) => {
@@ -2035,13 +2175,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (typeof oldPassword !== 'string' || !oldPassword || Buffer.byteLength(oldPassword) > 256 ||
         typeof newPassword !== 'string' || [...newPassword].length < 8 || Buffer.byteLength(newPassword) > 72 ||
         oldPassword === newPassword) return { ok: false, message: '新密码至少 8 个字符，且不能与原密码相同。' }
+    const username = session.getAccount()?.username
     profileBusy = true
     try {
       await session.changePassword(oldPassword, newPassword)
-      if (!quitting) {
-        await dialog.showMessageBox({ type: 'info', title: '密码已修改', message: '请用新密码重新登录桌宠。' })
-        if (!session.getAccount()) openAccount()
-      }
+      if (!quitting && !session.getAccount()) openAccount(username)
       return { ok: true }
     } catch (error) { return profileError(error) }
     finally { profileBusy = false }
@@ -2081,15 +2219,19 @@ function start(origin: string, lifecycle: PetLifecycle) {
   ipcMain.handle('pet:social-record', (event, conversationId: unknown, id: unknown) =>
     fromWindow(event, chatWindow) && isPrivateConversation(conversationId) && isChatMessageId(id)
       ? chat.socialRecord(conversationId, id) : invalidChatRequest)
+  ipcMain.handle('pet:social-visit-info', (event) =>
+    fromWindow(event, chatWindow) && session.getToken() ? { custom: !socialRole(role.id) } : invalidChatRequest)
   ipcMain.handle('pet:social-send-visit', async (event, conversationId: unknown, clientId: unknown) => {
     const token = session.getToken(), visual = role
     if (!fromWindow(event, chatWindow) || !token || !rolePainted ||
         !isPrivateConversation(conversationId) || !isSocialClientId(clientId)) return invalidChatRequest
     const builtin = socialRole(visual.id)
+    const capability = await chat.socialCapabilities()
+    const version = capability.ok ? capability.data.visitVersion : undefined
+    const canSendVisitArt = capability.ok && capability.data.visitArtVersion === 1
     let frame: string | undefined
     if (!builtin) {
-      const capability = await chat.socialCapabilities()
-      if (!capability.ok || capability.data.visitVersion !== 2) {
+      if (version !== 2) {
         return { ok: false, message: '服务端还不支持自定义桌宠串门，没有发送；不会换成默认角色。' }
       }
       try {
@@ -2105,10 +2247,22 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (token !== session.getToken() || visual !== role || !fromWindow(event, chatWindow)) {
       return { ok: false, message: '角色或账号已切换，请重新确认送花。' }
     }
-    const receipt = await chat.socialVisit(conversationId, clientId, builtin ?? 'local-custom', frame)
+    let visitArt: string | undefined
+    if (canSendVisitArt) {
+      try {
+        const choices = await roleExtraChoices(visual)
+        const special = [...choices.values()].find(choice => flowerOfferName(choice.name))
+        const offer = special ? await loadRoleExtraChoice(visual, special) : undefined
+        visitArt = await withAiCanvas((run) => buildVisitArt(root, visual, run, offer))
+      } catch { /* Same-role legacy playback stays available if optional art cannot be encoded. */ }
+    }
+    if (token !== session.getToken() || visual !== role || !fromWindow(event, chatWindow)) {
+      return { ok: false, message: '角色或账号已切换，请重新确认送花。' }
+    }
+    const receipt = await chat.socialVisit(conversationId, clientId, builtin ?? 'local-custom', frame, visitArt)
     if (receipt.ok && token === session.getToken() && isChatMessageId(receipt.data.id) && !state.chatActions?.includes(receipt.data.id)) {
       recordChatAction(receipt.data.id)
-      const detail = builtin ? receipt : await chat.socialRecord(conversationId, receipt.data.id)
+      const detail = builtin && !receipt.data.hasVisitArt ? receipt : await chat.socialRecord(conversationId, receipt.data.id)
       if (detail.ok && token === session.getToken() && detail.data.canReplay) showVisit(detail.data, 'leave')
     }
     return receipt
@@ -2174,7 +2328,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     const receipt = await chat.socialRecord(conversationId, id)
     if (!receipt.ok) return receipt
     if (token !== session.getToken() || receipt.data.type !== 'visit' || receipt.data.canReplay !== true) return invalidChatRequest
-    if (!socialRole(receipt.data.roleId) && !receipt.data.roleFrame) {
+    if (!socialRole(receipt.data.roleId) && !receipt.data.roleFrame && !isVisitArt(receipt.data.visitArt)) {
       return { ok: false, message: '这次串门的角色素材暂不可用，不会换成默认角色。' }
     }
     return showVisit(receipt.data, receipt.data.mine ? 'leave' : 'enter')
@@ -2287,6 +2441,34 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (result.ok && active === notice && notice?.confirmConversation === conversationId && notice.reminder.id === id) dismiss()
     return result
   })
+
+  async function sendDesktopHeart(clientId: string, token: string) {
+    const failure = { ok: false, message: '暂时无法确认爱心是否送达，请重试。' } as const
+    let result: Awaited<ReturnType<typeof chat.send>>
+    try {
+      const contacts = await chat.friends(true)
+      if (token !== session.getToken() || quitting) return invalidChatRequest
+      if (!contacts.ok) result = contacts
+      else {
+        let conversationId: string | undefined
+        if (!contacts.data.legacy) {
+          const available = contacts.data.friendships.filter((friend) => friend.canSend && friend.status === 'active')
+          if (available.length !== 1) {
+            openChat(available.length ? 'heart' : 'contacts')
+            return { ok: false, message: available.length ? '请选择收件人' : '请先添加好友' } as const
+          }
+          conversationId = available[0].conversationId
+        }
+        result = await chat.send({ clientId, kind: 'heart', conversationId })
+      }
+    } catch { result = failure }
+    if (token === session.getToken()) {
+      if (result.ok) showDesktopToast('已发送爱心。', 'success')
+      else showDesktopToast(result.message || failure.message, 'warning')
+    }
+    return result
+  }
+
   ipcMain.handle('pet:chat-send', async (event, value: Partial<ChatSend> | null) => {
     const fromPet = fromWindow(event, pet)
     if ((!fromPet && !fromWindow(event, chatWindow)) || !value || typeof value.clientId !== 'string' ||
@@ -2301,30 +2483,18 @@ function start(origin: string, lifecycle: PetLifecycle) {
             value.preset === undefined && isPersonalReminderText(value.text))) ||
         (value.kind === 'knock' && isConversationId(value.conversationId) && !isGroupChatId(value.conversationId) &&
           value.text === undefined && value.preset === undefined && value.reminderId === undefined))))) return invalidChatRequest
-    if (!session.getToken()) {
+    const token = session.getToken()
+    if (!token) {
       openAccount()
       return { ok: false, message: '请先登录桌宠账号。' }
     }
-    const token = session.getToken()
-    let conversationId = value.conversationId
+    const conversationId = value.conversationId
     if (conversationId !== undefined && (!isConversationId(conversationId) || fromPet)) return invalidChatRequest
-    if (fromPet) {
-      const contacts = await chat.friends(true)
-      if (token !== session.getToken() || quitting) return invalidChatRequest
-      if (!contacts.ok) return contacts
-      if (!contacts.data.legacy) {
-        const available = contacts.data.friendships.filter((friend) => friend.canSend && friend.status === 'active')
-        if (available.length !== 1) {
-          openChat(available.length ? 'heart' : 'contacts')
-          return { ok: false, message: available.length ? '请选择收件人' : '请先添加好友' }
-        }
-        conversationId = available[0].conversationId
-      }
-    }
+    if (fromPet) return value.mentionIds === undefined ? sendDesktopHeart(value.clientId, token) : invalidChatRequest
     if (isGroupChatId(conversationId) && value.kind !== 'text') return invalidChatRequest
     const mentionIds = value.mentionIds
     const ownId = session.getAccount()?.id
-    if (mentionIds !== undefined && (fromPet || !isGroupChatId(conversationId) || value.kind !== 'text' ||
+    if (mentionIds !== undefined && (!isGroupChatId(conversationId) || value.kind !== 'text' ||
         !Array.isArray(mentionIds) || mentionIds.length < 1 || mentionIds.length > 5 ||
         mentionIds.some((id) => typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id) || id === ownId) ||
         new Set(mentionIds).size !== mentionIds.length)) return invalidChatRequest
@@ -2359,18 +2529,16 @@ function start(origin: string, lifecycle: PetLifecycle) {
       { type: 'separator' },
       account ? { label: '账号 · ' + (account.nickname || account.username), submenu: [
         { label: '个人资料…', click: openProfile },
-        { label: '切换账号…', click: openAccount },
+        { label: '切换账号…', click: () => openAccount() },
         { label: '退出登录', click: () => { accountWindow?.close(); session.logout() } },
-      ] } : { label: '登录桌宠账号…', click: openAccount },
+      ] } : { label: '登录桌宠账号…', click: () => openAccount() },
       ...(account ? [{ label: '我的定时提醒…', click: openPersonalReminders }] : []),
       ...(account && mcpSupported ? [{ label: '本机 MCP…', click: openMcpSettings }] : []),
       ...lifecycle.menuItems(() => syncPetVisibility(pet.isVisible())),
       ...(updateMenu ? [updateMenu] : []),
       { label: '关于醒酒器', click: () => {
-        void shell.openExternal('https://www.giovan.cn').catch(() => {
-          void dialog.showMessageBox({ type: 'warning', title: '关于醒酒器',
-            message: '无法打开默认浏览器，请手动访问 www.giovan.cn。' }).catch(() => {})
-        })
+        void shell.openExternal('https://www.giovan.cn').catch(() =>
+          showDesktopToast('无法打开默认浏览器，请手动访问 www.giovan.cn。', 'warning'))
       } },
       { label: '退出', click: () => app.quit() },
     ]
@@ -2523,13 +2691,10 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (mcpSettings && !mcpSettings.isDestroyed() && !mcpSettings.webContents.isDestroyed())
       mcpSettings.webContents.send('pet:mcp-state',mcpView())
   }
-  async function confirmMcpImport(message: string, detail: string, signal: AbortSignal) {
-    if (signal.aborted || pet.isDestroyed()) return false
-    // macOS 需要有可见的父窗口才能显示可随 MCP 请求取消的确认框。
-    if (!pet.isVisible()) pet.showInactive()
-    const result = await dialog.showMessageBox(pet, { type:'question', title:'导入本机桌宠素材', message, detail,
-      buttons:['取消','导入本机'], defaultId:0, cancelId:0, noLink:true, signal })
-    return result.response === 1 && !signal.aborted
+  function confirmMcpImport(message: string, detail: string, signal: AbortSignal) {
+    return desktopFeedback.show({
+      type: 'question', title: '导入本机桌宠素材', message, detail, confirmLabel: '导入本机',
+    }, true, signal)
   }
   function syncDesktopMcp() {
     const owner = accountId === session.getAccount()?.id && session.getToken() ? accountId : undefined
@@ -2718,7 +2883,19 @@ function start(origin: string, lifecycle: PetLifecycle) {
 
   const timer = setInterval(checkReminders, 5_000)
   const sessionVerifyTimer = setInterval(() => { void session.verify() }, 60_000)
-  powerMonitor.on('suspend', () => { closeVisitor(); chat.pause() })
+  powerMonitor.on('suspend', () => {
+    chatSleeping = true
+    closeVisitor()
+    chat.pause()
+    textNudge.clear()
+    receivedHearts.clear()
+    receivedConfirmations.clear()
+    clearTimeout(incomingAction?.timer)
+    incomingAction = undefined
+    for (let i = queue.length - 1; i >= 0; i--) if (queue[i].fromChat) queue.splice(i, 1)
+    if (drag?.notice?.fromChat) drag.notice = undefined
+    if (active?.fromChat) dismiss()
+  })
   if (process.platform === 'darwin') powerMonitor.on('shutdown', () => lifecycle.stop('shutdown'))
   if (process.platform === 'win32') {
     pet.on('query-session-end', () => lifecycle.stop('shutdown'))
@@ -2728,6 +2905,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
   screen.on('display-metrics-changed', closeVisitor)
   const randomWarmTimer = setInterval(warmRandomActions, 2 * 60_000)
   powerMonitor.on('resume', () => {
+    if (chatSleeping) socialNotificationFloor = Date.now()
+    chatSleeping = false
     warmRandomActions()
     void session.verify()
     checkReminders()
@@ -2756,6 +2935,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
       save()
     }
     updates.dispose()
+    desktopFeedback.dispose()
+    desktopToast?.window.destroy()
     loginRequest?.abort()
     session.dispose()
     chat.pause()

@@ -7,6 +7,10 @@
     pending: '等待对方确认', accepted: '已完成', rejected: '已拒绝',
     cancelled: '已取消', expired: '已过期', unavailable: '好友关系已变更',
   }
+  const historyPageSize = 5
+  const filters = { received: '收到的花', sent: '送出的花', photo: '合照' }
+  const category = item => item.type === 'photo' ? 'photo' : item.mine ? 'sent' : 'received'
+  const homeOrHistory = s => s.view === 'home' || s.view === 'history'
   const requests = new Map()
   let active = null
   function el(tag, className, label) {
@@ -15,19 +19,46 @@
     if (label) n.textContent = label
     return n
   }
+  function lineIcon(shape) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+    svg.setAttribute('viewBox', '0 0 24 24')
+    svg.setAttribute('aria-hidden', 'true')
+    svg.setAttribute('focusable', 'false')
+    const path = document.createElementNS(svg.namespaceURI, 'path')
+    path.setAttribute('d', shape)
+    svg.append(path)
+    return svg
+  }
   const dialog = el('dialog', 'pet-social-dialog')
   dialog.setAttribute('aria-labelledby', 'pet-social-title')
   const header = el('header', 'pet-social-header')
   const title = el('h2', '', '桌宠互动')
   title.id = 'pet-social-title'
-  const close = el('button', 'pet-social-button pet-social-close', '关闭')
+  title.tabIndex = -1
+  const close = el('button', 'pet-social-close')
+  close.dataset.petClose = ''
+  close.setAttribute('aria-label', '关闭')
+  close.title = '关闭'
   close.type = 'button'
   close.onclick = () => dialog.close()
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault()
     dialog.close()
   })
-  header.append(title, close)
+  const historyBack = el('button', 'pet-social-button pet-social-header-back')
+  historyBack.append(lineIcon('m14 6-6 6 6 6'))
+  historyBack.type = 'button'
+  historyBack.setAttribute('aria-label', '返回桌宠互动')
+  historyBack.onclick = () => {
+    if (!active || active.busy) return
+    active.view = 'home'
+    setNote(active, '')
+    render(active)
+    content.querySelector('.pet-social-all-records')?.focus()
+  }
+  const headingGroup = el('div', 'pet-social-title-group')
+  headingGroup.append(historyBack, title)
+  header.append(headingGroup, close)
   const body = el('section', 'pet-social-body')
   const note = el('p', 'pet-social-note')
   note.setAttribute('role', 'status')
@@ -79,9 +110,14 @@
       if (pending) requests.delete(pending.k)
       if (active === s) {
         s.items.set(item.id, item)
-        s.view = 'history'
-        s.focusId = item.id
-        render(s, false)
+        if (item.type === 'photo' && item.status === 'accepted') {
+          openPhoto(s, item, 'history')
+        } else {
+          s.view = homeOrHistory(s) ? s.view : s.returnView || 'home'
+          if (s.view === 'history') s.filter = category(item)
+          s.focusId = item.id
+          render(s, false)
+        }
         setNote(s, message)
         void refresh(s)
       }
@@ -89,11 +125,13 @@
       setNote(s, err?.message || '操作没完成，请重试', true)
     } finally {
       toggleBusy(s, false)
-      if (active === s && s.focusId) focusCard(s)
+      if (active === s && s.view === 'photo') content.querySelector('.pet-social-photo-title')?.focus()
+      else if (active === s && s.focusId) focusCard(s)
     }
   }
 
   function focusCard(s) {
+    if (s.busy) return
     const handoff = [...content.querySelectorAll('[data-social-id]')].find((n) => n.dataset.socialId === s.focusId)
     if (!handoff) return
     handoff.focus({ preventScroll: true })
@@ -105,19 +143,32 @@
 
   function render(s, resetScroll = true) {
     if (active !== s) return
+    title.textContent = s.view === 'history' ? '互动记录' : '桌宠互动'
+    historyBack.hidden = s.view !== 'history'
     const scroll = body.scrollTop
     content.replaceChildren()
     content.inert = s.busy
     if (resetScroll) body.scrollTop = 0
+    if (s.view === 'photo') {
+      renderPhoto(s, s.items.get(s.photoId))
+      return
+    }
     if (s.view === 'visit') {
       const card = el('section', 'pet-social-card')
-      const p = el('p', '', '送一朵花给「' + friend(s) + '」。会用你当前的桌宠。若为自定义角色，只给这位好友分享一个角色画面，不会公开素材。对方离线也能稍后查看。')
+      const p = el('p', '', '让你当前的桌宠给「' + friend(s) + '」送一朵花？')
+      const privacy = el('p', 'pet-social-state', '仅「' + friend(s) + '」可见，不公开素材。')
+      privacy.hidden = true
+      if (pet.socialVisitInfo) {
+        Promise.resolve().then(() => pet.socialVisitInfo()).then((info) => {
+          if (active === s && card.isConnected) privacy.hidden = info?.custom !== true
+        }).catch(() => {})
+      }
       const actions = el('div', 'pet-social-actions')
-      actions.append(button('返回', () => back(s)), button('确认送花', () => {
+      actions.append(button('返回', () => back(s)), button('送花', () => {
         const pending = pendingKey(s, 'visit', '')
         void write(s, () => pet.socialVisit(s.id, pending.clientId), '花送出去了', pending)
       }, true))
-      card.append(p, actions)
+      card.append(p, privacy, actions)
       content.append(card)
       return
     }
@@ -200,32 +251,130 @@
       content.append(card)
       return
     }
-    if (s.canInteract) {
-      const actions = el('div', 'pet-social-actions pet-social-menu')
-      actions.append(button('串门送花', () => enter(s, 'visit')), button('双人合照', () => enter(s, 'invite'), true))
-      content.append(actions)
+    if (s.view === 'home' && s.canInteract) {
+      const launch = el('section', 'pet-social-launch')
+      launch.append(el('h3', 'pet-social-section', '发起互动'),
+        launchCard('串门送花', '让桌宠去好友家串门', '送一朵花', 'visit'),
+        launchCard('双人合照', '邀请好友一起拍', '发出邀请', 'invite'))
+      content.append(launch)
     }
-    if (!s.items.size) {
-      content.append(el('p', 'pet-social-empty', s.loading ? '正在读取互动记录…' : '还没有互动记录'))
-    } else {
-      const heading = el('h3', 'pet-social-section', '互动记录')
+    if (s.historyError) {
+      const warning = el('p', 'pet-social-history-warning', (s.items.size ? '互动记录暂未刷新，已保留当前记录。' : '暂时没能读取互动记录。') + s.historyError.message)
+      warning.setAttribute('role', 'status')
+      content.append(warning, button('重试读取', () => void refresh(s, s.historyError?.paginate === true)))
+    }
+    const items = [...s.items.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
+    if (s.view === 'home') {
+      const heading = el('div', 'pet-social-recent-heading')
+      const all = button('全部记录', () => showHistory(s))
+      all.classList.add('pet-social-all-records')
+      heading.append(el('h3', '', '最近互动'), all)
       content.append(heading)
-      for (const item of [...s.items.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))) {
-        content.append(renderCard(s, item))
+      const recent = el('div', 'pet-social-recent-list')
+      for (const item of items.slice(0, 2)) {
+        const row = button('', () => showHistory(s, item))
+        row.classList.add('pet-social-recent-row')
+        row.dataset.socialId = item.id
+        row.append(el('span', '', itemTitle(s, item) + (item.type === 'photo' ? ' · ' + (states[item.status] || '暂无状态') : '')),
+          el('span', 'pet-social-time', formatTime(item.createdAt)))
+        recent.append(row)
       }
-      if (s.more) content.append(button('查看更多', () => void refresh(s, true)))
+      content.append(recent)
+      if (!items.length && !s.historyError) content.append(el('p', 'pet-social-empty', s.loading ? '正在读取互动记录…' : '还没有互动记录'))
+    } else {
+      const choices = el('div', 'pet-social-filters')
+      choices.setAttribute('role', 'group')
+      choices.setAttribute('aria-label', '互动记录分类')
+      for (const [key, label] of Object.entries(filters)) {
+        const chip = button(label, () => {
+          s.filter = key
+          s.historyPage = 0
+          s.focusId = ''
+          render(s)
+          content.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true })
+        })
+        chip.setAttribute('aria-pressed', String(s.filter === key))
+        choices.append(chip)
+      }
+      content.append(choices)
+      const filtered = historyItems(s, items)
+      const focusIndex = filtered.findIndex(item => item.id === s.focusId)
+      if (focusIndex !== -1) s.historyPage = Math.floor(focusIndex / historyPageSize)
+      const lastPage = Math.max(0, Math.floor((filtered.length - 1) / historyPageSize))
+      s.historyPage = Math.min(s.historyPage, lastPage)
+      const start = s.historyPage * historyPageSize
+      const list = el('div', 'pet-social-history-list')
+      for (const item of filtered.slice(start, start + historyPageSize)) list.append(renderCard(s, item))
+      content.append(list)
+      if (!filtered.length && !s.historyError) content.append(el('p', 'pet-social-empty',
+        s.loading ? '正在读取互动记录…' : s.more ? '最近记录里没有这一类。' : '还没有这类互动记录。'))
+      if (lastPage > 0 || s.more) {
+        const pagination = el('nav', 'pet-social-pagination')
+        pagination.setAttribute('aria-label', '互动记录分页')
+        if (s.historyPage > 0) pagination.append(button('上一页', () => void changeHistoryPage(s, -1)))
+        if (s.historyPage < lastPage || s.more) pagination.append(button('查看更早记录', () => void changeHistoryPage(s, 1)))
+        content.append(pagination)
+      }
     }
     if (!resetScroll) body.scrollTop = scroll
     focusCard(s)
+
+    function launchCard(name, hint, label, view) {
+      const row = el('div', 'pet-social-launch-card')
+      const mark = el('span', 'pet-social-launch-icon')
+      mark.setAttribute('aria-hidden', 'true')
+      mark.append(lineIcon(view === 'visit'
+        ? 'M12 21v-8m0 5c2-3 5-3 6-3m-6 5c-2-3-5-3-6-3M12 5c-2-4-6-1-4 2-4 1-2 5 1 4 0 4 5 4 6 0 4 1 5-3 1-4 2-4-3-5-4-2Z'
+        : 'M4 7h4l2-3h4l2 3h4a1 1 0 0 1 1 1v11H3V8a1 1 0 0 1 1-1ZM15 12.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z'))
+      const copy = el('div', 'pet-social-launch-copy')
+      copy.append(el('h3', '', name), el('p', 'pet-social-state', hint))
+      row.append(mark, copy, button(label, () => enter(s, view), view === 'visit'))
+      return row
+    }
+  }
+
+  function showHistory(s, item) {
+    if (s.busy) return
+    s.view = 'history'
+    s.filter = item ? category(item) : 'received'
+    s.historyPage = 0
+    s.focusId = item?.id || ''
+    setNote(s, '')
+    render(s)
+    if (!item) content.querySelector('[aria-pressed="true"]')?.focus()
+  }
+  function historyItems(s, items = [...s.items.values()]) {
+    const pending = item => item.status === 'pending' && !item.mine
+    return items.filter(item => category(item) === s.filter).sort((a, b) =>
+      (s.filter === 'photo' ? Number(pending(b)) - Number(pending(a)) : 0) ||
+      new Date(b.createdAt) - new Date(a.createdAt))
+  }
+  function itemTitle(s, item) {
+    return item.type === 'photo' ? '双人合照' : item.mine
+      ? '你给「' + friend(s) + '」送了一朵花'
+      : (item.senderName || friend(s)) + '送来一朵花'
+  }
+  function formatTime(value) {
+    const at = new Date(value)
+    if (!Number.isFinite(at.getTime())) return ''
+    const today = new Date()
+    const yesterday = new Date()
+    yesterday.setDate(today.getDate() - 1)
+    const day = at.toDateString()
+    const date = day === today.toDateString() ? '今天' : day === yesterday.toDateString() ? '昨天'
+      : (at.getFullYear() === today.getFullYear() ? '' : at.getFullYear() + ' 年 ') + (at.getMonth() + 1) + ' 月 ' + at.getDate() + ' 日'
+    return date + ' ' + String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0')
   }
 
   function renderCard(s, item) {
-    const card = el('article', 'pet-social-card')
+    const card = el('article', 'pet-social-card pet-social-history-card')
     card.tabIndex = -1
     card.dataset.socialId = item.id
     const actions = el('div', 'pet-social-actions')
+    const copy = el('div', 'pet-social-history-copy')
+    copy.append(el('h3', '', itemTitle(s, item)), el('p', 'pet-social-time', formatTime(item.createdAt)))
+    card.append(copy)
     if (item.type === 'visit') {
-      card.append(el('h3', '', item.mine ? '你送出一朵花' : (item.senderName || friend(s)) + ' 送来一朵花'))
       if (!item.mine && item.canReplay && s.canInteract) {
         actions.append(button('看串门', async () => {
           if (s.busy) return
@@ -236,83 +385,153 @@
             setNote(s, '串门正在播放')
           } catch (err) { setNote(s, err?.message || '暂时不能播放', true) }
           finally { toggleBusy(s, false) }
-        }), button('回送一朵花', () => enter(s, 'visit')))
+        }))
       }
     } else {
-      card.append(el('h3', '', '双人合照'))
-      card.append(el('p', 'pet-social-state', states[item.status] || '状态暂不可用'))
+      copy.append(el('p', 'pet-social-state', states[item.status] || '状态暂不可用'))
       if (item.status === 'pending' && s.canInteract) {
         const respond = (action, message) => write(s, () => pet.socialPhotoRespond(s.id, item.id, action), message)
         if (item.mine) actions.append(button('取消邀请', () => void respond('cancel', '邀请已取消')))
         else actions.append(button('拒绝', () => void respond('reject', '已拒绝邀请')), button('一起拍', () => enter(s, 'accept', item), true))
       }
       if (item.status === 'accepted') {
-        const canvas = el('canvas', 'pet-social-photo')
-        canvas.hidden = true
-        canvas.setAttribute('role', 'img')
-        canvas.setAttribute('aria-label', '两只桌宠的合照')
-        const unavailable = el('p', 'pet-social-state', '正在合成…')
-        // 列表只传状态，有自定义角色时才单独读取这张合照的单帧。
-        const needsFrames = item.roleId === 'local-custom' || item.partnerRoleId === 'local-custom'
-        let photo
-        async function readPhoto() {
-          if (!needsFrames) return item
-          if (photo) return photo
-          const result = await pet.socialRecord(s.id, item.id)
-          const full = record(result)
-          if (result?.ok === false || full?.id !== item.id || full.canExport !== true) {
-            throw new Error(result?.message || '当前好友关系无法查看这张合照')
-          }
-          photo = full
-          return full
-        }
-        const save = button('保存 PNG', async () => {
-          if (s.busy) return
-          toggleBusy(s, true)
-          try {
-            const image = await art.compose(document.createElement('canvas'), await readPhoto())
-            if (active !== s) return
-            const result = await pet.socialSavePhoto(s.id, item.id, image.toDataURL('image/png'))
-            if (result === true || result?.saved === true || result?.ok === true) setNote(s, '合照已保存')
-            else if (result?.error || result?.ok === false && !result.cancelled && !result.canceled) throw new Error(result.error || result.message || '保存失败')
-          } catch (err) { setNote(s, err?.message || '保存失败，请重试', true) }
-          finally { toggleBusy(s, false) }
-        })
-        save.hidden = true
-        card.append(canvas, unavailable)
-        actions.append(save)
-        const paint = () => readPhoto().then((full) => art.compose(canvas, full, true)).then(() => {
-          unavailable.hidden = true
-          canvas.hidden = false
-          save.hidden = item.canExport === false
-        }).catch(err => {
-          photo = undefined
-          unavailable.textContent = err.message || '合照暂不可用'
-          const retry = button('重试合成', () => { retry.remove(); void paint() })
-          actions.append(retry)
-        })
-        void paint()
+        if (item.canExport !== false) actions.append(button('预览合照', () => openPhoto(s, item), true))
+        else copy.append(el('p', 'pet-social-state', '当前好友关系下不能预览或保存。'))
       }
     }
     if (actions.childNodes.length) card.append(actions)
-    else if (item.status === 'accepted') card.append(actions)
     return card
   }
 
-  function back(s) {
-    s.view = 'history'
+  function renderPhoto(s, item) {
+    const card = el('section', 'pet-social-card')
+    const heading = el('h3', 'pet-social-photo-title', '双人合照预览')
+    heading.tabIndex = -1
+    card.append(heading)
+    const actions = el('div', 'pet-social-actions')
+    actions.append(button('返回记录', () => back(s)))
+    if (!item || item.status !== 'accepted' || item.canExport === false || s.canInteract === false) {
+      card.append(el('p', 'pet-social-state', '这张合照暂不能查看或保存。'), actions)
+      content.append(card)
+      heading.focus()
+      return
+    }
+    const canvas = el('canvas', 'pet-social-photo')
+    canvas.hidden = true
+    canvas.setAttribute('role', 'img')
+    canvas.setAttribute('aria-label', '两只桌宠的最终合照')
+    const status = el('p', 'pet-social-state')
+    status.setAttribute('role', 'status')
+    const retry = button('重试生成预览', () => void paint())
+    retry.hidden = true
+    const save = button('保存 PNG', async () => {
+      if (s.busy || active !== s || !card.isConnected || !painted) return
+      toggleBusy(s, true)
+      setNote(s, '')
+      try {
+        // 保存同一个画布的原尺寸像素，不再用实时角色或另一条绘制路径重新合成。
+        const result = await pet.socialSavePhoto(s.id, item.id, canvas.toDataURL('image/png'))
+        if (result === true || result?.saved === true || result?.ok === true) petFeedback.toast('合照已保存。')
+        else if (result?.error || result?.ok === false && !result.cancelled && !result.canceled) {
+          throw new Error(result.error || result.message || '保存失败')
+        }
+      } catch (err) { setNote(s, err?.message || '保存失败，请重试', true) }
+      finally {
+        toggleBusy(s, false)
+        if (active === s && card.isConnected && !save.hidden) save.focus()
+      }
+    }, true)
+    save.hidden = true
+    let painted = false
+    const current = () => active === s && card.isConnected
+    async function paint() {
+      painted = false
+      retry.hidden = true
+      save.hidden = true
+      canvas.hidden = true
+      status.textContent = '正在生成最终预览…'
+      try {
+        // 历史记录保存了双方确认时的表情；自定义角色从这张合照的详情读取快照，
+        // 不从当前角色或动作库读取，切换角色后也不会改变合照。
+        const needsFrames = item.roleId === 'local-custom' || item.partnerRoleId === 'local-custom'
+        let photo = item
+        if (needsFrames) {
+          const response = await pet.socialRecord(s.id, item.id)
+          photo = record(response)
+          if (response?.ok === false || photo?.id !== item.id || photo.type !== 'photo' ||
+              photo.status !== 'accepted' || photo.canExport !== true) {
+            throw new Error(response?.message || '当前好友关系无法查看这张合照')
+          }
+        }
+        if (!current()) return
+        await art.compose(canvas, photo)
+        if (!current()) return
+        painted = true
+        canvas.hidden = false
+        save.hidden = false
+        status.textContent = '这是保存后的构图。点击「保存 PNG」才会写入本机。'
+      } catch (err) {
+        if (!current()) return
+        status.textContent = err?.message || '预览失败，请重试'
+        retry.hidden = false
+      }
+    }
+    card.append(canvas, status, actions)
+    actions.append(retry, save)
+    content.append(card)
+    heading.focus()
+    void paint()
+  }
+
+  function openPhoto(s, item, returnView = s.view) {
+    if (active !== s || item.status !== 'accepted') return
+    s.photoReturn = returnView === 'home' ? 'home' : 'history'
+    if (s.photoReturn === 'history') {
+      s.historyScroll = s.view === 'history' ? body.scrollTop : 0
+      s.filter = 'photo'
+    }
+    s.view = 'photo'
+    s.photoId = item.id
+    s.focusId = ''
     setNote(s, '')
     render(s)
-    content.querySelector('button')?.focus()
+  }
+
+  function back(s) {
+    const photoId = s.view === 'photo' ? s.photoId : ''
+    s.view = photoId ? s.photoReturn : s.returnView || 'home'
+    if (photoId) {
+      s.focusId = photoId
+      body.scrollTop = s.historyScroll || 0
+    }
+    setNote(s, '')
+    render(s, !photoId)
+    if (!photoId) content.querySelector('button')?.focus()
   }
   function enter(s, view, item) {
     if (s.busy || !s.canInteract) return
+    s.returnView = s.view
     s.view = view
     s.invite = item
     s.pose = 'idle'
     setNote(s, '')
     render(s)
     content.querySelector('select,button')?.focus()
+  }
+
+  async function changeHistoryPage(s, direction) {
+    if (s.busy || s.refreshing || active !== s) return
+    const target = s.historyPage + direction
+    if (target < 0) return
+    const filter = s.filter
+    if (target * historyPageSize >= historyItems(s).length && s.more) {
+      await refresh(s, true)
+    }
+    if (active !== s || s.view !== 'history' || s.filter !== filter || target * historyPageSize >= historyItems(s).length) return
+    s.focusId = ''
+    s.historyPage = target
+    render(s)
+    content.querySelector('nav button:not(:disabled)')?.focus({ preventScroll: true })
   }
 
   async function refresh(s, paginate = false) {
@@ -324,11 +543,13 @@
       const data = response?.data || response
       if (!data || !Array.isArray(data.items)) throw new Error('未能读取互动记录')
       if (active !== s) return
+      s.historyError = undefined
       s.canInteract = data.canInteract === true
       for (const item of data.items) s.items.set(item.id, item)
       if (paginate || !s.before) {
-        s.before = data.items[0]?.id
-        s.more = data.more === true
+        const nextCursor = data.items[0]?.id
+        s.more = data.more === true && Boolean(nextCursor) && nextCursor !== s.before
+        s.before = nextCursor
       }
       s.loading = false
       if (s.focusId && !s.items.has(s.focusId) && pet.socialRecord) {
@@ -338,17 +559,21 @@
         const item = record(response)
         if (item?.id === id) s.items.set(id, item)
       }
-      if (s.view === 'history') {
+      if (s.view === 'photo' && (!s.canInteract || s.items.get(s.photoId)?.canExport === false)) {
+        render(s, false)
+      }
+      if (homeOrHistory(s)) {
+        if (s.openPhotoOnFocus && s.items.has(s.focusId)) s.filter = category(s.items.get(s.focusId))
+        const photo = s.openPhotoOnFocus && s.items.get(s.focusId)
+        s.openPhotoOnFocus = false
+        if (photo?.type === 'photo' && photo.status === 'accepted') { openPhoto(s, photo); return }
         if (!s.focusId) s.focusId = document.activeElement?.closest('[data-social-id]')?.dataset.socialId || ''
         render(s, false)
       }
     } catch (err) {
       s.loading = false
-      setNote(s, err?.message || '读取失败，请重试', true)
-      if (active === s && s.view === 'history') {
-        render(s, false)
-        content.append(button('重试读取', () => { setNote(s, ''); void refresh(s, paginate) }))
-      }
+      s.historyError = { message: err?.message ? ' ' + err.message : '', paginate }
+      if (active === s && homeOrHistory(s)) render(s, false)
     } finally {
       s.refreshing = false
       if (active === s && s.refreshAgain) { s.refreshAgain = false; void refresh(s) }
@@ -358,12 +583,12 @@
   function open(id, name, photoVersion, focusId = '') {
     if (typeof id !== 'string' || !id || id.length > 150) return
     const opener = dialog.open ? active?.opener : document.activeElement
-    const s = { id, name, photoVersion, opener, focusId, items: new Map(), view: 'history', loading: true }
+    const s = { id, name, photoVersion, opener, focusId, openPhotoOnFocus: Boolean(focusId), items: new Map(), historyPage: 0, filter: 'received', view: focusId ? 'history' : 'home', loading: true }
     active = s
     setNote(s, '')
     render(s)
     if (!dialog.open) dialog.showModal()
-    close.focus()
+    title.focus({ preventScroll: true })
     void refresh(s)
   }
   pet.onSocialChanged?.(() => { if (active && dialog.open) void refresh(active) })

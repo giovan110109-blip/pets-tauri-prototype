@@ -6,7 +6,7 @@ export function createPetChatPush(options: {
   getToken: () => string | undefined
   onReady: () => void
   onChange: (revision?: number) => void
-  onDisconnect: () => void
+  onDisconnect: (wasReady: boolean) => void
 }) {
   let enabled = false
   let ready = false
@@ -25,9 +25,10 @@ export function createPetChatPush(options: {
 
   function failed(current: WebSocket) {
     if (socket !== current) return
+    const wasReady = ready
     dispose()
     if (!enabled || !options.getToken()) return
-    options.onDisconnect()
+    options.onDisconnect(wasReady)
     const base = Math.min(45_000, 1_000 * 2 ** Math.min(failures++, 6))
     retry = setTimeout(connect, base + Math.floor(Math.random() * Math.min(1_000, base / 2)))
   }

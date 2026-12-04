@@ -3,7 +3,12 @@ import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { BUILTIN_ROLE_IDS, DEFAULT_ROLE, ROLE_ID, SHEET_NAME, parseRole, resolveAccountRole, resolveRole, type RoleVisual } from './roles'
 type Account = { id: string; roleId?: string | null }
-type ListedRole = { id: string; displayName: string; imported: boolean; selected: boolean; publicCache?: boolean }
+type ListedRole = { id: string; displayName: string; imported: boolean; selected: boolean; publicCache?: boolean; cacheBytes?: number; cacheRemovable?: boolean }
+const PUBLIC_ROLE = /^public-[a-f0-9]{32}$/
+const PUBLIC_ID = /^[a-f0-9]{24}$/
+const VERSION = /^[a-f0-9]{64}$/
+const CACHE_MARKER = '.public-cache.json'
+type CacheIdentity = { id: string; version?: string; downloaded?: boolean }
 const MIB = 1024 * 1024
 const MAX_SHEET = 8 * MIB
 const MAX_ROLE = 16 * MIB
@@ -129,8 +134,15 @@ export class RoleLibrary {
         const folder = join(this.dir,id)
         if (!lstatSync(folder).isDirectory()) continue
         const role = parseRole(JSON.parse(readRegular(join(folder,'pet.json'),64*1024).toString('utf8')),true)
-        if (role.id === id) result.push({ id, displayName:role.displayName, imported:true, selected:id === selected,
-          publicCache: /^public-[a-f0-9]{32}$/.test(id) })
+        if (role.id === id) {
+          const publicCache = PUBLIC_ROLE.test(id)
+          const cacheBytes = publicCache ? [...new Set(Object.values(role.motions ?? {}).map(motion => motion.sheet)), 'pet.json']
+            .reduce((total, name) => {
+              try { const stat = lstatSync(join(folder,name)); return total + (stat.isFile() ? stat.size : 0) }
+              catch { return total }
+            }, 0) : undefined
+          result.push({ id, displayName:role.displayName, imported:true, selected:id === selected, publicCache, cacheBytes, cacheRemovable:publicCache && this.publicIdentity(folder)?.downloaded === true })
+        }
       } catch { /* invalid imported metadata */ }
     }
     return result
@@ -199,9 +211,44 @@ export class RoleLibrary {
     return { manifest: role, parts: new Map([...assets].map(([name, asset]) => [name, asset.bytes])) }
   }
 
-  async installPublic(manifest: unknown, files: Map<string, Buffer>, verify: (visual: RoleVisual) => Promise<boolean>) {
+  private publicIdentity(directory: string): CacheIdentity | undefined {
+    try {
+      const marker = JSON.parse(readRegular(join(directory, CACHE_MARKER),1024).toString('utf8')) as Partial<CacheIdentity>
+      if (typeof marker.id === 'string' && PUBLIC_ID.test(marker.id) &&
+          (marker.version === undefined || (typeof marker.version === 'string' && VERSION.test(marker.version)))) {
+        return { id: marker.id, version: marker.version, downloaded:marker.downloaded === true }
+      }
+    } catch { /* legacy cache or invalid marker */ }
+  }
+
+  publicStatus(roleId: string, asset: CacheIdentity): 'missing' | 'offline' | 'outdated' {
+    if (!PUBLIC_ROLE.test(roleId) || !PUBLIC_ID.test(asset.id)) return 'missing'
+    try {
+      const dir = join(this.dir, roleId)
+      if (!lstatSync(this.dir).isDirectory() || !lstatSync(dir).isDirectory()) return 'missing'
+      const meta = parseRole(JSON.parse(readRegular(join(dir,'pet.json'),64*1024).toString('utf8')),true)
+      if (meta.id !== roleId || Object.values(meta.motions ?? {}).some(({ sheet }) => !lstatSync(join(dir,sheet)).isFile())) return 'missing'
+      const installed = this.publicIdentity(dir)
+      if (installed && installed.id !== asset.id) return 'missing'
+      return asset.version && installed?.version !== asset.version ? 'outdated' : 'offline'
+    } catch { return 'missing' }
+  }
+
+  readCachedPublicFiles(roleId: string, assetId: string): Map<string, Buffer> {
+    if (!PUBLIC_ROLE.test(roleId) || !PUBLIC_ID.test(assetId)) return new Map()
+    try {
+      const dir = join(this.dir, roleId)
+      if (!lstatSync(this.dir).isDirectory()) return new Map()
+      const identity = this.publicIdentity(dir)
+      if (identity && identity.id !== assetId) return new Map()
+      const { assets } = readPackage(dir,roleId)
+      return new Map([...assets].map(([name, data]) => [name, data.bytes]))
+    } catch { return new Map() }
+  }
+
+  async installPublic(manifest: unknown, files: Map<string, Buffer>, verify: (visual: RoleVisual) => Promise<boolean>, identity?: CacheIdentity) {
     const role = parseRole(manifest, true)
-    if (!/^public-[a-f0-9]{32}$/.test(role.id)) throw new Error('公开角色 ID 无效')
+    if (!PUBLIC_ROLE.test(role.id)) throw new Error('公开角色 ID 无效')
     mkdirSync(this.dir, { recursive: true })
     if (!lstatSync(this.dir).isDirectory()) throw new Error('角色库目录无效')
     const dest = join(this.dir, role.id)
@@ -214,14 +261,42 @@ export class RoleLibrary {
       }
       const checked = readPackage(tmp, role.id)
       if (checked.assets.size !== files.size) throw new Error('公开角色包含多余文件')
-      if (existsSync(dest)) {
+      if (identity && (!PUBLIC_ID.test(identity.id) || (identity.version !== undefined && !VERSION.test(identity.version)))) {
+        throw new Error('公开角色版本无效')
+      }
+      const existed = existsSync(dest)
+      const installed = existed ? this.publicIdentity(dest) : undefined
+      if (identity) writeFileSync(join(tmp,CACHE_MARKER),JSON.stringify({
+        id:identity.id, version:identity.version,
+        downloaded:identity.downloaded === true && (!existed || installed?.downloaded === true),
+      }),{ flag:'wx' })
+      if (existed && !(identity && installed?.id === identity.id && installed.downloaded === true && lstatSync(dest).isDirectory())) {
+        // Pre-marker caches and locally imported objects can share a reserved-looking ID.
+        // Adopt a legacy cache only after proving the referenced sheets are identical.
         const local = readPackage(dest, role.id)
-        if (JSON.stringify(local.role) !== JSON.stringify(checked.role) || local.assets.size !== checked.assets.size ||
-            [...checked.assets].some(([key, a]) => !local.assets.get(key)?.bytes.equals(a.bytes))) throw new Error('本机已有同 ID 的不同角色，未覆盖')
-        return role.id
+        const same = local.assets.size === checked.assets.size &&
+          [...checked.assets].every(([key,a]) => local.assets.get(key)?.bytes.equals(a.bytes))
+        if (!same || (installed && identity && installed.id !== identity.id) ||
+            (!identity && JSON.stringify(local.role) !== JSON.stringify(checked.role))) {
+          throw new Error('本机已有同 ID 的不同角色，旧素材已保留')
+        }
+        if (!identity) return role.id
       }
       if (!await verify(withAssets(role, checked.assets))) throw new Error('公开角色图集无法解码')
-      renameSync(tmp, dest)
+      const previous = existed ? mkdtempSync(join(this.dir,'.public-previous-')) : undefined
+      try {
+        if (previous) renameSync(dest, join(previous,'role'))
+        try { renameSync(tmp, dest) }
+        catch (error) {
+          if (previous) renameSync(join(previous,'role'),dest)
+          throw error
+        }
+        if (previous) { try { rmSync(previous,{recursive:true,force:true}) } catch { /* replacement is valid; retain old directory */ } }
+      } catch (error) {
+        // If restoring a directory fails (e.g. volume ejected), keep the staged
+        // previous package rather than risking the user's last offline copy.
+        throw error
+      }
       return role.id
     } finally { rmSync(tmp,{recursive:true,force:true}) }
   }
@@ -229,6 +304,7 @@ export class RoleLibrary {
   async importFolder(source: string, verify: (visual: RoleVisual) => Promise<boolean>, authorized = () => true): Promise<string> {
     const { role, assets } = readPackage(source)
     if (BUILTIN_ROLE_IDS.includes(role.id)) throw new Error('角色 ID 已被内置角色使用：' + role.id)
+    if (PUBLIC_ROLE.test(role.id)) throw new Error('本机导入不能使用公开角色 ID')
     mkdirSync(this.dir,{recursive:true})
     if (!lstatSync(this.dir).isDirectory()) throw new Error('角色库目录无效')
     const dest = join(this.dir,role.id)

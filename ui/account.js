@@ -14,6 +14,12 @@ const avatarInitial = document.getElementById('avatar-initial')
 const fileLabel = document.getElementById('registration-file')
 let avatarSelected = false
 let closed = false
+const accountParams = new URLSearchParams(location.search)
+if (accountParams.get('passwordChanged') === '1') {
+  login.elements.username.value = accountParams.get('username') || ''
+  petFeedback.callout(loginNotice, '密码已修改，请用新密码登录桌宠。', 'success')
+  login.elements.password.focus()
+}
 
 function show(target, message = '') {
   target.textContent = message
@@ -154,7 +160,8 @@ register.addEventListener('submit', async (event) => {
     const reply = await window.pet.register(username, nickname, password)
     if (closed) return
     if (reply.ok) {
-      showLogin({ username: username.toLowerCase(), notice: '注册成功，可以直接登录桌宠。' })
+      showLogin({ username: username.toLowerCase() })
+      petFeedback.toast('注册成功，可以直接登录桌宠。')
       return
     }
     show(registerError, reply.message || '注册失败，请稍后再试。')

@@ -7,7 +7,7 @@ import { ROLE_ID } from './roles'
 
 type PublicSource = Pick<ReturnType<typeof createPublicAssets>, 'list' | 'manifest' | 'download'>
 type Scope = { id: string; frameWidth: number; frameHeight: number }
-type Cached = PublicSummary & { kind: 'action'; frameCount: number; frameMs: number; bytes: number; sha256: string }
+type Cached = PublicSummary & { kind: 'action'; frameCount: number; frameMs: number; bytes: number; sha256: string; blob?: string }
 type Index = { items: Cached[]; available?: string[] }
 const ID = /^[a-f0-9]{24}$/
 const MiB = 1024 * 1024
@@ -39,7 +39,8 @@ export class RandomPublicActions {
       if (!(await lstat(dir)).isDirectory() || !s.isFile() || s.size > 1024 * 1024) return { items: [] }
       const data = JSON.parse(await readFile(file,'utf8')) as Partial<Index> | null
       return { items: Array.isArray(data?.items) ? data.items.filter((r) => validSummary(r, role) &&
-        isInt(r.bytes, 1, 8 * MiB) && typeof r.sha256 === 'string' && /^[a-f0-9]{64}$/.test(r.sha256)) : [],
+        isInt(r.bytes, 1, 8 * MiB) && typeof r.sha256 === 'string' && /^[a-f0-9]{64}$/.test(r.sha256) &&
+        (r.blob === undefined || r.blob === r.id + '-' + r.sha256 + '.webp')) : [],
         ...(Array.isArray(data?.available) && { available: data.available.filter((id) => typeof id === 'string' && ID.test(id)) }) }
     } catch { return { items: [] } }
   }
@@ -52,7 +53,7 @@ export class RandomPublicActions {
   }
 
   private async bytes(role: Scope, row: Cached) {
-    const file = join(this.directory(role), row.id + '.webp')
+    const file = join(this.directory(role), row.blob ?? row.id + '.webp')
     const stat = await lstat(file)
     if (!stat.isFile() || stat.size !== row.bytes) throw new Error('缓存素材不可用')
     const bytes = await readFile(file)
@@ -97,35 +98,46 @@ export class RandomPublicActions {
     for (const [id, row] of catalog) {
       if (!stillCurrent()) return
       let entry = old.get(id)
-      const state = entry && await lstat(join(dir,id + '.webp')).catch(() => undefined)
+      const state = entry && await lstat(join(dir,entry.blob ?? id + '.webp')).catch(() => undefined)
       const key = role.id + ':' + id
-      if (!entry || entry.frameCount !== row.frameCount || !state?.isFile() ||
-          state.size !== entry.bytes || this.damaged.has(key)) {
+      const usable = entry && state?.isFile() && state.size === entry.bytes && !this.damaged.has(key)
+      if (!usable || entry?.frameCount !== row.frameCount || (row.version && row.version !== entry?.version)) {
         try {
           const manifest = await this.source.manifest(id, 'action')
           if (!stillCurrent()) return
           const file = manifest.files[0]
-          if (!validSummary(manifest,role) || manifest.id !== id || !file || total + file.bytes > MAX_ROLE_BYTES) continue
-          const bytes = (await this.source.download(manifest)).get('sheet.webp')
+          if (!validSummary(manifest,role) || manifest.id !== id || !file || total + file.bytes > MAX_ROLE_BYTES) throw new Error('缓存素材不可用')
+          const localBytes = usable && entry && entry.sha256 === file.sha256 && entry.bytes === file.bytes
+            ? await this.bytes(role,entry).catch(() => undefined) : undefined
+          const bytes = localBytes ?? (await this.source.download(manifest)).get('sheet.webp')
           if (!stillCurrent()) return
           if (!bytes || bytes.length !== file.bytes || digest(bytes) !== file.sha256 ||
-              inspectActionSheet(bytes,role.frameWidth,role.frameHeight) !== manifest.frameCount) continue
-          entry = { ...manifest, kind: 'action', frameCount: manifest.frameCount!, frameMs: manifest.frameMs!,
-            bytes: file.bytes, sha256: file.sha256 }
-          await this.replace(dir, id + '.webp', bytes)
+              inspectActionSheet(bytes,role.frameWidth,role.frameHeight) !== manifest.frameCount) throw new Error('缓存素材未通过校验')
+          const blob = localBytes && entry ? entry.blob : id + '-' + file.sha256 + '.webp'
+          if (!localBytes) await this.replace(dir,blob!,bytes)
+          entry = { ...manifest, kind:'action', frameCount:manifest.frameCount!, frameMs:manifest.frameMs!,
+            bytes:file.bytes, sha256:file.sha256, blob }
           this.damaged.delete(key)
-        } catch { continue }
+        } catch {
+          // A bad or unavailable new version must not invalidate a known-good
+          // offline copy, even when its geometry or playback timing differs.
+          if (!usable) continue
+          if (entry && !await this.bytes(role,entry).catch(() => undefined)) continue
+        }
+      } else if (entry && !row.version) {
+        entry = { ...entry, name:row.name, frameMs:row.frameMs! }
       }
-      if (total + entry.bytes > MAX_ROLE_BYTES) continue
+      if (!entry || total + entry.bytes > MAX_ROLE_BYTES) continue
       total += entry.bytes
-      cached.push({ id, kind: 'action', roleId: role.id, name: row.name, frameWidth: role.frameWidth,
-        frameHeight: role.frameHeight, frameCount: entry.frameCount, frameMs: row.frameMs!, bytes: entry.bytes, sha256: entry.sha256 })
+      const { name, frameCount, frameMs, bytes, sha256, version, blob } = entry
+      cached.push({ id, kind:'action', roleId:role.id, name, frameWidth:role.frameWidth, frameHeight:role.frameHeight,
+        frameCount, frameMs, bytes, sha256, version, blob })
     }
     if (!stillCurrent()) return
     await this.replace(dir, 'index.json', JSON.stringify({ items: cached, available: [...catalog.keys()] }))
-    const keep = new Set(cached.map((item) => item.id + '.webp'))
+    const keep = new Set(cached.map((item) => item.blob ?? item.id + '.webp'))
     for (const file of await readdir(dir)) {
-      if (/^[a-f0-9]{24}\.webp$/.test(file) && !keep.has(file)) await rm(join(dir,file), { force: true }).catch(() => {})
+      if (/^[a-f0-9]{24}(?:-[a-f0-9]{64})?\.webp$/.test(file) && !keep.has(file)) await rm(join(dir,file), { force: true }).catch(() => {})
     }
   }
 

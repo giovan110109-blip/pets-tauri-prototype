@@ -508,29 +508,27 @@ function clearHeartFeedback() {
   heartButton.classList.remove('is-lit', 'is-pulsing')
 }
 heartButton.addEventListener('click', async () => {
-  if (heartRetryAt > performance.now()) return
-  if (heartButton.classList.contains('is-pulsing')) {
-    heartButton.classList.remove('is-pulsing')
-    void heartButton.offsetWidth
-  }
-  clearTimeout(heartLitTimer)
-  heartLitUntil = performance.now() + heartLitDuration
-  heartButton.classList.add('is-lit', 'is-pulsing')
-  heartLitTimer = setTimeout(clearHeartFeedback, heartLitDuration)
-  if (!dragMotion) play('loveYou', true, true)
+  if (heartButton.disabled || heartRetryAt > performance.now()) return
+  clearHeartFeedback()
   heartButton.disabled = true
   const generation = roleGeneration
   try {
     pendingHeartId ??= crypto.randomUUID()
     const result = await window.pet.sendChat({ kind: 'heart', clientId: pendingHeartId })
     if (generation === roleGeneration) {
-      if (result.ok) pendingHeartId = undefined
-      if (!result.ok && Number.isSafeInteger(result.retryAfterSeconds) && result.retryAfterSeconds > 0) {
+      if (result.ok) {
+        pendingHeartId = undefined
+        void heartButton.offsetWidth
+        heartLitUntil = performance.now() + heartLitDuration
+        heartButton.classList.add('is-lit', 'is-pulsing')
+        heartLitTimer = setTimeout(clearHeartFeedback, heartLitDuration)
+        if (!dragMotion) play('loveYou', true, true)
+      } else if (Number.isSafeInteger(result.retryAfterSeconds) && result.retryAfterSeconds > 0) {
         heartRetryAt = performance.now() + result.retryAfterSeconds * 1000
       }
     }
   } catch {
-    // 透明桌宠不弹发送文案；重试保留原请求 ID，避免断网时重复发送。
+    // 主进程负责提示发送结果；IPC 中断时保留请求 ID 供重试。
   } finally {
     if (generation === roleGeneration) heartButton.disabled = false
   }

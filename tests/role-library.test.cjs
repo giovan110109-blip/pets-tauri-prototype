@@ -140,3 +140,28 @@ test('a failed preferences write restores staged role files',async t=>{
   assert.equal(library.candidate(role.id).id,role.id)
   assert.ok(!fs.readdirSync(path.join(storage,'data','imported-roles')).some(n=>n.startsWith('.removed-')))
 })
+
+test('role cache version updates transactionally and does not mark imported material as cleanable', async (t) => {
+  const { newLibrary, source } = fixture(t)
+  const lib = newLibrary()
+  const { manifest, parts } = await lib.readForPublish(source,async()=>true)
+  const role={...manifest,id:'public-'+'c'.repeat(32)}
+  const imported={...manifest,id:'public-'+'d'.repeat(32)}
+  const v1={id:'e'.repeat(24),version:'a'.repeat(64),downloaded:true}
+  const v2={...v1,version:'b'.repeat(64)}
+  assert.equal(lib.publicStatus(role.id,v1),'missing')
+  await lib.installPublic(role,parts,async()=>true,v1)
+  assert.equal(lib.publicStatus(role.id,v1),'offline')
+  assert.equal(lib.publicStatus(role.id,v2),'outdated')
+  await assert.rejects(lib.installPublic({...role,displayName:'新版'},parts,async()=>false,v2),/无法解码/)
+  assert.equal(lib.candidate(role.id).displayName,role.displayName)
+  assert.equal(lib.publicStatus(role.id,v1),'offline')
+  assert.deepEqual(lib.readCachedPublicFiles(role.id,v1.id),parts)
+  await lib.installPublic({...role,displayName:'新版'},parts,async()=>true,v2)
+  assert.equal(newLibrary().publicStatus(role.id,v2),'offline')
+  assert.equal(newLibrary().candidate(role.id).displayName,'新版')
+  await lib.installPublic(imported,parts,async()=>true,{id:'f'.repeat(24),downloaded:false})
+  assert.equal(lib.list().find(x=>x.id===role.id).cacheRemovable,true)
+  assert.equal(lib.list().find(x=>x.id===imported.id).cacheRemovable,false)
+  assert.ok(lib.list().find(x=>x.id===role.id).cacheBytes>0)
+})

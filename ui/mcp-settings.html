@@ -7,14 +7,17 @@
   <title>本机 MCP · 醒酒器桌宠</title>
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="mcp-settings.css">
+  <script src="../build/chat-controls.js" defer></script>
   <script src="mcp-settings.js" defer></script>
+  <link rel="stylesheet" href="../build/chat-controls.css">
+  <link rel="stylesheet" href="feedback.css">
 </head>
 <body class="pet-ui">
   <section class="pet-window" aria-labelledby="title">
     <header class="pet-titlebar" data-drag>
       <img src="../assets/icon.png" alt="">
       <h1 id="title">本机 MCP</h1>
-      <button type="button" id="close" class="pet-button" data-icon aria-label="关闭">×</button>
+      <button id="close" type="button" data-pet-close aria-label="关闭本机 MCP" title="关闭本机 MCP"></button>
     </header>
     <main class="pet-window-body">
       <label class="setting">
@@ -31,7 +34,7 @@
           <p id="setup-note">注册到本机 Codex，重开会话后使用。</p>
           <button type="button" id="copy" class="pet-button" hidden>复制手动接入命令</button>
         </div>
-        <p id="feedback" role="status"></p>
+        <wa-callout id="feedback" class="pet-callout" role="status" size="s" hidden></wa-callout>
       </section>
     </main>
   </section>

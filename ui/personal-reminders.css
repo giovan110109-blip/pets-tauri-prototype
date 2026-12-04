@@ -4,7 +4,6 @@ body { margin: 0; background: transparent; }
 p, h2, ul { margin: 0; }
 h2 { font-size: 14px; }
 :is(#status, #editor-status):not(:empty) { margin-bottom: 8px; color: var(--pet-success); overflow-wrap: anywhere; }
-:is(#status, #editor-status)[data-error="true"] { color: var(--pet-danger); }
 .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .row p { flex: 1; }
 .end { justify-content: flex-end; margin-left: auto; }
@@ -25,5 +24,3 @@ h2 { font-size: 14px; }
 .days label { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .interval { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .interval > :last-child { grid-column: 1 / -1; }
-.confirm { background: var(--pet-danger-soft); padding: 8px; border-radius: var(--pet-radius-control); }
-.confirm p { margin-bottom: 6px; }

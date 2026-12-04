@@ -51,11 +51,11 @@ async function submit(work, status, message, done) {
   try {
     const result = await work()
     if (result?.canceled) return
-    if (!result?.ok) return announce(status, result?.message || '暂时无法保存，请稍后重试。', true)
+    if (!result?.ok) return petFeedback.toast(result?.message || '暂时无法保存，请稍后重试。', 'danger')
     done?.(result)
-    announce(status, message)
+    if (message) petFeedback.toast(message)
   } catch {
-    announce(status, '暂时无法保存，请稍后重试。', true)
+    petFeedback.toast('暂时无法保存，请稍后重试。', 'danger')
   } finally {
     disable(false)
   }
@@ -97,7 +97,7 @@ byId('password-form').onsubmit = (event) => {
   }
   const secret = old.value, updated = next.value
   old.value = next.value = repeat.value = ''
-  void submit(() => api.password(secret, updated), 'password-status', '密码已修改。')
+  void submit(() => api.password(secret, updated), 'password-status')
 }
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !event.isComposing && !event.repeat) { event.preventDefault(); close() }

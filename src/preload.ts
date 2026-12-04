@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld('pet', {
     ipcRenderer.on('pet:update-prompt', (_event, prompt: UpdatePrompt) => callback(prompt))
   },
   resolveUpdatePrompt(approved: boolean) { ipcRenderer.send('pet:update-prompt-choice', approved) },
+  onDesktopToast(callback: (message: string, variant: 'success' | 'warning' | 'danger') => void) {
+    ipcRenderer.on('pet:desktop-toast', (_event, message: string, variant: 'success' | 'warning' | 'danger') => callback(message, variant))
+  },
   checkRole(callback: (requestId: string, role: RoleVisual, activate: boolean) => void) {
     ipcRenderer.on('pet:check-role', (_event, requestId: string, role: RoleVisual, activate: boolean) =>
       callback(requestId, role, activate))
@@ -28,6 +31,12 @@ contextBridge.exposeInMainWorld('pet', {
   selectRole(id: string) { return ipcRenderer.invoke('pet:roles-select', id) },
   removeLocalRole(id: string) { return ipcRenderer.invoke('pet:roles-remove-local', id) },
   importRole() { return ipcRenderer.invoke('pet:roles-import') },
+  onRolePublicConfirmation(show: (prompt: { id: string; title: string; message: string; detail?: string; confirmLabel: string }) => void,
+    dismiss: (id: string) => void) {
+    ipcRenderer.on('pet:roles-public-confirmation', (_event, prompt) => show(prompt))
+    ipcRenderer.on('pet:roles-public-confirmation-dismiss', (_event, id) => dismiss(id))
+  },
+  answerRolePublicConfirmation(id: string, approved: boolean) { ipcRenderer.send('pet:roles-public-confirmation-reply', id, approved) },
   onRoleImportProgress(callback: (stage: 'validating' | 'publishing' | 'caching') => void) {
     ipcRenderer.on('pet:roles-import-progress', (_event, stage) => callback(stage))
   },
@@ -132,6 +141,7 @@ contextBridge.exposeInMainWorld('pet', {
   socialCapabilities() { return ipcRenderer.invoke('pet:social-capabilities') },
   socialList(conversationId: string, before?: string) { return ipcRenderer.invoke('pet:social-list', conversationId, before) },
   socialRecord(conversationId: string, id: string) { return ipcRenderer.invoke('pet:social-record', conversationId, id) },
+  socialVisitInfo() { return ipcRenderer.invoke('pet:social-visit-info') },
   socialVisit(conversationId: string, clientId: string) { return ipcRenderer.invoke('pet:social-send-visit', conversationId, clientId) },
   socialPhotoPreview(pose: string) { return ipcRenderer.invoke('pet:social-photo-preview', pose) },
   socialPhotoInvite(conversationId: string, clientId: string, pose: string, previewId: string, frame?: string) {
@@ -192,6 +202,9 @@ contextBridge.exposeInMainWorld('petActions', {
     return ipcRenderer.invoke('pet:actions-save', roleId, draftId, name, frameMs)
   },
   assembly(roleId: string) { return ipcRenderer.invoke('pet:actions-assembly', roleId) },
+  reminderActionNames(roleId: string, ids: string[]) {
+    return ipcRenderer.invoke('pet:actions-reminder-names', roleId, ids)
+  },
   saveLocalAssembly(roleId: string, actionId: string, forTimer: boolean | null) {
     return ipcRenderer.invoke('pet:actions-assembly-local', roleId, actionId, forTimer)
   },
@@ -204,6 +217,7 @@ contextBridge.exposeInMainWorld('petActions', {
   tryOut(roleId: string, actionId: string) { return ipcRenderer.invoke('pet:actions-try-out', roleId, actionId) },
   listPublic(before?: string) { return ipcRenderer.invoke('pet:actions-cloud-list', before) },
   installPublic(id: string) { return ipcRenderer.invoke('pet:actions-cloud-install', id) },
+  clearPublicCache(id: string, bytes: number) { return ipcRenderer.invoke('pet:actions-cloud-clear-cache', id, bytes) },
   load(roleId: string, id: string) { return ipcRenderer.invoke('pet:actions-load', roleId, id) },
 })
 

@@ -20,11 +20,16 @@
   justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--pet-line, #eee4dc);
   -webkit-app-region: no-drag; app-region: no-drag;
 }
-.pet-social-header .pet-social-close {
-  flex: none; min-height: 44px; min-width: 52px;
+.pet-social-header h2 { margin: 0; font-size: 16px; line-height: 1.4; outline: none; }
+.pet-social-header .pet-social-header-back {
+  flex: none; width: 44px; height: 44px; padding: 0; border: 0;
+  display: grid; place-items: center; background: transparent; color: var(--pet-muted, #795a4b);
   -webkit-app-region: no-drag; app-region: no-drag;
 }
-.pet-social-header h2 { margin: 0; font-size: 15px; line-height: 1.4; }
+.pet-social-header button svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pet-social-header .pet-social-header-back { margin-left: -12px; margin-right: -8px; }
+.pet-social-header .pet-social-close { --pet-close-size: 44px; margin-right: -4px; }
+.pet-social-header button:focus-visible { outline: 2px solid var(--pet-accent, #a84029); outline-offset: -3px; }
 .pet-social-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 12px; }
 .pet-social-content { display: grid; gap: 8px; }
 .pet-social-content h3 { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
@@ -49,6 +54,7 @@
 .pet-social-note { margin: 0 0 10px; font-size: 12px; color: var(--pet-success, #37614b); }
 .pet-social-note:empty { margin: 0; }
 .pet-social-note.pet-social-error { color: var(--pet-danger, #a52f31); }
+.pet-social-history-warning { margin: 0; font-size: 12px; color: var(--pet-muted, #76665d); }
 .pet-social-state, .pet-social-empty { color: var(--pet-muted, #76665d); }
 .pet-social-section { color: var(--pet-muted, #76665d); }
 .pet-social-pose {
@@ -56,4 +62,26 @@
   object-fit: contain; border-radius: 10px; background: var(--pet-canvas, #f8f2eb);
 }
 .pet-social-picker { display: flex; gap: 8px; align-items: center; justify-content: space-between; font-size: 12px; }
-.pet-social-photo { width: 100%; height: auto; border-radius: 9px; }
+.pet-social-photo { display: block; width: 100%; height: auto; border-radius: 9px; }
+
+.pet-social-history-list { display: grid; }
+.pet-social-history-card { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 0; border: 0; border-bottom: 1px solid var(--pet-line, #eee4dc); border-radius: 0; background: transparent; }
+.pet-social-history-card .pet-social-actions { gap: 6px; }
+.pet-social-pagination { display: flex; justify-content: center; gap: 8px; }
+
+.pet-social-title-group { display: flex; align-items: center; gap: 4px; }
+.pet-social-launch, .pet-social-recent-list { display: grid; gap: 7px; }
+.pet-social-launch-card { min-width: 0; display: flex; align-items: center; gap: 7px; border: 1px solid var(--pet-line, #eee4dc); background: var(--pet-field, #fffefd); border-radius: 11px; padding: 8px; }
+.pet-social-launch-card:first-of-type { background: var(--pet-canvas, #fff5e9); }
+.pet-social-launch-icon { display: grid; place-items: center; width: 31px; height: 31px; flex: none; border-radius: 8px; background: #f7e3d2; color: #913e25; }
+.pet-social-launch-icon svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pet-social-launch-copy, .pet-social-history-copy { flex: 1; min-width: 0; }
+.pet-social-launch-copy p, .pet-social-content .pet-social-time { font-size: 11px; color: var(--pet-muted, #76665d); }
+.pet-social-launch-card button { flex: none; white-space: nowrap; }
+.pet-social-recent-heading { display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--pet-line, #eee4dc); margin-top: 3px; padding-top: 4px; }
+.pet-social-all-records, .pet-social-recent-row { background: transparent; }
+.pet-social-all-records { color: var(--pet-accent, #a84029); border: 0; }
+.pet-social-recent-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; text-align: left; border: 0; border-bottom: 1px solid var(--pet-line, #eee4dc); border-radius: 0; padding: 4px 0; overflow-wrap: anywhere; }
+.pet-social-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.pet-social-filters button { border-radius: 20px; }
+.pet-social-filters [aria-pressed="true"] { background: var(--pet-canvas, #f8ece2); color: var(--pet-accent, #a84029); border-color: currentColor; font-weight: 600; }

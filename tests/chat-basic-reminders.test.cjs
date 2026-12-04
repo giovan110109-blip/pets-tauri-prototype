@@ -6,7 +6,7 @@ const vm = require('node:vm')
 const source = readFileSync(join(__dirname, '../ui/chat.js'), 'utf8')
 
 function boot(catalog, modern = true, canPost = true) {
-  const nodes = {'#preset-limited': {}, '#preset-basic': {}}
+  const nodes = {'#preset-limited': {}}
   const messages = []
   const ctx = {
     roleReminderCatalog: catalog, friends:{ roleReminderVersion:modern ? 2 : 0, personalReminderVersion:canPost ? 1 : 0 },
@@ -30,7 +30,8 @@ test('an empty verified role catalog retains five text-only reminders; no role i
   for (const roleKey of [null,'public-catalog']) {
     const state = boot({roleKey,motions:[],extensions:[]})
     assert.deepEqual(state.presetOptions.children.map(x=>x.textContent),['喝水','伸展','休息眼睛','吃饭','下班'])
-    assert.equal(state.nodes['#preset-basic'].hidden,false)
+    assert.equal(state.presetOptions.children[0].title,'喝水啦')
+    assert.doesNotMatch(readFileSync(join(__dirname, '../ui/chat.html'), 'utf8'), /基础文字提醒/)
     state.presetOptions.children[0].click()
     assert.deepEqual(state.messages,[{kind:'reminder',label:'喝水',text:'喝水啦'}])
   }
@@ -39,7 +40,6 @@ test('when role actions exist they take priority; errors and older servers keep 
   const state=boot({roleKey:'jingjing',motions:[{id:'motion-water',label:'先喝口水',text:'喝水啦',order:0}],extensions:[]})
   state.presetOptions.children[0].click()
   assert.deepEqual(state.messages,[{kind:'reminder',label:'先喝口水',text:'喝水啦',reminderId:'motion-water',reminderRole:'jingjing'}])
-  assert.equal(state.nodes['#preset-basic'].hidden,true)
   assert.equal(boot(undefined).presetOptions.children.length,0)
   assert.match(boot(undefined).presetEmpty.textContent,/读不到/)
   const legacy=boot(undefined,false,false)

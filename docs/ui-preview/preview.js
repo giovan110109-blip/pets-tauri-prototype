@@ -324,10 +324,11 @@ const presets = ['喝水', '伸展', '休息眼睛', '吃饭', '下班']
 function messageList(panel, tab) {
   const isGroup = tab === 'groups'
   const ids = isGroup ? Object.keys(groups) : Object.keys(messages).filter(id => !groups[id])
-  return `<div class="stack">
+  return `<div class="message-directory-header stack">
     <div class="inline"><h4 class="section-title grow">${isGroup ? '我的群聊' : '最近聊天'}</h4>
     ${isGroup ? button('创建群聊', 'view', {value: 'group-create', tone: 'soft', glyph: 'plus'}) : ''}</div>
     ${search(isGroup ? '群聊' : '聊天')}
+  </div><div class="pet-window-body message-directory-body stack">
     <div>${ids.map(id => {
       const entry = messages[id].entries.at(-1)
       const title = people[id]?.name || groups[id].name
@@ -341,9 +342,10 @@ function messageList(panel, tab) {
   </div>`
 }
 function directory(panel) {
-  return `<div class="stack">
+  return `<div class="message-directory-header stack">
     <div class="inline"><h4 class="section-title grow">我的好友</h4>${button('添加好友', 'view', {value:'friend-add', tone:'soft', glyph:'plus'})}</div>
     ${search('好友')}
+  </div><div class="pet-window-body message-directory-body stack">
     <button type="button" class="security" data-action="view" data-value="requests">${miniIcon('mail')}<span class="row-text">好友申请</span>
     ${friendRequest === 'incoming' ? badge('1') : ''}${icon('next')}</button>
     <div>${friends.map(id => `<div class="row" data-keywords="${escapeText(people[id].name.toLowerCase())}">
@@ -415,7 +417,7 @@ function messageScreen(panel) {
   return `<div class="panel-stack">
     <nav class="message-nav" aria-label="消息导航"><div class="segments">${Object.entries(messageTabs).map(([id, [label, glyph]]) =>
       `<button type="button" data-action="message-tab" data-value="${id}"${tab === id ? ' aria-current="page"' : ''}>${icon(glyph)}${label}</button>`).join('')}</div></nav>
-    ${panel.active ? messageDetail(panel) : content(tab === 'friends' ? directory(panel) : messageList(panel, tab))}
+    ${panel.active ? messageDetail(panel) : tab === 'friends' ? directory(panel) : messageList(panel, tab)}
   </div>`
 }
 function reminderScreen(panel) {
@@ -983,3 +985,25 @@ board.addEventListener('contextmenu', event => {
 })
 
 showSection(section)
+
+const feedbackPreview = document.querySelector('#feedback-preview')
+if (globalThis.petFeedback) {
+  feedbackPreview.hidden = false
+  feedbackPreview.addEventListener('click', async (event) => {
+    const button = event.target.closest('button')
+    if (!button) return
+    const feedback = globalThis.petFeedback
+    const callout = feedbackPreview.querySelector('wa-callout')
+    switch (button.dataset.feedbackPreview) {
+      case 'toast': feedback.toast('角色已导入。'); break
+      case 'confirm':
+        if (await feedback.confirm({
+          title: '删除提醒', message: '删除「喝水」提醒？', detail: '这台电脑将不再弹出这条提醒。',
+          confirmLabel: '删除提醒', destructive: true,
+        })) feedback.toast('提醒已删除。')
+        break
+      case 'error': feedback.callout(callout, '暂时无法读取提醒，请重试。'); break
+      default: feedback.callout(callout); feedbackPreview.open = false
+    }
+  })
+}

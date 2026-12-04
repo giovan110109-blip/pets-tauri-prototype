@@ -26,7 +26,7 @@ header {
 .brand { width: 26px; height: 26px; border-radius: 8px; }
 h1 { flex: 1; margin: 0; font-size: 15px; }
 h2 { margin: 0 0 8px; font-size: 13px; }
-main { min-height: 0; overflow: auto; padding: 16px; scrollbar-width: thin; scrollbar-color: #d5bfae transparent; }
+main { padding: 16px; }
 svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
 button, input, summary { font: inherit; }
 button {
@@ -35,10 +35,6 @@ button {
   color: var(--ink); background: var(--quiet); cursor: pointer; white-space: nowrap;
 }
 button:hover:not(:disabled) { background: #f0e7df; }
-.close {
-  width: 31px; min-height: 31px; padding: 0; color: var(--muted); background: transparent;
-  -webkit-app-region: no-drag; app-region: no-drag;
-}
 button.soft { background: var(--accent-soft); color: var(--accent); font-size: 12px; font-weight: 650; }
 button.soft:hover:not(:disabled) { background: #f0d5c4; }
 button.primary { background: var(--accent); color: #fff; font-size: 12px; font-weight: 650; }

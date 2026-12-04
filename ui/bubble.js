@@ -16,7 +16,10 @@ window.pet.onReminder((reminder, id) => {
   confirmId = id
   confirm.hidden = !id
   confirm.disabled = false
-  dismiss.textContent = id ? '关闭' : '知道了'
+  dismiss.toggleAttribute('data-pet-close', Boolean(id))
+  dismiss.textContent = id ? '' : '知道了'
+  dismiss.setAttribute('aria-label', id ? '关闭提醒' : '知道了')
+  dismiss.title = id ? '关闭提醒' : ''
   status.hidden = true
   status.textContent = ''
   size()

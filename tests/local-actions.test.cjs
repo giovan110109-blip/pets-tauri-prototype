@@ -148,11 +148,69 @@ test('random public cache uses all eligible pages, works offline and forgets del
   await assert.rejects(restored.refresh(jingjing,()=>true),/offline/)
   assert.equal((await restored.load(jingjing,one.id)).frameMs,110)
   assert.equal(await restored.load(jingjing,other.id),undefined)
-  await writeFile(join(dir,jingjing.id,two.id+'.webp'),Buffer.alloc(alpha.length))
+  await writeFile(join(dir,jingjing.id,two.id+'-'+two.files[0].sha256+'.webp'),Buffer.alloc(alpha.length))
   assert.equal(await restored.load(jingjing,two.id),undefined)
   offline=false;removed=true;corrupt=false
   await restored.refresh(jingjing,()=>true)
   assert.deepEqual((await restored.choices(jingjing)).ids,[two.id])
   assert.ok((await restored.load(jingjing,two.id)).imageUrl.startsWith('data:image/webp;base64,'))
   assert.equal(await restored.load(jingjing,one.id),undefined)
+})
+
+test('cache downloads reuse verified bytes and retain older offline content after a failed update', async (t) => {
+  const { createHash } = require('node:crypto')
+  const { createPublicAssets } = require('../build/public-assets.js')
+  const { RandomPublicActions } = require('../build/random-public-actions.js')
+  const root = await mkdtemp(join(tmpdir(), 'pets-versioned-cache-'))
+  t.after(() => rm(root,{force:true,recursive:true}))
+  const id='d'.repeat(24), path='/uploads/files/pet-community-'+id+'-0.webp'
+  const sha256 = bytes => createHash('sha256').update(bytes).digest('hex')
+  const v1={id, kind:'action', name:'旧版', roleId:jingjing.id, frameWidth:192, frameHeight:208, frameCount:8, frameMs:110,
+    version:'1'.repeat(64), files:[{name:'sheet.webp',path,bytes:alpha.length,sha256:sha256(alpha)}]}
+  const v2={...v1,name:'新版',frameMs:120,version:'2'.repeat(64),
+    files:[{name:'sheet.webp',path,bytes:lossyAlpha.length,sha256:sha256(lossyAlpha)}]}
+  let entry=v1, asset=alpha, downloads=0
+  const client=createPublicAssets('https://fixture.test',async url=>{
+    const u=new URL(url)
+    if (u.pathname===path) { downloads++; return new Response(asset) }
+    return Response.json({success:true,data:u.search ? {items:[entry]} : entry})
+  })
+  const installed=await client.download(v1,new Map([['sheet.webp',alpha]]))
+  assert.equal(downloads,0,'download does not fetch an unchanged verified file')
+  assert.deepEqual(installed.get('sheet.webp'),alpha)
+  const lib=new RandomPublicActions(root,client)
+  await lib.refresh(jingjing,()=>true)
+  await lib.refresh(jingjing,()=>true)
+  assert.equal(downloads,1,'unchanged version does not download again')
+  entry=v2
+  await lib.refresh(jingjing,()=>true)
+  assert.equal((await lib.load(jingjing,id)).frameMs,110,'bad update preserves old timing and sheet')
+  asset=lossyAlpha
+  await lib.refresh(jingjing,()=>true)
+  assert.equal((await lib.load(jingjing,id)).frameMs,120)
+  assert.equal(downloads,3)
+})
+
+test('explicit cache cleanup only removes a confirmed downloaded action; own imports and published originals survive', async (t) => {
+  const { publicActionLocalId } = require('../build/public-assets.js')
+  const root = await mkdtemp(join(tmpdir(), 'pets-cache-clean-'))
+  t.after(() => rm(root,{force:true,recursive:true}))
+  const library = new LocalActionLibrary(root)
+  const download='a'.repeat(24), original='b'.repeat(24)
+  const old={roleId:jingjing.id,sourceRoleId:jingjing.id, name:'上一个版本',frameWidth:192,frameHeight:208,frameCount:8,
+    frameMs:110,cacheVersion:'1'.repeat(64),cacheBytes:alpha.length}
+  const a={...old,id:publicActionLocalId(download),publicAssetId:download,cacheDownloaded:true}
+  const b={...old,id:publicActionLocalId(original),publicAssetId:original}
+  await library.installPublic(a,alpha)
+  await library.installPublic(b,alpha)
+  const badUpdate={...a,name:'新动作',cacheVersion:'2'.repeat(64),cacheBytes:lossyAlpha.length}
+  assert.throws(()=>library.installPublic(badUpdate,opaque),/透明/)
+  assert.equal((await library.load(jingjing.id,a.id)).name,'上一个版本')
+  await library.installPublic(badUpdate,lossyAlpha)
+  assert.equal((await library.load(jingjing.id,a.id)).name,'新动作')
+  await assert.rejects(library.clearPublicCache(jingjing.id,original,alpha.length,()=>true),/不是可清理/)
+  await assert.rejects(library.clearPublicCache(jingjing.id,download,alpha.length,()=>true),/不是可清理/)
+  await assert.rejects(library.clearPublicCache(jingjing.id,download,lossyAlpha.length,()=>false),/已切换/)
+  await library.clearPublicCache(jingjing.id,download,lossyAlpha.length,()=>true)
+  assert.deepEqual((await library.list(jingjing.id)).map(x=>x.id),[b.id])
 })

@@ -21,7 +21,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   })
   const windows = [], handlers = new Map()
   const incomingActions = [], noticeMotions = [], localPlayback = [], saveDialogs = [], studioConfirmations = []
-  const mcpDialogs = [], actionChanges = []
+  const mcpDialogs = [], desktopToasts = [], actionChanges = []
   let saveReference, confirmStudio = 0, providerCalls = 0
   let confirmMcp = () => 0, mcpActionBytes = Buffer.alloc(0), mcpDecodeResult = ''
   const referencePng = Buffer.alloc(33)
@@ -56,6 +56,13 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
               listeners.emit('pet:ai-studio-confirmation-reply', this.event(), args[0].id, confirmStudio===1)
             })
           }
+          if (name === 'pet:update-prompt' && this.name === 'feedback-window.html') {
+            mcpDialogs.push(args[0])
+            queueMicrotask(() => {
+              listeners.emit('pet:update-prompt-choice', windows[0].event(), true)
+              listeners.emit('pet:update-prompt-choice', this.event(), confirmMcp() === 1)
+            })
+          }
           if (name === 'pet:check-role') {
             const finish = (ok = true) => {
               if (ok && args[2]) rendered.push(args[1].id)
@@ -65,6 +72,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
             else queueMicrotask(finish)
           }
           if (name === 'pet:chat-mode') chatModes.push(args[0])
+          if (name === 'pet:desktop-toast') desktopToasts.push(args)
           if (name === 'pet:motion') noticeMotions.push(args)
           if (name === 'pet:local-action') localPlayback.push(args[0])
           if (name === 'pet:actions-local-changed') actionChanges.push(args[0])
@@ -91,10 +99,12 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
     loadURL() { return Promise.resolve() }
     isDestroyed() { return false }
     isVisible() { return Boolean(this.visible) }
+    isMinimized() { return false }
     isFocused() { return true }
     getBounds() { return this.bounds }
     setPosition(x, y) { this.bounds = { ...this.bounds, x, y } }
     hookWindowMessage() {}
+    setIgnoreMouseEvents(value) { this.ignoresMouse = value }
     setSize() {} setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} focus() {} moveTop() {}
     show() { this.showInactive() }
     showInactive() { this.visible = true; this.emit('show') }
@@ -129,7 +139,6 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
     shell: { openExternal: async (url) => { externalPages.push(url) } },
     dialog: {
       async showMessageBox(_, opts) {
-        if (opts.title === '导入本机桌宠素材') { mcpDialogs.push(opts); return { response: confirmMcp() } }
         dialogCalls.push(opts)
         return { response: confirmStudio }
       },
@@ -139,7 +148,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
       },
     },
     Menu: { buildFromTemplate: (m) => m }, nativeImage: { createFromPath: () => ({ resize: () => ({}) }) },
-    ipcMain: { on: listeners.on.bind(listeners), handle: (name, fn) => handlers.set(name, fn) },
+    ipcMain: { on: listeners.on.bind(listeners), removeListener: listeners.removeListener.bind(listeners), handle: (name, fn) => handlers.set(name, fn) },
     powerMonitor: new EventEmitter(),
     screen: Object.assign(new EventEmitter(), {
       getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1200, height: 900 } }),
@@ -379,12 +388,19 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   await write(pet.event(), heart)
   assert.equal(chatModes.at(-1), 'heart')
   assert.equal(sent.length, 0)
+  assert.equal(desktopToasts.length, 0, 'choosing a recipient is handled in chat')
   friends = [makeFriend(bid, '好友 B')]
   const reply = await write(pet.event(), heart)
   assert.equal(sent.length, 1)
   assert.equal(sent[0].conversationId, friends[0].conversationId)
   assert.equal(reply.ok, true)
-  assert.equal(reply.message, undefined, 'desktop heart does not produce visible success prose')
+  await wait()
+  assert.deepEqual(desktopToasts.at(-1), ['已发送爱心。', 'success'])
+  const desktopToastWindow = windows.find(w => w.options.title === '醒酒器桌宠提示')
+  assert.equal(desktopToastWindow.options.focusable, false)
+  assert.equal(desktopToastWindow.options.skipTaskbar, true)
+  assert.equal(desktopToastWindow.ignoresMouse, true)
+  assert.equal(desktopToastWindow.isVisible(), true)
   assert.equal(dialogCalls.length, 0)
   friends = [makeFriend(bid,'好友 B')]
   cooldownResult = {ok:false, message:'发送太快了，请等 3 秒再试。', retryAfterSeconds:3}
@@ -392,6 +408,9 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   const limited = await write(pet.event(), heart)
   assert.equal(limited.ok,false)
   assert.match(limited.message,/3 秒/)
+  await wait()
+  assert.deepEqual(desktopToasts.at(-1), ['发送太快了，请等 3 秒再试。', 'warning'])
+  assert.equal(windows.filter(w => w.options.title === '醒酒器桌宠提示').length, 1)
   assert.equal(dialogCalls.length,beforeDialogs)
 
   const savedChat = () => JSON.parse(fs.readFileSync(path.join(dir, 'chat-data', aid + '.json'), 'utf8'))
@@ -403,8 +422,12 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
     listeners.emit('pet:chat-open', pet.event())
     await wait()
     reopened = windows.findLast((window) => window.name === 'chat.html')
-    assert.equal(chatModes.at(-1), view)
+    assert.equal(chatModes.at(-1), 'directory', 'ordinary open ignores the previously viewed conversation or tab')
   }
+  const beforeAlreadyOpen = chatModes.length
+  listeners.emit('pet:chat-open', pet.event())
+  assert.equal(chatModes.length, beforeAlreadyOpen + 1, 'ordinary open resets an already open chat window')
+  assert.equal(chatModes.at(-1), 'directory')
   cooldownResult = undefined
   const reminderId = 'public-action-' + '8'.repeat(24)
   const actionReminder = {kind:'reminder', text:'去上厕所', reminderId, reminderRole:'chibi-glasses',

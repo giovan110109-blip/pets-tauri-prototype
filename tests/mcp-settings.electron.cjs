@@ -48,7 +48,7 @@ app.whenReady().then(async()=>{
   await check("document.querySelector('#copy').hidden",false)
   assert.equal(await win.webContents.executeJavaScript("(()=>{const x=document.querySelector('main');return x.scrollHeight<=x.clientHeight&&x.scrollWidth<=x.clientWidth})()"),true)
   await win.webContents.executeJavaScript("document.querySelector('#copy').click();true")
-  await check("document.querySelector('#feedback').textContent",'命令已复制。')
+  await check("document.querySelector('wa-toast-item')?.textContent",'命令已复制。')
   assert.equal(copies,1)
   await win.webContents.executeJavaScript("document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));true")
   for(let i=0;closed===0&&i<20;i++)await new Promise(resolve=>setTimeout(resolve,20))

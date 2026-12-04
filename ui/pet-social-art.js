@@ -127,7 +127,7 @@ globalThis.petSocialArt = (() => {
       })
     }
   }
-  async function compose(canvas, record, preview = false) {
+  async function compose(canvas, record) {
     if (![1, 2].includes(record.layoutVersion)) throw new Error('当前版本不支持这张合照')
     const date = dateLabel(record.finishedAt)
     const asset = (role, pose, frame) => role === 'local-custom' && record.layoutVersion === 2 &&
@@ -136,10 +136,9 @@ globalThis.petSocialArt = (() => {
       load(asset(record.roleId, record.pose, record.roleFrame)),
       load(asset(record.partnerRoleId, record.partnerPose, record.partnerFrame)),
     ])
-    canvas.width = preview ? 384 : 1024
-    canvas.height = preview ? 288 : 768
+    canvas.width = 1024
+    canvas.height = 768
     const ctx = canvas.getContext('2d')
-    ctx.scale(canvas.width / 1024, canvas.height / 768)
     ctx.fillStyle = '#fbefe4'; ctx.fillRect(0, 0, 1024, 768)
     ctx.fillStyle = '#fff9f1'; ctx.beginPath(); ctx.roundRect(38, 38, 948, 692, 50); ctx.fill()
     ctx.strokeStyle = '#ebc8b4'; ctx.lineWidth = 3; ctx.stroke()

@@ -4,7 +4,7 @@ import { ROLE_ID, SHEET_NAME } from './roles'
 export type AssetKind = 'role' | 'action'
 export type PublicSummary = {
   id: string; kind: AssetKind; name: string; roleId: string
-  frameWidth: number; frameHeight: number; frameCount?: number; frameMs?: number
+  frameWidth: number; frameHeight: number; frameCount?: number; frameMs?: number; version?: string
 }
 type PublicFile = { name: string; path: string; bytes: number; sha256: string }
 type PublicDetail = PublicSummary & { files: PublicFile[]; manifest?: unknown }
@@ -18,7 +18,7 @@ const summary = (v: unknown, kind?: AssetKind): v is PublicSummary => {
   return typeof a.id === 'string' && ID.test(a.id) && (a.kind === 'role' || a.kind === 'action') &&
     (!kind || a.kind === kind) && typeof a.name === 'string' && a.name.length > 0 && a.name.length <= 30 &&
     typeof a.roleId === 'string' && ROLE_ID.test(a.roleId) && int(a.frameWidth, 1, 512) &&
-    int(a.frameHeight, 1, 512) && (a.kind !== 'action' || (int(a.frameCount, 1, 60) && int(a.frameMs, 40, 1000)))
+    int(a.frameHeight, 1, 512) && (a.version === undefined || (typeof a.version === 'string' && SHA.test(a.version))) && (a.kind !== 'action' || (int(a.frameCount, 1, 60) && int(a.frameMs, 40, 1000)))
 }
 function detail(value: unknown): PublicDetail {
   if (!summary(value)) throw new Error('公开素材记录无效')
@@ -67,8 +67,9 @@ export function createPublicAssets(origin: string, request: typeof fetch = (...a
     })
     const data = JSON.parse((await readBounded(response, 256 * 1024)).toString()) as { success?: boolean; data?: unknown; message?: string }
     if (!response.ok || data.success !== true) {
-      throw new Error(response.status === 404 && path === '/api/upload'
-        ? '当前后端尚未支持公开素材上传。' : typeof data.message === 'string' ? data.message.slice(0, 200) : '无法连接公开素材库。')
+      throw Object.assign(new Error(response.status === 404 && path === '/api/upload'
+        ? '当前后端尚未支持公开素材上传。' : typeof data.message === 'string' ? data.message.slice(0, 200) : '无法连接公开素材库。'),
+      { status: response.status })
     }
     return data.data
   }
@@ -114,13 +115,18 @@ export function createPublicAssets(origin: string, request: typeof fetch = (...a
       if (result.kind !== metadata.kind) throw new Error('服务器返回了不同类型的素材')
       return result
     },
-    async download(entry: PublicDetail) {
+    async download(entry: PublicDetail, cached?: ReadonlyMap<string, Buffer>) {
       const data = new Map<string, Buffer>()
       for (const file of entry.files) {
         const url = new URL(file.path, origin)
         const name = url.pathname.slice(url.pathname.lastIndexOf('/') + 1)
         if (url.origin !== origin || url.username || url.password || url.search || url.hash ||
             !new RegExp('^pet-community-' + entry.id + '-[0-9]{1,2}\\.webp$').test(name)) throw new Error('素材下载地址无效')
+        const existing = cached?.get(file.name)
+        if (existing?.length === file.bytes && createHash('sha256').update(existing).digest('hex') === file.sha256) {
+          data.set(file.name, existing)
+          continue
+        }
         const res = await request(url, { cache: 'no-store', redirect: 'error', credentials: 'omit', signal: AbortSignal.timeout(25_000) })
         if (!res.ok) throw new Error('素材下载失败或已下架')
         const bytes = await readBounded(res, file.bytes)

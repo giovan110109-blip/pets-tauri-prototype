@@ -3,7 +3,7 @@
 const $ = (q, r=document)=>r.querySelector(q);
 const $$ = (q, r=document)=>Array.from(r.querySelectorAll(q));
 const labels = {v1:'动作创作 · 本机',v2:'角色创作 · 本机',settings:'AI 设置 · 本机'};
-let active='v1', from='v1', noticeTimer, playTimer, selected=3, display=3;
+let active='v1', from='v1', playTimer, selected=3, display=3;
 const roleSelect=$('#studio-role');
 const reference=$('#studio-role-reference');
 const referenceStatus=$('#studio-role-status');
@@ -38,30 +38,26 @@ function showGeneration(target, busy){
   state.overlay.hidden=!busy;state.host.setAttribute('aria-busy',String(busy));
   if(busy)state.announce(state.label);
 }
-confirmation.addEventListener('close',()=>{
-  const id=confirmationId;confirmationId=undefined;
-  if(id){
-    const accepted=confirmation.returnValue==='accept';
-    if(accepted)showGeneration(generationTarget,true);
-    roleApi.answerConfirmation(id,accepted);
-  }
-});
-roleApi?.onConfirmation?.(details=>{
-  if(confirmation.open){roleApi.answerConfirmation(details.id,false);return;}
-  confirmationId=details.id;confirmation.returnValue='cancel';
-  $('#studio-confirmation-title').textContent=details.title;
-  $('#studio-confirmation-message').textContent=details.message;
-  const description=$('#studio-confirmation-detail');
-  description.textContent=details.detail||'';description.hidden=!details.detail;
-  const button=$('#studio-confirmation-accept');
-  button.textContent=details.confirmLabel;button.classList.toggle('danger',Boolean(details.destructive));
-  try{confirmation.showModal();}catch{confirmationId=undefined;roleApi.answerConfirmation(details.id,false);}
+roleApi?.onConfirmation?.(async details=>{
+  if(confirmationId){roleApi.answerConfirmation(details.id,false);return;}
+  confirmationId=details.id;
+  const accepted=await petFeedback.confirm({...details,dialog:confirmation});
+  if(confirmationId!==details.id)return;
+  confirmationId=undefined;
+  if(accepted)showGeneration(generationTarget,true);
+  roleApi.answerConfirmation(details.id,accepted);
 },id=>{
   if(confirmationId!==id)return;
-  confirmationId=undefined;confirmation.close('cancel');
+  confirmationId=undefined;
+  petFeedback.dismiss(confirmation);
 });
 function footerFeedback(target, state='', title='', detail=''){
   const region=$('#'+target+'-footer-feedback')
+  if(state==='success'||state==='error'){
+    region.hidden=true;region.replaceChildren();delete region.dataset.state
+    petFeedback.toast(detail ? title+'。'+detail : title,state==='error'?'danger':'success')
+    return
+  }
   region.hidden=!state;region.dataset.state=state;region.replaceChildren()
   if(!state)return
   const mark=document.createElement('span');mark.setAttribute('aria-hidden','true')
@@ -206,8 +202,8 @@ async function settingsAction(kind,trigger){
       if(!currentModel)throw new Error('请从列表选择模型，或手动添加。');
       const options=Array.from(modelList.options,x=>x.value).filter(Boolean);
       const ok=await roleApi.saveSettings({base,model:currentModel,key});
-      cfgStatus.textContent=ok?'已保存到本机。':'未保存新设置。';
-      if(ok){await showSettings();renderModels(options,currentModel);}
+      cfgStatus.textContent=ok?'':'未保存新设置。';
+      if(ok){await showSettings();renderModels(options,currentModel);petFeedback.toast('AI 设置已保存。');}
     } else if(kind==='models'){
       const models=await roleApi.models({base,key});
       if(models===null){cfgStatus.textContent='已取消获取。';return;}
@@ -218,7 +214,7 @@ async function settingsAction(kind,trigger){
     } else if(kind==='clear-settings'){
       const ok=await roleApi.clearSettings();
       if(ok===false){cfgStatus.textContent='未清除设置。';return;}
-      await showSettings();cfgStatus.textContent='已清除本机设置。';
+      await showSettings();cfgStatus.textContent='';petFeedback.toast('已清除本机 AI 设置。');
     } else {
       const ok=await roleApi.test();
       cfgStatus.textContent=ok?'已连接，模型查询成功。图片编辑能力需实际生成验证。':'未能完成模型查询。';
@@ -324,10 +320,6 @@ async function loadStudioRoles() {
 }
 roleSelect.addEventListener('change',()=>selectReference(roleSelect.value));
 
-const notice=(msg)=>{
-  const el=$('#notice');el.textContent=msg;el.hidden=false;clearTimeout(noticeTimer);
-  noticeTimer=setTimeout(()=>{el.hidden=true;},3200);
-};
 function view(key, setFocus=true){
   if(!Object.hasOwn(labels,key))key='v1';
   stop();
@@ -609,7 +601,7 @@ document.addEventListener('click', event=>{
   }
   switch(d.action){
     case 'play':play();break;
-    case 'reroll':notice('模拟重做第 '+selected+' 帧。没有发送参考图或调用 AI。');break;
+    case 'reroll':petFeedback.toast('模拟重做第 '+selected+' 帧。没有发送参考图或调用 AI。');break;
     case 'retry-reference': roleSelect.disabled ? void loadStudioRoles() : selectReference(roleSelect.value); break;
     case 'generate':void generate(button);break;
     case 'cancel-ai':void roleApi.cancel().catch(error=>status(errorText(error)));break;

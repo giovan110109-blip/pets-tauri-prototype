@@ -149,7 +149,7 @@ app.whenReady().then(async()=>{
  await eventually("document.querySelector('#character-footer-feedback').textContent.includes('已取消导入')")
  assert.equal(roles.list().length,3)
  await click(selector('batch-import'));await consent(true)
- await eventually("document.querySelector('#character-footer-feedback').textContent.includes('已导入')",350)
+ await eventually("document.querySelector('wa-toast')?.textContent.includes('已导入')",350)
  const entry=roles.list().find(r=>r.displayName==='茶茶')
  assert.ok(entry)
  assert.equal(Object.keys(roles.candidate(entry.id).motions).length,18)

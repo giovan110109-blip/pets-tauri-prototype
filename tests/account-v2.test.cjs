@@ -380,12 +380,12 @@ test('chat reuses persisted directory and history and saves new messages before 
   let delivered
   const finished = new Promise((resolve) => { delivered = resolve })
   const open = () => createPetChat({
-    cache: createChatDataCache(dir, () => accountId), getToken: () => accountId && token('a'),
+    origin: 'https://fixture.test', cache: createChatDataCache(dir, () => accountId), getToken: () => accountId && token('a'),
     verifyAccess: async () => {}, isOpen: () => false, onPoll() {}, onUnread() {}, onDelivered: delivered,
   })
   const chat = open()
   t.after(() => chat.pause())
-  assert.equal((await chat.friends()).data.friendships[0].peer.avatar, 'https://serve.giovan.cn/uploads/peer.png')
+  assert.equal((await chat.friends()).data.friendships[0].peer.avatar, 'https://fixture.test/uploads/peer.png')
   await chat.friends()
   const page = await Promise.all([chat.history(undefined, conversationId), chat.history(undefined, conversationId)])
   assert.equal(page[0].data.messages[0].id, first.id)
@@ -484,6 +484,7 @@ test('chat restores the selected conversation and falls back to the matching lis
       },
     },
   })
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'ui', 'feedback.js'), 'utf8'), ctx)
   vm.runInContext(source, ctx)
   for (const view of [privateId, groupId, 'pet-group:' + ID_B, 'directory']) {
     restore(view)
