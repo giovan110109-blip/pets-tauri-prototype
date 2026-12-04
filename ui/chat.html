@@ -22,15 +22,20 @@
       <img class="brand-mark" src="../assets/icon.png" alt="">
       <h1>醒酒器</h1>
       <nav class="view-switcher" aria-label="消息导航">
-        <button id="chats-open" type="button" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12v9H9l-5 3zM7 8h6"/></svg>聊天</button>
-        <button id="contacts-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="6.5" r="2.4"/><path d="M5 15v-1a5 5 0 0 1 10 0v1"/></svg>好友<span id="friend-count" class="contact-badge" hidden></span></button>
-        <button id="groups-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="6.5" r="2.3"/><path d="M3.5 15v-1a4.5 4.5 0 0 1 9 0v1m1-10a2.2 2.2 0 0 1 0 4.3m1 1.6a3.7 3.7 0 0 1 2 3.2v1"/></svg>群聊</button>
+        <button id="chats-open" type="button" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12v9H9l-5 3zM7 8h6"/></svg>聊天<span id="chat-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
+        <button id="contacts-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="6.5" r="2.4"/><path d="M5 15v-1a5 5 0 0 1 10 0v1"/></svg>好友<span id="friend-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
+        <button id="groups-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="6.5" r="2.3"/><path d="M3.5 15v-1a4.5 4.5 0 0 1 9 0v1m1-10a2.2 2.2 0 0 1 0 4.3m1 1.6a3.7 3.7 0 0 1 2 3.2v1"/></svg>群聊<span id="group-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
       </nav>
       <wa-button id="close" type="button" appearance="plain" size="s" aria-label="关闭聊天"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m6 6 8 8m0-8-8 8"/></svg></wa-button>
     </header>
     <section id="chat-list" class="directory" aria-labelledby="directory-title">
       <div class="contacts-bar"><h2 id="directory-title">最近聊天</h2><button id="group-create" class="pill" type="button" hidden><span aria-hidden="true">＋</span> 创建群聊</button></div>
       <label class="search-box"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4"/><path d="m12 12 4 4"/></svg><input id="conversation-search" type="search" autocomplete="off" aria-label="搜索会话" placeholder="搜索会话"></label>
+      <p id="group-invitation-status" role="status" hidden></p>
+      <details id="group-invitations" hidden>
+        <summary>群聊邀请<span id="invitation-count" class="contact-badge" hidden></span></summary>
+        <div id="invitation-items"></div>
+      </details>
       <div id="conversation-items"></div>
     </section>
     <section id="contacts-panel" class="directory" aria-labelledby="contacts-title" hidden>
@@ -47,10 +52,6 @@
       <details id="friend-requests">
         <summary><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 5.5h13v9h-13zM4 6l6 4 6-4"/></svg>好友申请<span id="request-count" class="contact-badge" hidden></span><span class="chevron" aria-hidden="true">›</span></summary>
         <div id="contacts-requests"></div>
-      </details>
-      <details id="group-invitations" hidden>
-        <summary>群聊邀请<span id="invitation-count" class="contact-badge" hidden></span></summary>
-        <div id="invitation-items"></div>
       </details>
       <div id="contacts-items"></div>
     </section>
@@ -79,7 +80,7 @@
             <button id="reminder-toggle" class="toolbar-button" type="button" aria-expanded="false" aria-controls="reminder-tools"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6 7a4 4 0 0 1 8 0v3l1.5 2.5v.5h-11v-.5L6 10ZM8.5 15a1.5 1.5 0 0 0 3 0"/></svg> 提醒</button>
             <section id="reminder-tools" class="quick-reminders" aria-label="快捷提醒" hidden>
               <div id="preset-options" class="reminder-options"></div>
-              <p id="preset-empty" hidden>暂无可用提醒</p>
+              <p id="preset-empty" role="status" hidden>暂无可用提醒</p>
               <p id="preset-limited" hidden>当前服务暂不支持发送自定义提醒。</p>
               <button id="quick-settings" type="button" class="toolbar-button">提醒设置</button>
             </section>
@@ -111,7 +112,7 @@
     </dialog>
     <dialog id="quick-dialog" aria-labelledby="quick-settings-title">
       <div class="contacts-bar"><strong id="quick-settings-title">聊天快捷提醒</strong><button id="quick-close" class="contact-control" type="button" aria-label="关闭快捷提醒设置">关闭</button></div>
-      <p class="quick-explain">只保存在这台电脑的当前账号。点选提醒时，对方才会收到该条文字。</p>
+      <p id="quick-explain" class="quick-explain">只保存在这台电脑的当前账号。点选提醒时，对方才会收到该条文字。</p>
       <form id="quick-editor">
         <div id="quick-options"></div>
         <div class="quick-footer">

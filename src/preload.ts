@@ -2,11 +2,16 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type { Reminder } from './schedule'
 import type { ReminderMotion, ReminderRule } from './reminder-config'
 import type { RoleVisual } from './roles'
+import type { UpdatePrompt } from './update-window'
 import type { ChatMessage, ChatSend } from './pet-chat'
 
-export type PetMotion = 'idle' | 'runLeft' | 'runRight' | 'gesture' | ReminderMotion
+export type PetMotion = 'idle' | 'runLeft' | 'runRight' | 'typing' | 'gesture' | ReminderMotion
 
 contextBridge.exposeInMainWorld('pet', {
+  onUpdatePrompt(callback: (prompt: UpdatePrompt) => void) {
+    ipcRenderer.on('pet:update-prompt', (_event, prompt: UpdatePrompt) => callback(prompt))
+  },
+  resolveUpdatePrompt(approved: boolean) { ipcRenderer.send('pet:update-prompt-choice', approved) },
   checkRole(callback: (requestId: string, role: RoleVisual, activate: boolean) => void) {
     ipcRenderer.on('pet:check-role', (_event, requestId: string, role: RoleVisual, activate: boolean) =>
       callback(requestId, role, activate))
@@ -28,6 +33,7 @@ contextBridge.exposeInMainWorld('pet', {
   listPublicRoles(before?: string) { return ipcRenderer.invoke('pet:roles-cloud-list', before) },
   publicRoleThumbnail(id: string) { return ipcRenderer.invoke('pet:roles-cloud-thumbnail', id) },
   installPublicRole(id: string) { return ipcRenderer.invoke('pet:roles-cloud-install', id) },
+  downloadRoleReference(source: 'local' | 'public', id: string) { return ipcRenderer.invoke('pet:roles-reference-download', source, id) },
   downloadRoleSkill() { return ipcRenderer.invoke('pet:roles-skill-download') },
   closeRolePicker() { ipcRenderer.send('pet:roles-close') },
   openActions(id: string) { ipcRenderer.send('pet:actions-open', id) },
@@ -62,8 +68,8 @@ contextBridge.exposeInMainWorld('pet', {
   },
   incomingActionResult(attempt: number, started: boolean) { ipcRenderer.send('pet:incoming-action-result', attempt, started) },
   incomingActionReady() { ipcRenderer.send('pet:incoming-action-ready') },
-  onMotion(callback: (motion: PetMotion) => void) {
-    ipcRenderer.on('pet:motion', (_event, motion: PetMotion) => callback(motion))
+  onMotion(callback: (motion: PetMotion, reminder?: boolean) => void) {
+    ipcRenderer.on('pet:motion', (_event, motion: PetMotion, reminder?: boolean) => callback(motion, reminder))
   },
   onVisibility(callback: (visible: boolean) => void) {
     ipcRenderer.on('pet:visibility', (_event, visible: boolean) => callback(visible))
@@ -112,7 +118,9 @@ contextBridge.exposeInMainWorld('pet', {
     ipcRenderer.on('pet:chat-conversations', (_event, conversations, incomingRequests) => callback(conversations, incomingRequests))
   },
   onChatDirectoryChanged(callback: () => void) { ipcRenderer.on('pet:chat-directory-changed', () => callback()) },
+  openMyActions() { ipcRenderer.send('pet:chat-open-actions') },
   chatQuickReminders() { return ipcRenderer.invoke('pet:chat-quick-reminders') },
+  chatRoleReminders(conversationId: string) { return ipcRenderer.invoke('pet:chat-role-reminders', conversationId) },
   saveChatQuickReminders(value: unknown) { return ipcRenderer.invoke('pet:chat-quick-reminders-save', value) },
   chatFriends(fresh = false) { return ipcRenderer.invoke('pet:chat-friends', fresh) },
   chatPresence(userIds: string[], conversationId?: string) { return ipcRenderer.invoke('pet:chat-presence', userIds, conversationId) },
@@ -168,14 +176,25 @@ contextBridge.exposeInMainWorld('pet', {
 
 contextBridge.exposeInMainWorld('petActions', {
   close() { ipcRenderer.send('pet:actions-close') },
+  openAiPreview() { ipcRenderer.send('pet:actions-ai-preview') },
   listRoles() { return ipcRenderer.invoke('pet:actions-role-list') },
   role(roleId: string) { return ipcRenderer.invoke('pet:actions-role', roleId) },
+  downloadReference(roleId: string) { return ipcRenderer.invoke('pet:actions-reference-download', roleId) },
+  downloadSkill(roleId: string) { return ipcRenderer.invoke('pet:actions-skill-download', roleId) },
   motionAsset(roleId: string, motion: string) { return ipcRenderer.invoke('pet:actions-motion-asset', roleId, motion) },
   list(roleId: string) { return ipcRenderer.invoke('pet:actions-list', roleId) },
   pick(roleId: string) { return ipcRenderer.invoke('pet:actions-pick', roleId) },
   save(roleId: string, draftId: string, name: string, frameMs: number) {
     return ipcRenderer.invoke('pet:actions-save', roleId, draftId, name, frameMs)
   },
+  assembly(roleId: string) { return ipcRenderer.invoke('pet:actions-assembly', roleId) },
+  saveLocalAssembly(roleId: string, actionId: string, forTimer: boolean | null) {
+    return ipcRenderer.invoke('pet:actions-assembly-local', roleId, actionId, forTimer)
+  },
+  saveFriendSettings(roleId: string, items: unknown, revision: number) {
+    return ipcRenderer.invoke('pet:actions-assembly-friends', roleId, items, revision)
+  },
+  tryOut(roleId: string, actionId: string) { return ipcRenderer.invoke('pet:actions-try-out', roleId, actionId) },
   listPublic(before?: string) { return ipcRenderer.invoke('pet:actions-cloud-list', before) },
   installPublic(id: string) { return ipcRenderer.invoke('pet:actions-cloud-install', id) },
   load(roleId: string, id: string) { return ipcRenderer.invoke('pet:actions-load', roleId, id) },

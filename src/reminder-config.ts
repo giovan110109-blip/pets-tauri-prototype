@@ -1,3 +1,6 @@
+import { localActionId } from './role-action-assembly'
+
+export type LocalReminderAction = { roleId: string; id: string }
 const TIME = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 export const REMINDER_MOTIONS = [
   'wave', 'water', 'stretch', 'look-away', 'lunch', 'end-of-day',
@@ -15,7 +18,8 @@ export type ReminderRule = {
   enabled: boolean
   title: string
   body: string
-  motion: ReminderMotion
+  motion: ReminderMotion | null
+  localAction?: LocalReminderAction
   schedule: Schedule
 }
 export type ReminderConfig = { revision: number; rules: ReminderRule[] }
@@ -26,7 +30,7 @@ export function readReminderConfig(value: unknown): ReminderConfig | undefined {
   const config = value as Partial<ReminderConfig> | null
   if (!config || typeof config.revision !== 'number' || !Number.isSafeInteger(config.revision) || config.revision < 0) return
   const rules = readReminderRules(config.rules)
-  if (!rules || rules.length > 24 || (config.revision === 0 && rules.length)) return
+  if (!rules || rules.some((rule) => rule.localAction || rule.motion === null) || rules.length > 24 || (config.revision === 0 && rules.length)) return
   return { revision: config.revision, rules }
 }
 
@@ -36,7 +40,9 @@ export function readReminderRules(value: unknown): ReminderRule[] | undefined {
   const ids = new Set<string>()
   for (const rule of rules) {
     if (!rule || typeof rule.id !== 'string' || !/^[a-z0-9-]{1,64}$/.test(rule.id) || ids.has(rule.id) ||
-      typeof rule.enabled !== 'boolean' || !REMINDER_MOTIONS.includes(rule.motion) ||
+      typeof rule.enabled !== 'boolean' || (rule.motion !== null && !REMINDER_MOTIONS.includes(rule.motion)) ||
+      (rule.localAction !== undefined && (!rule.localAction || rule.motion !== null || !localActionId(rule.localAction.id) ||
+        typeof rule.localAction.roleId !== 'string' || !/^[a-z0-9-]{1,50}$/.test(rule.localAction.roleId))) ||
       typeof rule.title !== 'string' || !rule.title.trim() || rule.title.length > 24 ||
       typeof rule.body !== 'string' || !rule.body.trim() || rule.body.length > 100) return
     ids.add(rule.id)
@@ -60,8 +66,9 @@ export function readReminderRules(value: unknown): ReminderRule[] | undefined {
     } else return
   }
   // 不保存或转发渲染器额外提交的字段。
-  return rules.map(({ id, title, body, enabled, motion, schedule }) => ({
+  return rules.map(({ id, title, body, enabled, motion, localAction, schedule }) => ({
     id, title: title.trim(), body: body.trim(), enabled, motion,
+    ...(localAction ? { localAction: {roleId: localAction.roleId, id: localAction.id} } : {}),
     schedule: schedule.kind === 'default' ? { kind: 'default' } :
       schedule.kind === 'once' ? { kind: 'once', at: schedule.at } :
       schedule.kind === 'fixed' ? { kind: 'fixed', days: [...new Set(schedule.days)], times: [...new Set(schedule.times)].sort() } :

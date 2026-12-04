@@ -1,0 +1,14 @@
+html { height: 100%; }
+body.pet-window { height: 100%; margin: 0; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; }
+main { padding: var(--pet-space-4) var(--pet-space-5); }
+h2, h3, p { margin: 0; overflow-wrap: anywhere; }
+h2 { font-size: 16px; }
+#message { margin-top: var(--pet-space-2); }
+#detail, #notes { color: var(--pet-muted); }
+#detail, #notes-section { margin-top: var(--pet-space-3); }
+#notes-section { padding: var(--pet-space-3); border-radius: var(--pet-radius-card); background: var(--pet-canvas); }
+#notes-heading { font-size: 12px; margin-bottom: var(--pet-space-1); }
+#notes { white-space: pre-wrap; }
+body[data-type="warning"] h2 { color: var(--pet-danger); }
+footer { display: flex; justify-content: flex-end; gap: var(--pet-space-2); border-top: 1px solid var(--pet-line); padding: var(--pet-space-3) var(--pet-space-4); }
+#close { font-size: 19px; }

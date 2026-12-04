@@ -1,7 +1,7 @@
 'use strict'
 
 const $ = (id) => document.getElementById(id)
-const ui = Object.fromEntries(['roles','pick','close','status','stage','preview','preview-label','placeholder','replay','editor','name','speed','frames','cancel','save','list','empty','community-list','community-note','community-more','community-refresh'].map((id) => [id,$(id)]))
+const ui = Object.fromEntries(['roles','pick','open-ai-preview','download-reference','download-skill','close','status','stage','preview','preview-label','placeholder','replay','editor','name','speed','frames','cancel','save','list','empty','community-list','community-note','community-more','community-refresh'].map((id) => [id,$(id)]))
 const api = window.petActions
 const query = new URLSearchParams(location.search)
 const context = ui.preview.getContext('2d')
@@ -16,6 +16,10 @@ const legacy = globalThis.petMotionData
 let role, draft, current, previewHandle, cloudNext
 let locked = false, cloudLoading = false
 let category = 'all', selected = '', cached = []
+let selectedExtra, assembly, friendDraft, friendDirty = false, assemblyEpoch = 0
+const roleActionsUI = Object.fromEntries(['assembly','assembly-note','assembly-form','assembly-friends','assembly-timer',
+  'assembly-save','assembly-remove','assembly-try','friend-settings','friend-settings-note',
+  'friend-settings-list','friend-settings-save','friend-settings-reload'].map((id)=>[id.replaceAll('-', '_'),$(id)]))
 
 function setStatus(message = '', error = false) {
   ui.status.textContent = message
@@ -28,9 +32,13 @@ function message(error, fallback = '操作失败') {
 function busy(value) {
   locked = value
   ui.pick.disabled = value || !role
+  ui['open-ai-preview'].disabled = value || !role
+  ui['download-reference'].disabled = value || !role
+  ui['download-skill'].disabled = value || !role
   ui.roles.disabled = value || ui.roles.options.length < 2
   ui.cancel.disabled = value
   ui.save.disabled = value || !draft
+  updateAssemblyControls()
   for (const button of ui.list.querySelectorAll('button')) button.disabled = value || Boolean(draft)
   for (const button of ui['community-list'].querySelectorAll('button')) button.disabled = value || Boolean(draft) || button.dataset.compatible === 'false'
 }
@@ -38,6 +46,8 @@ function clearPreview() {
   cancelAnimationFrame(previewHandle)
   current = undefined
   selected = ''
+  selectedExtra = undefined
+  roleActionsUI.assembly.hidden = true
   ui.stage.hidden = ui.replay.hidden = ui['preview-label'].hidden = true
   ui.placeholder.hidden = false
 }
@@ -134,9 +144,189 @@ async function selectAction(action, autoplay = true) {
   const key = action.group + ':' + action.id
   const preview = action.motion ? await builtInPreview(action) : await straightPreview(await api.load(role.id,action.id),action.name)
   selected = key
+  selectedExtra = action.group === 'custom' ? cached.find((item) => item.id === action.id) ?? action : undefined
   display(preview,autoplay)
+  renderAssembly()
   renderActions()
 }
+function prefItems(prefs = assembly?.preferences?.data) {
+  // 先采用服务端保存的顺序，再接上还没有配置过的默认项。
+  return prefs ? [...prefs.items.map((item) => ({...item})), ...(prefs.defaults || []).filter(({id}) => !prefs.items.some((row) => row.id === id))
+    .map(({id}) => ({id}))] : []
+}
+function readExtraAllowed() {
+  return selectedExtra?.publicAssetId && assembly?.preferences?.data?.items
+    .some(({id, hidden}) => id === 'public-action-' + selectedExtra.publicAssetId && !hidden) || false
+}
+function updateAssemblyControls() {
+  const form = roleActionsUI
+  const pref = assembly?.preferences
+  const local = selectedExtra && assembly?.local.some((item) => item.id === selectedExtra.id)
+  form.assembly_timer.disabled = locked || !assembly || !selectedExtra
+  form.assembly_friends.disabled = locked || !selectedExtra?.publicAssetId || !pref?.ok
+  form.assembly_save.disabled = locked || !assembly || !selectedExtra
+  form.assembly_remove.disabled = locked || !assembly || !selectedExtra
+  form.assembly_remove.hidden = !local && !readExtraAllowed()
+  form.assembly_try.disabled = locked || !assembly?.active || !selectedExtra
+  form.friend_settings_reload.disabled = locked
+  form.friend_settings_list.inert = locked
+  form.friend_settings_save.disabled = locked || !pref?.ok || !friendDirty
+}
+function renderAssembly() {
+  const form = roleActionsUI
+  form.assembly.hidden = !selectedExtra || Boolean(draft)
+  if (!selectedExtra) return
+  const local = assembly?.local.find((item) => item.id === selectedExtra.id)
+  const allowed = readExtraAllowed()
+  form.assembly_timer.checked = local?.forTimer ?? false
+  form.assembly_friends.checked = allowed
+  form.assembly_save.textContent = local || allowed ? '保存用途' : '装配到当前角色'
+  form.assembly_note.textContent = !assembly ? '装配设置暂不可用。'
+    : !assembly.preferences?.ok ? (assembly.preferences?.message || '这个角色只支持本机装配。')
+    : !selectedExtra.publicAssetId ? '本机素材可用于定时提醒；要开放给好友，请从公开动作库装配。'
+    : '不勾选用途也可以收藏；试播不会向好友发消息。'
+  updateAssemblyControls()
+}
+function renderFriendSettings(reset = false) {
+  const form = roleActionsUI
+  const result = assembly?.preferences
+  if (reset) {
+    friendDraft = prefItems(result?.data)
+    friendDirty = false
+  }
+  const defaults = new Map(result?.data?.defaults?.map((item) => [item.id, item.label]))
+  const extras = new Map(cached.filter((item) => item.publicAssetId)
+    .map((item) => ['public-action-' + item.publicAssetId, item.name]))
+  form.friend_settings_note.textContent = !assembly ? '无法读取角色设置。'
+    : !result?.ok ? (result?.message || '此角色只支持本机装配。')
+    : !friendDraft.length ? '这个角色没有可用的提醒动作。' : '修改显示名、顺序和可见性，不改变动画。'
+  function moveRow(index, offset) {
+    const target = index + offset
+    if (locked || target < 0 || target >= friendDraft.length) return
+    ;[friendDraft[index], friendDraft[target]] = [friendDraft[target], friendDraft[index]]
+    friendDirty = true
+    renderFriendSettings()
+    form.friend_settings_list.children[target]?.querySelector('input')?.focus()
+  }
+  form.friend_settings_list.replaceChildren(...friendDraft.map((row, index) => {
+    const line = document.createElement('div')
+    line.className = 'friend-setting'
+    const title = defaults.get(row.id) ?? extras.get(row.id) ?? (row.id.startsWith('public-action-') ? '额外动作' : '旧提醒')
+    const name = document.createElement('label')
+    name.className = 'friend-setting-name'
+    const input = Object.assign(document.createElement('input'), { value: row.label ?? '', placeholder: title, maxLength: 24 })
+    input.addEventListener('input', () => {
+      row.label = input.value.trim() || undefined
+      friendDirty = true
+      updateAssemblyControls()
+    })
+    name.append(title, input)
+    const controls = document.createElement('span')
+    controls.className = 'friend-setting-buttons'
+    const check = document.createElement('label')
+    check.className = 'friend-setting-check'
+    const shown = Object.assign(document.createElement('input'), {type: 'checkbox', checked: !row.hidden})
+    shown.setAttribute('aria-label', '允许好友发送' + title)
+    shown.addEventListener('change', () => { row.hidden = !shown.checked; friendDirty = true; updateAssemblyControls() })
+    check.append(shown, '显示')
+    const step = (label, offset) => {
+      const b = Object.assign(document.createElement('button'), {type:'button', textContent: label,
+        disabled: index + offset < 0 || index + offset >= friendDraft.length})
+      b.setAttribute('aria-label', label + '「' + title + '」')
+      b.addEventListener('click', () => moveRow(index, offset))
+      return b
+    }
+    controls.append(check, step('上移',-1), step('下移',1))
+    line.append(name,controls)
+    return line
+  }))
+  updateAssemblyControls()
+}
+async function loadAssembly() {
+  const target = role
+  if (!target || typeof api.assembly !== 'function') return
+  const epoch = ++assemblyEpoch
+  roleActionsUI.friend_settings_note.textContent = '正在读取设置…'
+  try {
+    const next = await api.assembly(target.id)
+    if (target !== role || epoch !== assemblyEpoch) return
+    assembly = next
+  } catch {
+    if (target !== role || epoch !== assemblyEpoch) return
+    assembly = undefined
+  }
+  renderAssembly()
+  renderFriendSettings(true)
+}
+async function saveExtra(remove = false) {
+  if (locked || !selectedExtra || !assembly) return
+  const item = selectedExtra, target = role.id, form = roleActionsUI
+  const existingAllowed = readExtraAllowed()
+  const friends = !remove && form.assembly_friends.checked
+  const timer = Boolean(form.assembly_timer.checked)
+  const result = assembly.preferences
+  if (friends !== existingAllowed && friendDirty) {
+    form.assembly_note.textContent = '请先保存或刷新下面的好友提醒设置。'
+    return
+  }
+  busy(true)
+  let localSaved = false
+  try {
+    assembly.local = await api.saveLocalAssembly(target, item.id, remove ? null : timer)
+    localSaved = true
+    if (friends !== existingAllowed && result?.ok && item.publicAssetId) {
+      const id = 'public-action-' + item.publicAssetId
+      const rows = prefItems(result.data)
+      const existing = rows.find((row) => row.id === id)
+      if (existing) existing.hidden = !friends
+      else if (friends) rows.push({id})
+      const outcome = await api.saveFriendSettings(target, rows, result.data.revision)
+      if (!outcome?.ok) throw new Error(outcome?.message || '好友权限未更新，请重试。')
+      assembly.preferences = outcome
+      renderFriendSettings(true)
+    }
+    renderAssembly()
+    form.assembly_note.textContent = remove
+      ? '已移除本机装配；现有定时仍保留，只显示文字。' + (result?.ok ? '' : '好友权限未更改。') :
+      '已保存「' + item.name + '」的用途。'
+  } catch (error) {
+    if (friends !== existingAllowed) await loadAssembly()
+    else renderAssembly()
+    form.assembly_note.textContent = (localSaved ? '本机设置已保存。' : '') + message(error)
+  } finally { busy(false) }
+}
+roleActionsUI.assembly_form.addEventListener('submit', (event) => { event.preventDefault(); void saveExtra() })
+roleActionsUI.assembly_remove.addEventListener('click', () => void saveExtra(true))
+roleActionsUI.assembly_try.addEventListener('click', async () => {
+  if (locked || !selectedExtra) return
+  busy(true)
+  try {
+    await api.tryOut(role.id, selectedExtra.id)
+    roleActionsUI.assembly_note.textContent = '已在桌面试播，没有发送任何消息。'
+  } catch (error) { roleActionsUI.assembly_note.textContent = message(error) }
+  finally { busy(false) }
+})
+roleActionsUI.friend_settings_reload.addEventListener('click', async () => {
+  if (locked) return
+  busy(true)
+  try { await loadAssembly() }
+  finally { busy(false) }
+})
+roleActionsUI.friend_settings.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  if (locked || !friendDirty || !assembly?.preferences?.ok) return
+  busy(true)
+  try {
+    const data = assembly.preferences.data
+    const result = await api.saveFriendSettings(role.id, friendDraft, data.revision)
+    if (!result?.ok) throw new Error(result?.message || '好友设置未保存。')
+    assembly.preferences = result
+    renderAssembly()
+    renderFriendSettings(true)
+    roleActionsUI.friend_settings_note.textContent = '好友提醒设置已保存。'
+  } catch (error) { roleActionsUI.friend_settings_note.textContent = message(error) }
+  finally { busy(false) }
+})
 function renderActions() {
   const entries = [...builtIns(), ...cached.map((item) => ({ ...item,group:'custom' }))].filter((item) => category === 'all' || item.group === category)
   ui.list.replaceChildren(...entries.map((action) => {
@@ -181,14 +371,14 @@ async function loadCommunity(append = false) {
         busy(true)
         setStatus()
         try {
-          if (!entry.cachedId) {
-            note.textContent = '正在下载「' + entry.name + '」…'
+          if (!entry.cachedId || !cached.find((item) => item.id === entry.cachedId)?.publicAssetId) {
+            note.textContent = '正在读取「' + entry.name + '」…'
             const saved = await api.installPublic(entry.id)
             entry.cachedId = saved.id
             indicator.textContent = '▷'
             count.textContent = entry.frameCount + ' 帧'
             await refresh()
-            note.textContent = '已缓存，切到该角色后可从右键菜单播放。'
+            note.textContent = '已缓存。预览后可以为选中的角色装配。'
           }
           await selectAction({id:entry.cachedId,group:'custom',name:entry.name})
         } catch (error) { note.textContent = message(error,'无法下载或预览。') }
@@ -216,6 +406,10 @@ async function chooseRole(id) {
     hideDraft()
     clearPreview()
     role = next
+    assembly = undefined
+    friendDraft = []
+    friendDirty = false
+    renderFriendSettings()
     cached = []
     cloudNext = undefined
     ui['community-list'].replaceChildren()
@@ -224,6 +418,7 @@ async function chooseRole(id) {
     renderActions()
     void loadCommunity()
     await refresh()
+    void loadAssembly()
     const initial = builtIns()[0] || cached[0]
     if (initial) await selectAction(initial.motion ? initial : {...initial,group:'custom'},false)
   } catch (error) {
@@ -239,6 +434,27 @@ for (const button of categories) button.addEventListener('click', () => {
 ui.roles.addEventListener('change', () => { if (!locked) void chooseRole(ui.roles.value) })
 ui['community-refresh'].addEventListener('click', () => void loadCommunity())
 ui['community-more'].addEventListener('click', () => void loadCommunity(true))
+ui['open-ai-preview'].addEventListener('click', () => {
+  if (!locked && role) api.openAiPreview()
+})
+ui['download-reference'].addEventListener('click', async () => {
+  if (locked || !role) return
+  busy(true)
+  setStatus('正在准备「' + role.displayName + '」的参考图…')
+  try {
+    const result = await api.downloadReference(role.id)
+    setStatus(result.canceled ? '' : '角色参考图已保存。')
+  } catch (error) { setStatus(message(error, '无法保存角色参考图。'), true) }
+  finally { busy(false) }
+})
+ui['download-skill'].addEventListener('click', async () => {
+  if (locked || !role) return
+  busy(true)
+  setStatus()
+  try { await api.downloadSkill(role.id); setStatus('已在浏览器打开表情 Skill 下载。') }
+  catch (error) { setStatus(message(error, '无法打开表情 Skill 下载。'), true) }
+  finally { busy(false) }
+})
 ui.pick.addEventListener('click', async () => {
   if (locked || !role) return
   busy(true)
@@ -248,6 +464,8 @@ ui.pick.addEventListener('click', async () => {
     if (!sheet) return
     const preview = await straightPreview(sheet,'导入预览')
     draft = sheet
+    selectedExtra = undefined
+    renderAssembly()
     selected = ''
     ui.name.value = ''
     ui.speed.value = String(sheet.frameMs)
@@ -277,8 +495,10 @@ ui.editor.addEventListener('submit', async (event) => {
     hideDraft()
     selected = 'custom:' + saved.id
     if (current) display({...current,name:saved.name,delays:timing(saved.frameMs,current.frames)},false)
-    setStatus('「' + saved.name + '」已公开并缓存，切到该角色后可从右键菜单播放。')
+    setStatus('「' + saved.name + '」已公开并缓存，尚未装配。')
     await refresh()
+    selectedExtra = saved
+    renderAssembly()
     void loadCommunity()
   } catch (error) { setStatus(message(error),true) }
   finally { busy(false) }

@@ -10,7 +10,7 @@ function loadSource(name, substitutions = {}, globals = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', name + '.ts'), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (['./backend-config', './pet-chat-push'].includes(id) ? loadSource(id.slice(2), {}, globals) : require(id)),
+  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (['./backend-config', './pet-chat-push', './role-action-assembly'].includes(id) ? loadSource(id.slice(2), {}, globals) : require(id)),
     process, Buffer, URL, FormData, Blob, AbortController, AbortSignal, setTimeout, clearTimeout, console, ...globals })
   return module.exports
 }
@@ -457,7 +457,7 @@ test('chat restores the selected conversation and falls back to the matching lis
     get firstElementChild() { return this.children[0] },
     append(...nodes) { this.children.push(...nodes) },
     replaceChildren(...nodes) { this.children = nodes },
-    addEventListener() {}, setAttribute() {}, querySelector: () => null, contains: () => false,
+    addEventListener() {}, setAttribute() {}, removeAttribute() {}, querySelector: () => null, contains: () => false,
   })
   const nodes = new Map()
   let restore

@@ -8,7 +8,7 @@ const confirm = $('delete-confirm')
 const motionNames = { wave: '挥手', water: '喝水', stretch: '伸懒腰', 'look-away': '远眺',
   lunch: '吃饭', 'end-of-day': '下班', missYou: '想你', loveYou: '比心', hug: '拥抱', cheer: '加油',
   shy: '害羞', think: '思考', jump: '跳跃', lookAround: '看一看', typing: '打字' }
-let rules = [], limit = 0, edited, editorKey, focusId, busy = false
+let rules = [], actionChoices = [], baseMotions = [], limit = 0, edited, editorKey, focusId, busy = false
 const timeShape = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 
 function say(text = '', error = false) {
@@ -75,7 +75,8 @@ async function read() {
     rules = answer.rules
     limit = answer.limit
     retry.hidden = true
-    motion.replaceChildren(...answer.motions.map((key) => new Option(motionNames[key] || key, key)))
+    baseMotions = answer.motions
+    actionChoices = answer.actions || []
     say()
   } catch (error) {
     retry.hidden = false
@@ -110,7 +111,15 @@ function openEditor(rule) {
   $('editor-title').textContent = rule ? '编辑提醒' : '新增提醒'
   title.value = rule?.title ?? ''
   body.value = rule?.body ?? ''
-  motion.value = rule?.motion ?? 'wave'
+  const motionKey = rule?.localAction ? 'local:' + rule.localAction.roleId + ':' + rule.localAction.id
+    : rule?.motion || (rule && rule.motion === null ? 'text-only' : 'wave')
+  const options = [new Option('只显示文字', 'text-only'),
+    ...baseMotions.map((key) => new Option(motionNames[key] || key, key)),
+    ...actionChoices.map((item) => new Option(item.name + '（装配动作）', 'local:' + item.roleId + ':' + item.id))]
+  if (rule?.localAction && !options.some((option) => option.value === motionKey))
+    options.push(new Option('原动作不可用 · 暂只显示文字', motionKey))
+  motion.replaceChildren(...options)
+  motion.value = motionKey
   kind.querySelector('[value="default"]').hidden = schedule.kind !== 'default'
   kind.value = schedule.kind
   weekdays.forEach((node) => { node.checked = (schedule.days ?? [0, 1, 2, 3, 4, 5, 6]).includes(+node.value) })
@@ -187,7 +196,9 @@ editor.addEventListener('submit', (event) => {
   try {
     const heading = title.value.trim(), text = body.value.trim()
     if (!heading || !text) throw new Error('请填写提醒标题和文字。')
-    const result = { id: editorKey, title: heading, body: text, motion: motion.value,
+    const [source, roleId, id] = motion.value.split(':')
+    const result = { id: editorKey, title: heading, body: text, motion: source === 'local' || source === 'text-only' ? null : motion.value,
+      ...(source === 'local' ? { localAction: { roleId, id } } : {}),
       schedule: extractSchedule(), enabled: edited?.enabled ?? true }
     void save(edited ? rules.map((row) => row.id === edited.id ? result : row) : [...rules, result], result.id)
   } catch (error) { say(error.message, true) }

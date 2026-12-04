@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>醒酒器桌宠更新</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="update-prompt.css">
+  <script src="update-prompt.js" defer></script>
+</head>
+<body class="pet-ui pet-window">
+  <header class="pet-titlebar" data-drag>
+    <img src="../assets/icon.png" alt="">
+    <h1>桌宠更新</h1>
+    <button id="close" type="button" class="pet-button" data-icon aria-label="关闭更新窗口">×</button>
+  </header>
+  <main class="pet-window-body" aria-labelledby="heading">
+    <h2 id="heading"></h2>
+    <p id="message"></p>
+    <p id="detail" hidden></p>
+    <section id="notes-section" aria-labelledby="notes-heading" hidden>
+      <h3 id="notes-heading">更新内容</h3>
+      <p id="notes"></p>
+    </section>
+  </main>
+  <footer>
+    <button id="later" class="pet-button" data-tone="outline" type="button" autofocus>稍后</button>
+    <button id="download" class="pet-button" data-tone="primary" type="button" hidden>下载更新</button>
+  </footer>
+</body>
+</html>

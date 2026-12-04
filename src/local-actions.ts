@@ -4,9 +4,9 @@ import { randomUUID } from 'node:crypto'
 import { extname, join } from 'node:path'
 
 export type LocalActionRole = { id: string; frameWidth: number; frameHeight: number }
-export type LocalActionSummary = { id: string; roleId: string; name: string; frameWidth: number; frameHeight: number; frameCount: number; frameMs: number }
+export type LocalActionSummary = { id: string; roleId: string; name: string; frameWidth: number; frameHeight: number; frameCount: number; frameMs: number; publicAssetId?: string }
 export type LocalActionVisual = LocalActionSummary & { imageUrl: string }
-export type LocalActionDraft = Omit<LocalActionVisual, 'name'|'id'> & { draftId: string }
+export type LocalActionDraft = Omit<LocalActionVisual, 'name'|'id'|'publicAssetId'> & { draftId: string }
 const SIZE_LIMIT = 8 * 1024 * 1024
 const MAX_ACTIONS_PER_ROLE = 24
 const ROLE_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/
@@ -141,6 +141,14 @@ export class LocalActionLibrary {
         if (cached.imageUrl !== dataUrl(bytes) || cached.name !== safe.name || cached.frameMs !== safe.frameMs) {
           throw new Error('本机已有同 ID 的不同动作，未覆盖')
         }
+        if (!cached.publicAssetId && safe.publicAssetId) {
+          const actionDir = join(this.dir, safe.roleId, safe.id)
+          const temp = join(actionDir, '.meta-' + randomUUID())
+          try {
+            await writeFile(temp, JSON.stringify(safe), { flag: 'wx', mode: 0o600 })
+            await rename(temp, join(actionDir, 'action.json'))
+          } finally { await rm(temp, {force: true}) }
+        }
         return safe
       }
       return this.storeAction(safe, bytes)
@@ -186,7 +194,8 @@ export class LocalActionLibrary {
     if (!data || data.id !== id || data.roleId !== roleId || !frameSize(data.frameWidth) || !frameSize(data.frameHeight) ||
         !frameInterval(data.frameMs) || typeof data.frameCount !== 'number' || !Number.isInteger(data.frameCount) ||
         data.frameCount < 1 || data.frameCount > 60) throw new Error('动作配置损坏')
-    return { id, roleId, name: actionName(data.name), frameWidth: data.frameWidth, frameHeight: data.frameHeight, frameCount: data.frameCount, frameMs: data.frameMs }
+    return { id, roleId, name: actionName(data.name), frameWidth: data.frameWidth, frameHeight: data.frameHeight, frameCount: data.frameCount, frameMs: data.frameMs,
+      ...(typeof data.publicAssetId === 'string' && /^[a-f0-9]{24}$/.test(data.publicAssetId) ? { publicAssetId: data.publicAssetId } : {}) }
   }
 
   async list(roleId: string): Promise<LocalActionSummary[]> {

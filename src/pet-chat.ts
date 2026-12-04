@@ -1,4 +1,5 @@
 import { PRODUCTION_ORIGIN } from './backend-config'
+import { isRoleReminderId, readRoleOptions, validateRolePreferenceItems, type RolePreferences, type RolePreferenceItem } from './role-action-assembly'
 import { createPetChatPush } from './pet-chat-push'
 import type { SocialPose, SocialRecord } from './pet-social-contract'
 import type { createChatDataCache } from './chat-data-cache'
@@ -35,7 +36,7 @@ export type ChatMessage = {
   kind: 'text' | 'heart' | 'reminder'
   text?: string
   reminderId?: string
-  reminderAction?: { id: string; roleKey: string; manifestPath: string } | null
+  reminderAction?: { id: string; roleKey: string; manifestPath?: string; motion?: string; assetId?: string } | null
   preset?: ChatPreset
   createdAt: string
 }
@@ -65,7 +66,7 @@ export type GroupInvitation = {
   status: string; createdAt: string; expiresAt: string
 }
 export type GroupInviteResult = { results: Array<{ userId: string; status: string; invitationId?: string }> }
-export type ChatFriends = { friendProfiles?: boolean; groupInvitations?: GroupInvitation[]; code: string; friendships: ChatFriend[]; requests: ChatFriendRequest[]; groups?: ChatGroup[]; legacy?: boolean; interactions?: boolean; pushVersion?: number; mentionsVersion?: number; personalReminderVersion?: number }
+export type ChatFriends = { friendProfiles?: boolean; groupInvitations?: GroupInvitation[]; code: string; friendships: ChatFriend[]; requests: ChatFriendRequest[]; groups?: ChatGroup[]; legacy?: boolean; interactions?: boolean; pushVersion?: number; mentionsVersion?: number; personalReminderVersion?: number; roleReminderVersion?: number }
 export const isGroupChatId = (value: unknown): value is string => typeof value === 'string' && /^pet-group:[a-f0-9]{24}$/.test(value)
 export type ChatPoll = ChatPage & { sync?: { cursor: number; reset: boolean; more: boolean; messages: ChatMessage[]; directory?: boolean; social?: boolean }; conversations?: ChatConversation[]; incomingRequests?: string[]; unread: boolean; serverTime: number; recentReminders?: ChatMessage[]; recentHearts?: ChatMessage[]; recentKnocks?: ChatMessage[]; recentConfirmations?: ChatMessage[] }
 export function chatActionsForPoll(data: ChatPoll) {
@@ -131,7 +132,7 @@ export function createReceivedHeartQueue() {
 }
 
 type ChatRead = { unread: boolean; unreadCount?: number; mentionedUnread?: boolean }
-export type ChatSend = { kind: 'text' | 'heart' | 'reminder' | 'knock'; text?: string; preset?: ChatPreset; reminderId?: string; clientId: string; conversationId?: string; mentionIds?: string[] }
+export type ChatSend = { kind: 'text' | 'heart' | 'reminder' | 'knock'; text?: string; preset?: ChatPreset; reminderId?: string; reminderRole?: string; clientId: string; conversationId?: string; mentionIds?: string[] }
 export type ChatResult<T> = { ok: true; data: T } | { ok: false; message: string; retryAfterSeconds?: number }
 
 export function isChatMessageId(id: unknown): id is string {
@@ -276,12 +277,12 @@ export function createPetChat(options: {
     return url && url.protocol === 'https:' && !url.username && !url.password ? url.href : ''
   }
 
-  async function api<T>(path: string, body?: object, signal?: AbortSignal, namespace = '/chat', onResponse?: (response: Response) => void): Promise<T> {
+  async function api<T>(path: string, body?: object, signal?: AbortSignal, namespace = '/chat', onResponse?: (response: Response) => void, method?: 'PUT'): Promise<T> {
     const token = options.getToken()
     if (!token) throw new ChatError('请先登录桌宠账号。', 401)
     const current = session
     const response = await fetch(`${origin}/api/pets${namespace}${path}`, {
-      method: body ? 'POST' : 'GET',
+      method: method ?? (body ? 'POST' : 'GET'),
       body: body ? JSON.stringify(body) : undefined,
       redirect: 'error',
       cache: 'no-store',
@@ -669,6 +670,25 @@ export function createPetChat(options: {
       scope.signal.throwIfAborted()
       rememberMessages([message], true, draft.conversationId)
       return message
+    }),
+    roleReminders: (conversationId: string) => result(async () => {
+      const data = await api<{ roleKey: string | null; motions: unknown; extensions: unknown }>(
+        '?roleActions=1&conversationId=' + encodeURIComponent(conversationId), undefined, undefined, '/quick-reminders')
+      const motions = readRoleOptions(data?.motions), extensions = readRoleOptions(data?.extensions)
+      if (!motions || !extensions || !data || (data.roleKey !== null && (typeof data.roleKey !== 'string' || !/^[a-z0-9-]{1,50}$/.test(data.roleKey)))) {
+        throw new Error('角色提醒列表无效')
+      }
+      return { roleKey: data.roleKey, motions, extensions }
+    }),
+    rolePreferences: (roleKey: string, update?: { items: RolePreferenceItem[]; revision: number }) => result(async () => {
+      const data = await api<RolePreferences>('/role-preferences/' + encodeURIComponent(roleKey), update,
+        undefined, '/quick-reminders', undefined, update ? 'PUT' : undefined)
+      const items = validateRolePreferenceItems(data?.items)
+      const defaults = data?.defaults === undefined ? undefined : readRoleOptions(data.defaults)
+      if (!data || data.roleKey !== roleKey || !Number.isSafeInteger(data.revision) || data.revision < 0 ||
+          !items || (data.defaults !== undefined && !defaults) || items.some((item) => !isRoleReminderId(item.id)))
+        throw new ChatError('角色提醒设置格式无效', 500)
+      return { roleKey, items, revision: data.revision, defaults }
     }),
     confirmReminder: (id: string, conversationId: string) => result(async () => {
       const scope = session

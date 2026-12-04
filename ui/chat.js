@@ -71,6 +71,11 @@ const quickEditor = document.querySelector('#quick-editor')
 const quickFeedback = document.querySelector('#quick-feedback')
 let quickPreference = defaultQuickPrefs()
 let quickDraft
+let roleReminderCatalog
+let roleReminderFailed = false
+let roleReminderRequest = 0
+let roleReminderLoading = false
+const roleReminderId = (id) => typeof id === 'string' && /^(motion-[a-z-]{1,32}|public-action-[a-f0-9]{24}|official-reminder-[a-z0-9-]{1,45})$/.test(id)
 let quickSaving = false
 const QUICK_MAX = 24
 let selection = 0
@@ -84,6 +89,8 @@ let contactBusy = false
 let contactGeneration = 0
 let contactLoad = 0
 let unread = new Map()
+let pendingRequestIds
+let friendPollRevision = 0
 let mentionedUnread = new Set()
 const retryDrafts = new Map()
 const pendingReminders = new Map()
@@ -295,10 +302,10 @@ function renderConfirmation(entry) {
       const status = document.createElement('span')
       status.role = 'status'
       status.className = draft.error ? 'reminder-send-error' : 'reminder-send-status'
-      status.textContent = draft.error ? '发送失败' : '发送中…'
+      status.textContent = draft.stale ? '这项提醒已不可用' : draft.error ? '发送失败' : '发送中…'
       if (draft.error) status.title = draft.error
       receipt.append(status)
-      if (draft.error) {
+      if (draft.error && !draft.stale) {
         const retry = document.createElement('button')
         retry.type = 'button'
         retry.className = 'reminder-confirm-button'
@@ -646,15 +653,36 @@ function matchesSearch(query, ...values) {
   return !query || values.some((value) => String(value ?? '').toLocaleLowerCase().includes(query))
 }
 
+function incomingFriendRequests() {
+  return (friends?.requests ?? []).filter((row) => row.direction === 'incoming' && row.status === 'pending')
+}
+
+function showNavigationDot(control, selector, label, notice) {
+  document.querySelector(selector).hidden = !notice
+  if (notice) control.setAttribute('aria-label', label + '，' + notice)
+  else control.removeAttribute('aria-label')
+}
+
 function renderList() {
-  const pending = friends?.requests.filter((row) => row.direction === 'incoming' && row.status === 'pending').length ?? 0
-  const invites = friends?.groupInvitations?.filter((row) => row.status === 'pending').length ?? 0
-  showBadge(document.querySelector('#friend-count'), pending + invites)
+  const pending = pendingRequestIds?.size ?? incomingFriendRequests().length
+  const invites = friends?.groupInvitations?.some((row) => row.status === 'pending') ?? false
+  let directUnread = false
+  let groupUnread = false
+  for (const [conversationId, count] of unread) if (count) {
+    if (isGroup({ conversationId })) groupUnread = true
+    else directUnread = true
+  }
+  showNavigationDot(chatsOpen, '#chat-dot', '聊天', directUnread && '有未读私聊')
+  showNavigationDot(contactsOpen, '#friend-dot', '好友', pending > 0 && '有待处理好友申请')
+  showNavigationDot(groupsOpen, '#group-dot', '群聊', groupUnread && invites ? '有未读消息和群聊邀请'
+    : groupUnread ? '有未读群消息' : invites && '有待处理群聊邀请')
   showBadge(document.querySelector('#request-count'), pending)
-  const open = mode === 'groups' || mode === 'directory'
-  chatList.hidden = !open
-  if (!open) return
   const groups = mode === 'groups'
+  const open = groups || mode === 'directory'
+  chatList.hidden = !open
+  document.querySelector('#group-invitation-status').hidden = !groups
+  renderGroupInvitations(!groups)
+  if (!open) return
   const search = directorySearch.value.trim().toLocaleLowerCase()
   document.querySelector('#directory-title').textContent = groups ? '我的群聊' : '最近聊天'
   const placeholder = groups ? '搜索群聊' : '搜索会话'
@@ -739,6 +767,10 @@ function switchConversation(entry, force = false) {
   heart.classList.remove('heart-sent')
   textByConversation.set(selected?.conversationId ?? '', field.value ?? '')
   selected = entry
+  roleReminderRequest++
+  roleReminderCatalog = undefined
+  roleReminderLoading = false
+  if (quickDialog.open) quickDialog.close()
   selection++
   participants = undefined
   timeline.replaceChildren()
@@ -798,9 +830,9 @@ function renderGroupInvitations(hidden) {
       try {
         const result = await window.pet.respondChatGroupInvitation(entry.id, action)
         if (!result.ok) { note.textContent = result.message || '暂时无法处理邀请。'; return }
-        contactStatus.textContent = action === 'accept' ? '已加入群聊。' : '已拒绝群聊邀请。'
+        document.querySelector('#group-invitation-status').textContent = action === 'accept' ? '已加入群聊。' : '已拒绝群聊邀请。'
         if (friends?.groupInvitations) friends.groupInvitations = friends.groupInvitations.filter((item) => item.id !== entry.id)
-        renderGroupInvitations(mode !== 'contacts')
+        renderList()
         await refreshFriends(true)
       } catch { note.textContent = '暂时无法处理邀请，请重试。' }
       finally { contactBusy = false; accept.disabled = reject.disabled = false }
@@ -825,7 +857,6 @@ function renderContacts() {
   addContact.lastChild.textContent = adding ? ' 收起' : ' 添加好友'
   document.querySelector('#friend-search-box').hidden = chooser || !ready
   document.querySelector('#friend-requests').hidden = chooser || !ready
-  renderGroupInvitations(chooser || !ready)
   document.querySelector('#contact-tools').hidden = chooser || !ready || !adding
   document.querySelector('#contact-code').textContent = friends?.code || '尚未获取'
   document.querySelector('#contact-copy').disabled = !friends?.code
@@ -912,7 +943,10 @@ function renderContacts() {
 }
 
 function toggleReminders(show) {
-  if (show) renderQuickSelection()
+  if (show) {
+    void loadRoleReminders()
+    renderQuickSelection()
+  }
   if (!show && !quickReminders.hidden && quickReminders.contains(document.activeElement) && !reminderToggle.hidden) {
     reminderToggle.focus({ preventScroll: true })
   }
@@ -966,6 +1000,7 @@ function updateView() {
 async function refreshFriends(fresh = false) {
   if (!window.pet.chatFriends) return
   const scope = ++contactLoad
+  const pollRevision = friendPollRevision
   const result = await window.pet.chatFriends(fresh)
   if (scope !== contactLoad) return
   if (!result.ok) {
@@ -976,6 +1011,7 @@ async function refreshFriends(fresh = false) {
   const wasKnown = Boolean(friends)
   const { previews, conversations: lastConversations, ...directory } = result.data
   friends = directory
+  if (fresh && pollRevision === friendPollRevision) pendingRequestIds = undefined
   rememberPreviews(previews ?? [])
   if (lastConversations?.length) {
     unread = new Map(lastConversations.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
@@ -1002,6 +1038,7 @@ async function setMode(next) {
     if (next === 'contacts') { friendSearch.value = ''; adding = false }
   }
   mode = next
+  document.querySelector('#group-invitation-status').textContent = ''
   match.replaceChildren()
   contactStatus.textContent = ''
   showError()
@@ -1049,7 +1086,7 @@ async function lookup() {
 }
 
 function savedDraft(conversationId, channel, value) {
-  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId, value.mentionIds])
+  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId, value.reminderRole, value.mentionIds])
   let item = retryDrafts.get(key)
   if (!item) {
     item = { ...value, conversationId, clientId: crypto.randomUUID() }
@@ -1121,7 +1158,9 @@ async function sendCurrent(value, retry) {
   if (retry && (retry.item.conversationId !== selected?.conversationId ||
       pendingReminders.get(retry.message.id) !== retry || !retry.error)) return
   const { key, item } = retry ?? savedDraft(selected?.conversationId, 'chat',
-    value.kind === 'reminder' ? { kind: 'reminder', ...(value.preset ? { preset: value.preset } : { text: value.text }) } : value)
+    value.kind === 'reminder' ? { kind: 'reminder', ...(value.reminderId
+      ? { reminderId: value.reminderId, reminderRole: value.reminderRole, text: value.text }
+      : value.preset ? { preset: value.preset } : { text: value.text }) } : value)
   const recipient = conversationLabel(selected)
   sending = true
   enableSend()
@@ -1147,6 +1186,8 @@ async function sendCurrent(value, retry) {
       }
     } else if (draft) {
       draft.error = result.message || '暂时无法确认发送结果，请重试'
+      draft.stale = Boolean(value.reminderId && result.message === '提醒选项已更新，请刷新后再试')
+      if (draft.stale) retryDrafts.delete(key)
       if (sameConversation) {
         const entry = messages.get(draft.message.id)
         if (entry) renderConfirmation(entry)
@@ -1154,8 +1195,9 @@ async function sendCurrent(value, retry) {
     }
     if (!sameConversation) return
     if (!result.ok) {
-      if (!draft) showError('未能发给' + recipient + '：' + result.message)
-      if (!friends?.legacy) void refreshFriends()
+      if (!draft || draft.stale) showError('未能发给' + recipient + '：' + result.message)
+      if (draft?.stale) toggleReminders(true)
+      else if (!friends?.legacy) void refreshFriends()
       return
     }
     if (value.kind === 'text' && (field.value ?? '').trim() === value.text) {
@@ -1180,9 +1222,38 @@ function defaultQuickPrefs() {
   return [...builtinPresets].map(([id, [title, text]]) => ({ id, title, text, enabled: true }))
 }
 
+async function loadRoleReminders() {
+  if (friends?.roleReminderVersion !== 2 || !selected?.canSend || isGroup(selected) || !window.pet.chatRoleReminders) return
+  const request = ++roleReminderRequest
+  const conversationId = selected.conversationId
+  roleReminderLoading = true
+  roleReminderFailed = false
+  roleReminderCatalog = undefined
+  try {
+    const result = await window.pet.chatRoleReminders(conversationId)
+    if (request !== roleReminderRequest || selected?.conversationId !== conversationId) return
+    const usable = (item) => item && roleReminderId(item.id) && typeof item.label === 'string' && typeof item.text === 'string'
+    if (result?.ok && result.data && Array.isArray(result.data.motions) && Array.isArray(result.data.extensions)) {
+      roleReminderCatalog = { ...result.data, motions: result.data.motions.filter(usable), extensions: result.data.extensions.filter(usable) }
+    } else roleReminderFailed = true
+  } catch { if (request === roleReminderRequest) roleReminderFailed = true }
+  finally {
+    if (request === roleReminderRequest) {
+      roleReminderLoading = false
+      renderQuickSelection()
+    }
+  }
+}
+
 function renderQuickSelection() {
   const focused = presetOptions.contains(document.activeElement) ? document.activeElement.dataset.preset : undefined
-  const choices = quickPreference.filter((row) => row.enabled)
+  const catalog = roleReminderCatalog
+  const modern = friends?.roleReminderVersion === 2
+  const choices = modern
+    ? (catalog?.roleKey ? [...catalog.motions, ...catalog.extensions].sort((a, b) => a.order - b.order)
+      .map(({id, label, text}) => ({id, title: label, text})) : [])
+    : quickPreference.filter((row) => row.enabled && !roleReminderId(row.id))
+  quickSettings.textContent = modern ? '管理我的动作' : '提醒设置'
   const personalSupported = friends?.personalReminderVersion === 1
   let limited = false
   const buttons = choices.map(({ id, title, text }) => {
@@ -1192,17 +1263,20 @@ function renderQuickSelection() {
     control.dataset.preset = id
     control.textContent = title
     control.title = text
-    control.disabled = !builtin && !personalSupported
+    control.disabled = !catalog && !builtin && !personalSupported
     limited ||= control.disabled
     control.addEventListener('click', () => {
       if (quickReminders.hidden || !canSend() || sending || mode || isGroup(selected) ||
-          (!builtin && friends?.personalReminderVersion !== 1)) return
+          (catalog ? catalog !== roleReminderCatalog : !builtin && friends?.personalReminderVersion !== 1)) return
       toggleReminders(false)
-      void sendCurrent({ kind: 'reminder', ...(builtin ? { preset: id } : { text }), label: title })
+      void sendCurrent({ kind: 'reminder', ...(catalog ? { reminderId: id, reminderRole: catalog.roleKey, text }
+        : builtin ? { preset: id } : { text }), label: title })
     })
     return control
   })
   presetOptions.replaceChildren(...buttons)
+  presetEmpty.textContent = roleReminderLoading ? '正在读取对方的动作…'
+    : modern && (roleReminderFailed || !catalog) ? '暂时读不到对方的提醒，重新打开可重试。' : '暂无可用提醒'
   presetEmpty.hidden = buttons.length > 0
   document.querySelector('#preset-limited').hidden = !limited
   if (focused) (buttons.find((item) => item.dataset.preset === focused && !item.disabled) ??
@@ -1444,7 +1518,12 @@ async function loadQuickReminders() {
 }
 
 quickSettings.addEventListener('click', () => {
-  quickDraft = quickPreference.map((item) => ({ ...item }))
+  if (friends?.roleReminderVersion === 2 && window.pet.openMyActions) {
+    toggleReminders(false)
+    window.pet.openMyActions()
+    return
+  }
+  quickDraft = quickPreference.filter((item) => !roleReminderId(item.id)).map((item) => ({ ...item }))
   setQuickFeedback()
   renderQuickSettings()
   quickDialog.showModal()
@@ -1513,9 +1592,18 @@ window.pet.onChatMessages((items) => {
   addMessages(rows, undefined, true)
   void markRead()
 })
-window.pet.onChatConversations?.((items) => {
+window.pet.onChatConversations?.((items, incomingRequests) => {
   unread = new Map(items.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
   mentionedUnread = new Set(items.filter((row) => row.mentionedUnread === true).map((row) => row.conversationId))
+  if (Array.isArray(incomingRequests)) {
+    friendPollRevision++
+    pendingRequestIds = new Set(incomingRequests)
+    const saved = incomingFriendRequests()
+    if (friends && !contactBusy && !groupBusy &&
+        (saved.length !== pendingRequestIds.size || saved.some((row) => !pendingRequestIds.has(row.id)))) {
+      void refreshFriends(true)
+    }
+  }
   renderList()
   if (!mode && isGroup(selected)) {
     const group = items.find((row) => row.conversationId === selected.conversationId)

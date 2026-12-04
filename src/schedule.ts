@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
-import type { ReminderMotion, ReminderRule } from './reminder-config'
+import type { LocalReminderAction, ReminderMotion, ReminderRule } from './reminder-config'
 
-export type Reminder = { id: string; motion: ReminderMotion; time: string; title: string; body: string }
+export type Reminder = { id: string; motion: ReminderMotion | null; localAction?: LocalReminderAction; time: string; title: string; body: string }
 type ScheduledReminder = Reminder & { deduplicationId?: string }
 export type Notice = { reminder: Reminder; key?: string; extra?: boolean; expiresAt?: number }
 
@@ -113,7 +113,7 @@ export function getDueReminders(now: number, lastCheck: number, shown: readonly 
         if (activity.time !== time) continue
         const rule = rules?.find((item) => item.id === activity.id && item.schedule.kind === 'default')
         // 默认时段保留原触发键，首次发布配置后已经展示过的提醒不会再弹。
-        if (!rules || rule) add(rule ? { ...activity, title: rule.title, body: rule.body, motion: rule.motion } : activity,
+        if (!rules || rule) add(rule ? { ...activity, title: rule.title, body: rule.body, motion: rule.motion, localAction: rule.localAction } : activity,
           `${day}/${activity.deduplicationId ?? activity.id}`, minute, true)
       }
     }
@@ -130,7 +130,7 @@ export function getDueReminders(now: number, lastCheck: number, shown: readonly 
           rule.id.replace(/^(base-)+/, '') === reminder.id)
         // 与旧版原始时间一致的内置提醒沿用已展示标记，避免升级后同一分钟重复提醒。
         const key = baseline ? `${day}/${baseline.id}` : `${day}/remote/${rule.id}/${time}`
-        add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time }, key, minute, true)
+        add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time, localAction: rule.localAction }, key, minute, true)
       }
     }
   }
@@ -142,7 +142,7 @@ export function getDueReminders(now: number, lastCheck: number, shown: readonly 
     const expiresAt = at.getTime() + CATCH_UP
     if (now < at.getTime() || now >= expiresAt || at.getTime() < (extras?.onceEffectiveAt ?? 0)) continue
     const time = formatTime(at.getHours(), at.getMinutes())
-    add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time },
+    add({ id: rule.id, motion: rule.motion, title: rule.title, body: rule.body, time, localAction: rule.localAction },
       `once/${rule.id}/${rule.schedule.at}`, at.getTime(), true, expiresAt)
   }
   return due.sort((first, second) => first.at - second.at)

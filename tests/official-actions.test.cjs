@@ -18,7 +18,7 @@ test('official reminder animation resolves only for the active role and a verifi
   let corrupt = false
   vm.runInNewContext(js, { exports, require, Buffer, AbortSignal, Response,
     fetch: async (url, opts) => {
-      calls.push([url, opts.method])
+      calls.push([url, opts.method, opts.body ? JSON.parse(opts.body) : undefined])
       assert.equal(opts.headers.Authorization, 'Bearer fixture-token')
       assert.equal(opts.redirect, 'error')
       if (opts.method === 'PUT') return Response.json({ success: true })
@@ -33,12 +33,17 @@ test('official reminder animation resolves only for the active role and a verifi
   assert.equal(await actions.load(ref, 'xingjiuqi', 'fixture-token'), undefined)
   assert.equal(await actions.load({ ...ref, manifestPath: 'https://evil.invalid/example' }, 'jingjing', 'fixture-token'), undefined)
   assert.deepEqual(calls, [])
+  assert.equal(await actions.reportRole('fixture-token', 'jingjing', undefined, 'bootstrap'), true)
+  assert.equal(await actions.reportRole('fixture-token', 'jingjing', undefined, 'bootstrap'), true)
+  assert.equal(await actions.reportRole('fixture-token', 'jingjing', undefined, 'selection'), true)
+  assert.deepEqual(calls.map(([, ,body]) => body.source), ['bootstrap','selection'])
   const good = await actions.load(ref, 'jingjing', 'fixture-token')
   assert.equal(good.roleId, 'jingjing')
   assert.equal(good.delays.join(','), '150,450')
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 4)
   assert.strictEqual(await actions.load(ref, 'jingjing', 'fixture-token'), good)
-  assert.equal(calls.length, 3)
+  assert.equal(calls.length, 4)
+  assert.deepEqual(calls.map(([,method]) => method), ['PUT','PUT','GET','GET'])
   actions.clear(); corrupt = true
   assert.equal(await actions.load(ref, 'jingjing', 'fixture-token'), undefined)
 })

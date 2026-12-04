@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync }
 import { join } from 'node:path'
 
 export const QUICK_REMINDER_LIMIT = 24
-const FILE_LIMIT = 12 * 1024
+const FILE_LIMIT = 48 * 1024
 export type QuickReminderPref = { id: string; title: string; text: string; enabled: boolean }
 const defaults = [
   ['water', '喝水', '喝水啦'],
@@ -47,7 +47,11 @@ export function createQuickReminderPrefs(dataDir: string) {
         const path = fileFor(accountId)
         const stat = lstatSync(path)
         if (stat.isFile() && stat.size <= FILE_LIMIT) {
-          const items = validateQuickReminders(JSON.parse(readFileSync(path, 'utf8')))
+          const raw: unknown = JSON.parse(readFileSync(path, 'utf8'))
+          // 只去掉实验版的角色项，保留原来本机自定义的提醒文本。
+          const legacy = Array.isArray(raw) ? raw.filter((item) => !(
+            typeof item?.id === 'string' && /^(motion-|public-action-|official-reminder-)/.test(item.id))) : raw
+          const items = validateQuickReminders(legacy)
           if (items) return items
         }
       } catch { /* 旧客户端没有可确认归属账号的设置，从本机默认值开始。 */ }

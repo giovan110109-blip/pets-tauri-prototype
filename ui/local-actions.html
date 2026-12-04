@@ -21,6 +21,11 @@
       <select id="roles" aria-label="选择角色" disabled></select>
       <button id="pick" class="accent-soft" type="button"><span aria-hidden="true">＋</span> 导入动作</button>
     </div>
+    <div class="creation-tools" role="group" aria-label="制作角色表情">
+      <button id="open-ai-preview" class="accent-soft" type="button" disabled>AI 创作 <span class="preview-tag">预览</span></button>
+      <button id="download-reference" type="button" disabled>下载参考图</button>
+      <button id="download-skill" type="button" disabled>下载表情 Skill <span aria-hidden="true">↗</span></button>
+    </div>
     <div id="status" role="status" aria-live="polite" hidden></div>
     <section class="preview-area" aria-label="动作预览">
       <p id="preview-label" hidden></p>
@@ -40,6 +45,34 @@
         <button id="save" class="accent-solid" type="submit">上传并公开</button>
       </div>
     </form>
+    <section id="assembly" aria-labelledby="assembly-title" hidden>
+      <div class="section-heading">
+        <h2 id="assembly-title">动作装配</h2>
+        <button id="assembly-try" type="button">在我桌面试播</button>
+      </div>
+      <p id="assembly-note" class="quiet" role="status"></p>
+      <form id="assembly-form">
+        <div class="assembly-uses">
+          <label><input id="assembly-friends" type="checkbox"> 好友可以发给我</label>
+          <label><input id="assembly-timer" type="checkbox"> 用在我的定时提醒</label>
+        </div>
+        <div class="actions">
+          <button id="assembly-remove" type="button" hidden>移除装配</button>
+          <button id="assembly-save" type="submit" class="accent-solid">装配到当前角色</button>
+        </div>
+      </form>
+    </section>
+    <details id="standard-assembly">
+      <summary>管理好友可发的提醒</summary>
+      <form id="friend-settings">
+        <p id="friend-settings-note" class="quiet" role="status"></p>
+        <div id="friend-settings-list"></div>
+        <div class="actions">
+          <button id="friend-settings-reload" type="button">刷新</button>
+          <button id="friend-settings-save" type="submit" class="accent-solid">保存设置</button>
+        </div>
+      </form>
+    </details>
     <div class="segments" aria-label="动作分类">
       <button type="button" data-category="all" aria-pressed="true">全部</button>
       <button type="button" data-category="interaction" aria-pressed="false">互动</button>

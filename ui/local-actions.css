@@ -17,7 +17,10 @@ button:disabled,select:disabled { opacity:.55; cursor:default; }
 .titlebar img { border-radius:8px; }
 #close { margin-left:auto; padding:0; min-height:29px; width:29px; border:0; color:var(--muted); font-size:19px; line-height:1; font-weight:400; -webkit-app-region:no-drag; }
 .toolbar,.section-heading { display:flex; gap:10px; align-items:center; justify-content:space-between; }
-.toolbar { margin-bottom:11px; }
+.toolbar { margin-bottom:8px; }
+.creation-tools { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:11px; }
+.creation-tools button { min-height:34px; font-size:12px; }
+.creation-tools .preview-tag { margin-left:3px; font-size:10px; font-weight:600; opacity:.78; }
 #roles { max-width:calc(100% - 116px); min-width:min(116px, 42%); border:1px solid #c59c89; border-radius:8px; background:#fffdfb; padding:4px 9px; }
 .accent-soft { color:var(--accent); background:var(--soft); border-color:transparent; }
 .accent-soft:enabled:hover { background:#f3dacb; }
@@ -51,3 +54,15 @@ canvas { display:block; width:auto; max-width:100%; max-height:116px; }
 #frames, .publish-note { color:var(--muted); margin-top:6px; font-size:12px; }
 .actions { display:flex; justify-content:flex-end; gap:8px; margin-top:8px; }
 @media (max-width:340px) { main { padding-inline:10px; } .tile { gap:4px; padding-inline:6px; } }
+
+#assembly,#standard-assembly { margin-top:12px; padding:10px; border:1px solid var(--line); border-radius:10px; }
+#standard-assembly summary { cursor:pointer; font-weight:680; }
+#assembly-note:not(:empty),#friend-settings-note:not(:empty),.assembly-uses { margin-top:6px; }
+.assembly-uses { display:flex; flex-wrap:wrap; gap:8px 12px; }
+.assembly-uses label,.friend-setting-check { display:flex; align-items:center; gap:4px; }
+#friend-settings-list { display:grid; gap:6px; margin-top:7px; }
+.friend-setting { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:6px; }
+.friend-setting-name { min-width:0; display:grid; gap:3px; color:var(--muted); font-size:11px; }
+.friend-setting-name input { width:100%; min-height:28px; padding:4px 6px; border:1px solid #c59c89; border-radius:7px; background:#fffdfb; font-size:12px; }
+.friend-setting-buttons { display:flex; flex-wrap:wrap; gap:3px; justify-content:flex-end; align-items:center; }
+.friend-setting-buttons button { min-height:29px; padding:3px 6px; font-size:12px; }

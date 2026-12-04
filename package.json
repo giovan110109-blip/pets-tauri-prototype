@@ -34,6 +34,10 @@
       "ui/**/*"
     ],
     "win": {
+      "electronLanguages": ["zh-CN", "zh-TW", "en-US"],
+      "files": [
+        "!node_modules/koffi/build/koffi/!(win32_${arch}){,/**/*}"
+      ],
       "icon": "assets/brand/windows.ico",
       "executableName": "GlassesPet",
       "signExecutable": false

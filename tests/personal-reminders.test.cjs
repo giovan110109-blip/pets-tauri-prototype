@@ -9,7 +9,7 @@ function loadSource(name) {
   const file = fs.readFileSync(path.join(__dirname, '..', 'src', name + '.ts'), 'utf8')
   const code = ts.transpileModule(file, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, require })
+  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => id === './role-action-assembly' ? loadSource('role-action-assembly') : require(id) })
   return module.exports
 }
 const { readReminderConfig, readReminderRules } = loadSource('reminder-config')

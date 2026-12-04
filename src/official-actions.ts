@@ -37,27 +37,30 @@ export function createOfficialActions(origin: string, dimensions: (bytes: Buffer
   let last: { token: string; roleKey: string } | undefined
   let reports = Promise.resolve()
 
-  function request(path: string, token: string, signal?: AbortSignal, roleKey?: string) {
+  function request(path: string, token: string, signal?: AbortSignal, role?: { roleKey: string; source: 'bootstrap' | 'selection' }) {
     return fetch(origin + path, {
-      method: roleKey ? 'PUT' : 'GET', redirect: 'error', cache: 'no-store',
+      method: role ? 'PUT' : 'GET', redirect: 'error', cache: 'no-store',
       signal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])]),
       headers: {
         Authorization: 'Bearer ' + token, 'x-request-timestamp': String(Date.now()),
-        ...(roleKey ? { 'Content-Type': 'application/json' } : {}),
+        ...(role ? { 'Content-Type': 'application/json' } : {}),
       },
-      ...(roleKey ? { body: JSON.stringify({ roleKey }) } : {}),
+      ...(role ? { body: JSON.stringify(role) } : {}),
     })
   }
 
-  function reportRole(token: string, roleId: string, signal?: AbortSignal, force = false) {
-    const roleKey = BUILTIN.has(roleId) ? roleId : 'local-custom'
+  function reportRole(token: string, roleId: string, signal?: AbortSignal, source: 'bootstrap' | 'selection' = 'bootstrap') {
+    const roleKey = BUILTIN.has(roleId) || /^public-[a-f0-9]{32}$/.test(roleId) ? roleId : 'local-custom'
     const report = reports.then(async () => {
-      if (signal?.aborted || (!force && last?.token === token && last.roleKey === roleKey)) return
-      const res = await request(BASE + '/active-role', token, signal, roleKey)
-      if (res.ok && !signal?.aborted) last = { token, roleKey }
+      if (signal?.aborted) return false
+      if (source === 'bootstrap' && last?.token === token && last.roleKey === roleKey) return true
+      const res = await request(BASE + '/active-role', token, signal, { roleKey, source })
+      const ok = res.ok && !signal?.aborted
+      if (ok) last = { token, roleKey }
       await res.body?.cancel()
-    }).catch(() => {})
-    reports = report
+      return ok
+    }).catch(() => false)
+    reports = report.then(() => {})
     return report
   }
 
@@ -69,8 +72,7 @@ export function createOfficialActions(origin: string, dimensions: (bytes: Buffer
     const cached = cache.get(key)
     if (cached) return cached
     try {
-      // 只有当前设备切换到对应官方角色时才请求图集；未能加载也不影响文字提醒。
-      await reportRole(token, roleId, signal, true)
+      // 加载动画不会改变账号对外使用的角色。
       const raw = JSON.parse((await bounded(await request(path + '/manifest', token, signal), 16384)).toString('utf8'))
       const m = raw?.success ? raw.data : null
       const motion = m?.motion

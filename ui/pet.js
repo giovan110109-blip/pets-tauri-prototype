@@ -197,21 +197,21 @@ function play(name, restart = false, reminderMotion = false, once = false) {
   function drawNext() {
     draw(source, row, frames[index], motion.effectFrames?.[index])
     let frameDelay = Array.isArray(delay) ? delay[index] : delay
-    if (name === 'idle' && frames.length > 1 && index === 0) {
+    if (name === 'idle' && !once && frames.length > 1 && index === 0) {
       const now = performance.now()
       nextIdleBlink ??= now + idleBlinkInterval
       frameDelay = Math.max(0, nextIdleBlink - now)
-    } else if (name === 'idle' && index === 1) {
+    } else if (name === 'idle' && !once && index === 1) {
       nextIdleBlink = performance.now() + idleBlinkInterval
     }
-    if (name === 'idle' && frames.length === 1) return
+    if (name === 'idle' && frames.length === 1 && !once) return
     index++
     if (loop && !reminderMotion && !once && index === frames.length) index = 0
     frameTimer = setTimeout(index === frames.length ? playResting : drawNext, frameDelay)
   }
   drawNext()
 
-  if (name === 'idle') scheduleIdleMotion()
+  if (name === 'idle' && !once) scheduleIdleMotion()
 }
 
 function playGesture(candidates) {
@@ -398,7 +398,11 @@ window.pet.onIncomingText?.((attempt) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
-window.pet.onMotion((name) => {
+window.pet.onMotion((name, reminder) => {
+  if (reminder) {
+    if (isVisible && !dragMotion) play(name, true, true, true)
+    return
+  }
   const source = reminderMotions[name] ? reminderSheet : reactionMotions[name] ? reactionSheet : sheet
   if (source !== sheet || gestures.includes(name) || name === 'typing') {
     // 提醒指定的表情也要完整播完，期间输入状态仍继续记录。

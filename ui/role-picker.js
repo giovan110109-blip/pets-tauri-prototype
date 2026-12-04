@@ -31,7 +31,7 @@ const cloudPreviews = new IntersectionObserver((entries) => {
 let cloudNext
 let cloudLoading = false
 let currentRoles = new Set()
-let selectedRoleId
+let selectedRoleId, roleSyncRetry
 let busy = false
 let importing = false
 let generation = 0
@@ -48,6 +48,29 @@ function setBusy(next) {
   list.setAttribute('aria-busy', String(next))
   for (const button of [...list.querySelectorAll('button'), ...cloud.querySelectorAll('button')]) button.disabled = next || button.dataset.cached === 'true'
 }
+
+function referenceButton(source, id, name) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'reference-button'
+  button.textContent = '参考图'
+  button.title = '下载角色参考图'
+  button.setAttribute('aria-label', '下载「' + name + '」的角色参考图')
+  button.disabled = busy
+  button.addEventListener('click', async () => {
+    if (busy) return
+    setBusy(true)
+    say('正在生成「' + name + '」的原尺寸参考图…', 'pending')
+    try {
+      const result = await window.pet.downloadRoleReference(source, id)
+      if (result?.canceled === false) say('已保存「' + name + '」的透明 PNG 参考图。', 'success')
+      else say('已取消保存参考图。')
+    } catch (error) { say(String(error.message ?? error).replace(expectedErrors, ''), 'error') }
+    finally { setBusy(false); if (button.isConnected) button.focus({ preventScroll: true }) }
+  })
+  return button
+}
+
 async function preview(canvas, id, currentGeneration, isSelected) {
   try {
     const visual = await window.pet.previewRole(id)
@@ -91,12 +114,13 @@ async function render() {
   heroNote.hidden = Boolean(selected)
   selectedActions.hidden = !selected || !window.pet.openActions
   selectedActions.disabled = busy
-  for (const button of cloud.querySelectorAll('button')) markCached(button)
+  for (const button of cloud.querySelectorAll('button[data-install-role]')) markCached(button)
   const previews = []
   const items = roles.map((role) => {
     const li = document.createElement('li')
     const button = document.createElement('button')
     button.type = 'button'
+    button.className = 'role-choice'
     button.dataset.roleId = role.id
     button.setAttribute('aria-pressed', String(role.selected))
     button.disabled = busy
@@ -108,21 +132,25 @@ async function render() {
     name.textContent = role.displayName
     const badge = document.createElement('span')
     badge.className = 'badge'
-    badge.textContent = role.selected ? '当前使用' : role.imported ? '本地导入' : '内置角色'
+    const retrySync = role.selected && roleSyncRetry === role.id
+    badge.textContent = retrySync ? '点此重试同步' : role.selected ? '当前使用' : role.imported ? '本地导入' : '内置角色'
     button.append(canvas, name, badge)
-    li.append(button)
+    li.append(button, referenceButton('local', role.id, role.displayName))
     button.addEventListener('click', async () => {
-      if (busy || role.selected) return
+      if (busy || (role.selected && !retrySync)) return
       setBusy(true)
-      say('正在切换为「' + role.displayName + '」…', 'pending')
+      say(retrySync ? '正在同步好友会看到的角色…' : '正在切换为「' + role.displayName + '」…', 'pending')
       try {
         await window.pet.selectRole(role.id)
+        roleSyncRetry = undefined
         const selected = await render()
         if (selected?.id !== role.id) throw new Error('未能确认角色已切换，请重试。')
-        say('已切换为「' + selected.displayName + '」，桌面已更新。', 'success')
+        say(retrySync ? '已同步好友会看到的角色。' : '已切换为「' + selected.displayName + '」，桌面已更新。', 'success')
       } catch (error) {
+        const message = String(error.message ?? error).replace(expectedErrors, '')
+        if (message.includes('好友看到的角色未更新')) roleSyncRetry = role.id
         await render().catch(() => {})
-        say(String(error.message ?? error).replace(expectedErrors, ''), 'error')
+        say(message, 'error')
       } finally {
         setBusy(false)
         focusRole(role.id)
@@ -176,6 +204,7 @@ async function loadPublic(append = false) {
       const button = document.createElement('button')
       button.type = 'button'
       button.dataset.roleId = role.roleId
+      button.dataset.installRole = ''
       markCached(button)
       button.addEventListener('click', async () => {
         if (busy) return
@@ -188,7 +217,10 @@ async function loadPublic(append = false) {
         } catch (error) { cloudNote.textContent = String(error.message ?? error).replace(expectedErrors, '') }
         finally { setBusy(false) }
       })
-      item.append(thumbnail, name, button)
+      const operations = document.createElement('div')
+      operations.className = 'cloud-operations'
+      operations.append(referenceButton('public', role.id, role.name), button)
+      item.append(thumbnail, name, operations)
       cloud.append(item)
       cloudPreviews.observe(thumbnail)
     }

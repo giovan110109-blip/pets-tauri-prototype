@@ -240,34 +240,7 @@ dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
 .quick-explain { margin: 0 0 10px; font-size: 12px; }
 #quick-editor { display: flex; flex-direction: column; min-height: 0; }
 #quick-options { min-height: 0; overflow: auto; padding: 2px 3px 2px 2px; display: grid; gap: 8px; }
-.quick-card { padding: 8px; border: 1px solid var(--line); border-radius: 10px; background: #fffdfb; }
-.quick-card label { display: grid; gap: 3px; font-size: 12px; }
-.quick-card label + label { margin-top: 5px; }
-.quick-card input:not([type=checkbox]) {
-  min-width: 0; width: 100%; min-height: 30px; padding: 3px 7px;
-  border: 1px solid var(--line); background: white; border-radius: 8px;
-}
-.quick-card-actions, .quick-toolbar { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
-.quick-card-actions { margin-top: 5px; }
-.quick-card-actions label { display: inline-flex; margin-inline-end: auto; align-items: center; }
-.quick-footer { flex: none; border-top: 1px solid var(--line); padding-top: 6px; margin-top: 5px; }
-#quick-feedback { overflow-wrap: anywhere; color: #a52f31; margin: 0 0 5px; font-size: 12px; }
-.quick-toolbar .quick-primary { margin-inline-start: auto; color: white; background: var(--accent); border-color: var(--accent); }
-.quick-toolbar .quick-primary:hover { color: white; background: #8d2b1b; }
-#group-name-row { margin: 8px 0; }
-#group-name { width: 100%; }
-#group-select { min-width: 0; margin: 8px 0; border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
-#group-choices { max-height: 140px; overflow: auto; }
-#group-choices label { display: flex; align-items: center; gap: 7px; min-height: 29px; }
-dialog input { accent-color: var(--accent); }
-#group-members { overflow-wrap: anywhere; }
-#group-feedback { color: #a73234; margin: 6px 0; }
-.group-actions { display: flex; gap: 5px; justify-content: flex-end; margin-top: 7px; }
-@media (max-width: 325px) {
-  .view-switcher { margin-inline: 8px; }
-  .directory, #conversation { padding-inline: 8px; }
-  .contact-row { gap: 5px; }
-}
+
 
 /* The shared top bar leaves more vertical space for the timeline. */
 .chat-shell { border-radius: 21px; background: #fffdf9; font-size: 14px; }
@@ -277,7 +250,11 @@ h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowra
 .view-switcher { flex: none; margin: 0; padding: 2px; border-radius: 8px; background: #f3eae0; -webkit-app-region: no-drag; app-region: no-drag; }
 .view-switcher button { position: relative; min-height: 26px; padding: 0 9px; border-radius: 6px; white-space: nowrap; }
 .view-switcher svg { display: none; }
-.view-switcher .contact-badge { position: absolute; inset: -6px 0 auto auto; z-index: 1; pointer-events: none; }
+.view-switcher .navigation-dot {
+  position: absolute; inset: 1px 0 auto auto; width: 8px; height: 8px;
+  border: 1px solid #fff9f0; border-radius: 50%; background: #d02c36;
+  pointer-events: none;
+}
 #conversation-heading { min-height: 58px; padding: 9px 15px; gap: 9px; }
 #conversation-heading .avatar { border-radius: 50%; }
 .identity-copy strong { font-size: 14px; }
@@ -340,7 +317,9 @@ h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowra
 #contact-profile-actions { display: flex; justify-content: flex-end; }
 .group-member-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 5px; max-height: 104px; overflow: auto; padding: 3px; }
 #group-dialog { max-height: calc(100% - 24px); overflow: auto; }
-#group-invitations { border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
+#group-invitations { margin-bottom: 8px; border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
+#group-invitation-status { margin: 0 0 8px; color: var(--muted); font-size: 12px; }
+#group-invitation-status:empty { display: none; }
 #group-invitations summary { cursor: pointer; }
 #invitation-count { margin-left: 6px; }
 #invitation-items article { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; overflow-wrap: anywhere; }
