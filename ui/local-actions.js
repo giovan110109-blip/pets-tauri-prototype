@@ -17,8 +17,8 @@ let role, draft, current, previewHandle, cloudNext
 let locked = false, cloudLoading = false
 let category = 'all', selected = '', cached = []
 let selectedExtra, assembly, friendDraft, friendDirty = false, assemblyEpoch = 0
-const roleActionsUI = Object.fromEntries(['assembly','assembly-note','assembly-form','assembly-friends','assembly-timer',
-  'assembly-save','assembly-remove','assembly-try','assembly-publish','friend-settings','friend-settings-note',
+const roleActionsUI = Object.fromEntries(['assembly','assembly-note','assembly-friends','assembly-timer',
+  'assembly-remove','assembly-try','assembly-publish','friend-settings','friend-settings-note',
   'friend-settings-list','friend-settings-save','friend-settings-reload'].map((id)=>[id.replaceAll('-', '_'),$(id)]))
 
 function setStatus(message = '', error = false) {
@@ -166,7 +166,6 @@ function updateAssemblyControls() {
   form.assembly_publish.hidden=Boolean(selectedExtra?.publicAssetId)||!selectedExtra||typeof api.publishLocalAction!=='function';
   form.assembly_publish.disabled=locked||!pref?.ok;
   form.assembly_friends.disabled = locked || !selectedExtra?.publicAssetId || !pref?.ok
-  form.assembly_save.disabled = locked || !assembly || !selectedExtra
   form.assembly_remove.disabled = locked || !assembly || !selectedExtra
   form.assembly_remove.hidden = !local && !readExtraAllowed()
   form.assembly_try.disabled = locked || !assembly?.active || !selectedExtra
@@ -182,11 +181,10 @@ function renderAssembly() {
   const allowed = readExtraAllowed()
   form.assembly_timer.checked = local?.forTimer ?? false
   form.assembly_friends.checked = allowed
-  form.assembly_save.textContent = local || allowed ? '保存用途' : '装配到当前角色'
   form.assembly_note.textContent = !assembly ? '装配设置暂不可用。'
     : !assembly.preferences?.ok ? (assembly.preferences?.message || '这个角色只支持本机装配。')
-    : !selectedExtra.publicAssetId ? '本机动作不会发给好友。先手动公开，再勾选「好友可以发给我」。'
-    : '不勾选用途也可以收藏；试播不会向好友发消息。'
+    : !selectedExtra.publicAssetId ? '本机动作的定时提醒会自动保存。公开后才可以允许好友发送。'
+    : '勾选或取消后自动保存。试播不会向好友发消息。'
   updateAssemblyControls()
 }
 function renderFriendSettings(reset = false) {
@@ -260,41 +258,68 @@ async function loadAssembly() {
   renderAssembly()
   renderFriendSettings(true)
 }
-async function saveExtra(remove = false) {
-  if (locked || !selectedExtra || !assembly) return
-  const item = selectedExtra, target = role.id, form = roleActionsUI
-  const existingAllowed = readExtraAllowed()
-  const friends = !remove && form.assembly_friends.checked
-  const timer = Boolean(form.assembly_timer.checked)
-  const result = assembly.preferences
-  if (friends !== existingAllowed && friendDirty) {
-    form.assembly_note.textContent = '请先保存或刷新下面的好友提醒设置。'
+async function saveExtraFriend(target, item, enabled) {
+  const pref = assembly?.preferences
+  if (!item.publicAssetId || !pref?.ok) throw new Error('当前动作不能作为好友提醒。')
+  const id = 'public-action-' + item.publicAssetId
+  const rows = prefItems(pref.data)
+  const existing = rows.find((row) => row.id === id)
+  if (existing) existing.hidden = !enabled
+  else if (enabled) rows.push({id})
+  const outcome = await api.saveFriendSettings(target, rows, pref.data.revision)
+  if (!outcome?.ok) throw new Error(outcome?.message || '好友提醒未保存，请刷新后重试。')
+  assembly.preferences = outcome
+  // Only commit this toggle. Keep unrelated unsaved captions/order in the advanced form.
+  if (friendDirty) {
+    const edited = friendDraft.find((row) => row.id === id)
+    if (edited) edited.hidden = !enabled
+    else if (enabled) friendDraft.push({id})
+  }
+  renderFriendSettings(!friendDirty)
+}
+
+async function saveExtraUse(which, enabled) {
+  const form = roleActionsUI
+  if (locked || !selectedExtra || !assembly || !role) {
+    renderAssembly()
     return
   }
+  const item = selectedExtra, target = role.id
+  const control = which === 'friends' ? form.assembly_friends : form.assembly_timer
   busy(true)
+  form.assembly_note.textContent = '正在保存…'
+  try {
+    if (which === 'friends') await saveExtraFriend(target, item, enabled)
+    else assembly.local = await api.saveLocalAssembly(target, item.id, enabled)
+    renderAssembly()
+    form.assembly_note.textContent = which === 'friends'
+      ? enabled ? '已允许好友发送这个提醒。' : '好友已不能发送这个提醒。'
+      : enabled ? '已加入我的定时提醒动作。' : '已移出我的定时提醒动作。'
+  } catch (err) {
+    renderAssembly()
+    form.assembly_note.textContent = '没有保存：' + message(err)
+  } finally {
+    busy(false)
+    if (document.activeElement === document.body && !control.disabled) control.focus({preventScroll:true})
+  }
+}
+
+async function removeExtraAssembly() {
+  if (locked || !selectedExtra || !assembly || !role) return
+  const item = selectedExtra, target = role.id, form = roleActionsUI
+  const revoke = readExtraAllowed()
+  busy(true)
+  form.assembly_note.textContent = '正在移除…'
   let localSaved = false
   try {
-    assembly.local = await api.saveLocalAssembly(target, item.id, remove ? null : timer)
+    assembly.local = await api.saveLocalAssembly(target, item.id, null)
     localSaved = true
-    if (friends !== existingAllowed && result?.ok && item.publicAssetId) {
-      const id = 'public-action-' + item.publicAssetId
-      const rows = prefItems(result.data)
-      const existing = rows.find((row) => row.id === id)
-      if (existing) existing.hidden = !friends
-      else if (friends) rows.push({id})
-      const outcome = await api.saveFriendSettings(target, rows, result.data.revision)
-      if (!outcome?.ok) throw new Error(outcome?.message || '好友权限未更新，请重试。')
-      assembly.preferences = outcome
-      renderFriendSettings(true)
-    }
+    if (revoke) await saveExtraFriend(target, item, false)
     renderAssembly()
-    form.assembly_note.textContent = remove
-      ? '已移除本机装配；现有定时仍保留，只显示文字。' + (result?.ok ? '' : '好友权限未更改。') :
-      '已保存「' + item.name + '」的用途。'
-  } catch (error) {
-    if (friends !== existingAllowed) await loadAssembly()
-    else renderAssembly()
-    form.assembly_note.textContent = (localSaved ? '本机设置已保存。' : '') + message(error)
+    form.assembly_note.textContent = '已移除装配；现有定时提醒保留，只显示文字。'
+  } catch (err) {
+    renderAssembly()
+    form.assembly_note.textContent = (localSaved ? '已移除本机装配。好友提醒未修改：' : '没有移除：') + message(err)
   } finally { busy(false) }
 }
 const publishDialog=$('publish-action-confirm')
@@ -316,7 +341,7 @@ publishDialog.addEventListener('close',async()=>{
     cached=cached.map(row=>row.id===saved.id?saved:row)
     renderActions()
     renderAssembly()
-    roleActionsUI.assembly_note.textContent='已公开入库。勾选「好友可以发给我」，再保存用途。'
+    roleActionsUI.assembly_note.textContent='已公开入库。如果想让好友发这个提醒，直接勾选「好友可以发给我」。'
     void loadCommunity()
   }catch(error){roleActionsUI.assembly_note.textContent=message(error,'未能公开，可重试。')}
   finally{
@@ -325,8 +350,9 @@ publishDialog.addEventListener('close',async()=>{
     next.focus({preventScroll:true})
   }
 })
-roleActionsUI.assembly_form.addEventListener('submit', (event) => { event.preventDefault(); void saveExtra() })
-roleActionsUI.assembly_remove.addEventListener('click', () => void saveExtra(true))
+roleActionsUI.assembly_friends.addEventListener('change', (event) => void saveExtraUse('friends', event.target.checked))
+roleActionsUI.assembly_timer.addEventListener('change', (event) => void saveExtraUse('timer', event.target.checked))
+roleActionsUI.assembly_remove.addEventListener('click', () => void removeExtraAssembly())
 roleActionsUI.assembly_try.addEventListener('click', async () => {
   if (locked || !selectedExtra) return
   busy(true)

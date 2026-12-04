@@ -10,6 +10,7 @@ const sheetFilters = new Map([
   [reactionSheet, 'brightness(1.08)'],
   [typingSheet, 'brightness(1.09)'],
 ])
+const haleyFrames = new WeakMap()
 const messageButton = document.querySelector('#pet-message')
 const heartButton = document.querySelector('#pet-heart')
 const unreadDot = document.querySelector('#pet-unread-dot')
@@ -22,7 +23,7 @@ let incomingTextTimer
 const { motions, reminderMotions, reactionMotions, typingMotion } = globalThis.petMotionData
 const gestures = ['wave', 'think', 'jump', 'lookAround']
 const reactions = Object.keys(reactionMotions)
-const clickMotions = [...gestures, ...reactions]
+const reservedRandomMotions = new Set(['idle','runLeft','runRight','typing'])
 const idleBlinkInterval = 11_000
 const heartLitDuration = 3_500
 
@@ -32,7 +33,8 @@ let isVisible = false
 let isTyping = false
 let dragMotion
 let lastIdleMotion
-let lastGesture
+let randomMotionPending = false
+const randomActionRetryAfter = new Map()
 let frameTimer
 let idleTimer
 let nextIdleBlink
@@ -85,6 +87,41 @@ window.pet.checkRole?.(async (requestId, visual, activate) => {
   }
 })
 
+function softenHaleyFrame(source, x, y, width, height) {
+  const key = x + ':' + y
+  const frames = haleyFrames.get(source) ?? new Map()
+  if (frames.has(key)) return frames.get(key)
+  const frame = document.createElement('canvas')
+  frame.width = width
+  frame.height = height
+  const painter = frame.getContext('2d', { willReadFrequently:true })
+  if (!painter) return
+  painter.drawImage(source, x, y, width, height, 0, 0, width, height)
+  const pixels = painter.getImageData(0, 0, width, height)
+  const data = pixels.data, original = data.slice(), stride = width * 4
+  // 海莉的旧帧把抠图残留编码进了不透明的轮廓。只降低轮廓和红绿色边的覆盖率，保留内部像素。
+  for (let row = 4; row < height - 4; row++) {
+    for (let col = 4; col < width - 4; col++) {
+      const i = row * stride + col * 4 + 3
+      const alpha = original[i]
+      if (!alpha) continue
+      const near = Math.min(alpha, original[i-4], original[i+4], original[i-stride], original[i+stride],
+        original[i-stride-4], original[i-stride+4], original[i+stride-4], original[i+stride+4])
+      const far = Math.min(near, original[i-8], original[i+8], original[i-2*stride], original[i+2*stride])
+      const red = original[i-3], green = original[i-2], blue = original[i-1]
+      const spill = (red >= 135 && red > green * 2.25 && red > blue * 1.6) ||
+        (green >= 80 && green > red * 1.4 && green > blue * 1.3)
+      const atEdge = spill && Math.min(far, original[i-16], original[i+16], original[i-4*stride], original[i+4*stride],
+        original[i-3*stride-12], original[i-3*stride+12], original[i+3*stride-12], original[i+3*stride+12]) < 96
+      if (far < 96 || atEdge) data[i] = (alpha + 4 * near + 5 * far) * (atEdge ? 0.02 : 0.1)
+    }
+  }
+  painter.putImageData(pixels, 0, 0)
+  frames.set(key, frame)
+  haleyFrames.set(source, frames)
+  return frame
+}
+
 function draw(source, row, column, effect) {
   const { width, height } = canvas
   // 张开双臂时需要更宽的裁切范围，原图集仍按原宽度居中绘制。
@@ -93,7 +130,14 @@ function draw(source, row, column, effect) {
     const { cellWidth, cellHeight } = role
     const scale = height / cellHeight
     const renderWidth = cellWidth * scale
-    context.drawImage(source, column * cellWidth, row * cellHeight, cellWidth, cellHeight,
+    let x = column * cellWidth, y = row * cellHeight
+    // 打字、吃饭和喝水使用另一批已经清理过边缘的素材。
+    if (role.id === 'public-21c37850bd872a367430a3fb30aeda33' && cellWidth === 192 && cellHeight === 208 &&
+        !['typing', 'lunch', 'water'].some((name) => role.motions[name]?.row === row && roleSheets.get(role.motions[name].sheet) === source)) {
+      const softened = softenHaleyFrame(source, x, y, cellWidth, cellHeight)
+      if (softened) { source = softened; x = y = 0 }
+    }
+    context.drawImage(source, x, y, cellWidth, cellHeight,
       (width - renderWidth) / 2, 0, renderWidth, height)
     // 道具独立叠加，不改动角色原帧；没加载时基础动作照常播放。
     if (roleEffects?.naturalWidth && Number.isInteger(effect) && effect >= 0 &&
@@ -122,7 +166,7 @@ function legacyMotionSheet(name) {
 function restingMotionChoices() {
   const names = role?.motions ? Object.keys(role.motions)
     : Object.keys({ ...motions, ...reminderMotions, ...reactionMotions })
-  return names.filter((name) => name !== 'idle' &&
+  return names.filter((name) => !reservedRandomMotions.has(name) &&
     (role?.motions ? roleSheets.get(role.motions[name].sheet) : legacyMotionSheet(name))?.naturalWidth)
 }
 
@@ -130,33 +174,50 @@ function canStartIdleMotion() {
   return currentMotion === 'idle' && isVisible && !isTyping && !dragMotion && pressedPointer === undefined && !isReminderMotion
 }
 
-function scheduleIdleMotion() {
-  const first = lastIdleMotion === undefined
-  const generation = localActionGeneration
-  idleTimer = setTimeout(async () => {
-    const stillIdle = () => generation === localActionGeneration && currentMotion === 'idle' && isVisible
-    if (!stillIdle()) return
-    if (!canStartIdleMotion()) { scheduleIdleMotion(); return }
-    const roleId = role?.id
-    // Main returns only IDs for the visible role and only while no priority tasks are playing.
+async function playRandomMotion() {
+  if (randomMotionPending || !canStartIdleMotion()) return
+  const previous = localActionGeneration, roleId = role?.id
+  const stillIdle = () => previous === localActionGeneration && role?.id === roleId && canStartIdleMotion()
+  randomMotionPending = true
+  try {
+    // This IPC only reads local/cached actions. Never wait for a download on click.
     const custom = roleId ? await window.pet.idleActionIds(roleId).catch(() => undefined) : []
-    if (!stillIdle()) return
-    if (!custom || !canStartIdleMotion()) { scheduleIdleMotion(); return }
+    if (!stillIdle() || !custom) return
     const choices = [
       ...restingMotionChoices().map((id) => ({ id, key: 'built-in:' + id })),
-      ...custom.map((id) => ({ id, key: 'local:' + id, local: true })),
+      ...custom.filter((id) => (randomActionRetryAfter.get(id) ?? 0) <= performance.now())
+        .map((id) => ({ id, key: 'local:' + id, local: true })),
     ]
     const different = choices.filter(({ key }) => key !== lastIdleMotion)
     const pool = different.length ? different : choices
-    if (!pool.length) { scheduleIdleMotion(); return }
+    if (!pool.length) return
     const choice = pool[Math.floor(Math.random() * pool.length)]
-    lastIdleMotion = choice.key
-    if (!choice.local) { play(choice.id, false, false, true); return }
-    const action = await window.pet.idleAction(roleId, choice.id).catch(() => undefined)
-    if (!stillIdle()) return
-    if (!action || !canStartIdleMotion() || !await playLocalAction(action, true)) {
-      if (currentMotion === 'idle' && isVisible && idleTimer === pendingTimer) scheduleIdleMotion()
+    if (!choice.local) {
+      lastIdleMotion = choice.key
+      play(choice.id, false, false, true)
+      return true
     }
+    const action = await window.pet.idleAction(roleId, choice.id).catch(() => undefined)
+    if (action && stillIdle() && await playLocalAction(action, true)) {
+      lastIdleMotion = choice.key
+      return true
+    }
+    // Skip a missing/damaged file briefly while the background cache repairs it.
+    if (role?.id === roleId && canStartIdleMotion()) {
+      if (randomActionRetryAfter.size >= 128) randomActionRetryAfter.clear()
+      randomActionRetryAfter.set(choice.id, performance.now() + 60_000)
+    }
+  } finally {
+    randomMotionPending = false
+  }
+}
+
+function scheduleIdleMotion() {
+  const first = lastIdleMotion === undefined
+  idleTimer = setTimeout(async () => {
+    if (currentMotion !== 'idle' || !isVisible || idleTimer !== pendingTimer) return
+    const played = await playRandomMotion()
+    if (!played && currentMotion === 'idle' && isVisible && idleTimer === pendingTimer) scheduleIdleMotion()
   }, first ? 4_000 + Math.random() * 2_000 : 12_000 + Math.random() * 12_000)
   const pendingTimer = idleTimer
 }
@@ -214,16 +275,6 @@ function play(name, restart = false, reminderMotion = false, once = false) {
   if (name === 'idle' && !once) scheduleIdleMotion()
 }
 
-function playGesture(candidates) {
-  if (!isVisible || isTyping || dragMotion || isReminderMotion) return
-  const available = role?.motions ? candidates.filter((name) => roleSheets.get(role.motions[name]?.sheet)?.naturalWidth) : (reactionSheet.naturalWidth ? candidates : gestures)
-  if (!available.length) return
-  const choices = available.filter((motion) => motion !== lastGesture)
-  const selectable = choices.length ? choices : available
-  lastGesture = selectable[Math.floor(Math.random() * selectable.length)]
-  play(lastGesture, true)
-}
-
 sheet.onload = () => {
   if (!role?.motions && !reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
 }
@@ -261,7 +312,8 @@ function applyVisual(visual, images) {
   heartButton.disabled = false
   isReminderMotion = false
   dragMotion = undefined
-  lastGesture = lastIdleMotion = undefined
+  lastIdleMotion = undefined
+  randomActionRetryAfter.clear()
   role = visual
   roleSheets = images
   roleEffects = visual.effects ? new Image() : undefined
@@ -412,7 +464,7 @@ window.pet.onMotion((name, reminder) => {
     return
   }
   dragMotion = name === 'runLeft' || name === 'runRight' ? name : undefined
-  if (name === 'gesture') playGesture(clickMotions)
+  if (name === 'gesture') void playRandomMotion()
   else if (!isReminderMotion || dragMotion) playResting()
 })
 window.pet.onTyping((typing) => {

@@ -344,6 +344,13 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   assert.equal(bubble.isVisible(),true)
   assert.deepEqual(noticeMotions.at(-1),['water',true])
   listeners.emit('pet:dismiss', bubble.event())
+  incoming([message('1'.repeat(24),'reminder',{text:'只是文字提醒'})])
+  assert.deepEqual(noticeMotions.at(-1),['wave'],'a basic text reminder still waves')
+  listeners.emit('pet:dismiss',bubble.event())
+  incoming([message('2'.repeat(24),'text',{interaction:'knock'})])
+  assert.deepEqual(noticeMotions.at(-1),['lookAround'],'knocking still peeks, never draws from the random pool')
+  listeners.emit('pet:dismiss',bubble.event())
+
   const write = handlers.get('pet:chat-send')
   const heart = { kind: 'heart', clientId: '12345678-1234-1234-1234-123456789abc' }
   await write(pet.event(), heart); await wait()
@@ -441,6 +448,33 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   const enabled=await handlers.get('pet:actions-assembly-friends')(actionsWindow.event(),sample.roleId,[{id:'public-action-'+shared.publicAssetId}],0)
   assert.equal(enabled.ok,true)
   assert.equal(friendPreferenceWrites,1)
+  const autoPublicId = '7'.repeat(24), cacheDir=path.join(dir,'random-public-actions',sample.roleId)
+  const digest=require('node:crypto').createHash('sha256').update(alpha).digest('hex')
+  fs.mkdirSync(cacheDir,{recursive:true})
+  const cachedPublic=(id,roleId=sample.roleId)=>({id,roleId,kind:'action',name:'公开抱花',frameWidth:192,frameHeight:208,
+    frameCount:8,frameMs:90,bytes:alpha.length,sha256:digest})
+  // This action was warmed in the public cache, not imported/equipped by the user.
+  fs.writeFileSync(path.join(cacheDir,autoPublicId+'.webp'),alpha)
+  fs.writeFileSync(path.join(cacheDir,'index.json'),JSON.stringify({
+    items:[cachedPublic(autoPublicId),cachedPublic(sample.publicAssetId),cachedPublic(alienId,'jingjing')],
+    available:[autoPublicId,sample.publicAssetId],
+  }))
+  const preview=handlers.get('pet:social-photo-preview')
+  assert.equal((await preview(pet.event(),'idle')).ok,false,'only the chat window can preview photos')
+  const photo=await preview(reopened.event(),'idle')
+  assert.ok(photo.ok)
+  assert.ok(photo.motions.includes('runRight'),'system motions remain selectable for a photo')
+  const photoIds=Array.from(photo.extras,x=>x.id)
+  assert.ok(photoIds.includes('public:'+autoPublicId),'background-cached public action is selectable')
+  assert.equal(photoIds.filter(x=>x==='public:'+sample.publicAssetId).length,1,'manual and background caches are deduplicated')
+  assert.ok(!photoIds.includes('public:'+alienId),'other roles do not leak into the selector')
+  assert.ok(Array.from(await handlers.get('pet:idle-action-ids')(pet.event(),sample.roleId)).includes('public:'+autoPublicId))
+  const publicPose=await preview(reopened.event(),'extra:public:'+autoPublicId)
+  assert.equal(publicPose.sheet,'data:image/webp;base64,'+alpha.toString('base64'))
+  assert.equal(publicPose.width,192)
+  assert.equal(publicPose.column,4)
+  assert.equal((await preview(reopened.event(),'extra:public:'+alienId)).ok,false)
+  assert.equal(friendPreferenceWrites,1,'previewing does not write any permissions')
   const beforeAi = windows.length
   listeners.emit('pet:actions-ai-preview', pet.event())
   assert.equal(windows.length, beforeAi, 'other windows cannot open the AI preview')

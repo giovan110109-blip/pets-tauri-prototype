@@ -117,3 +117,42 @@ test('an older backend never receives a public asset as a generic upload', async
   await assert.rejects(client.publish('fake', { kind: 'action' }, new Map([['sheet.webp', alpha]])))
   assert.deepEqual(calls, ['https://fixture.test/api/pets/assets?kind=action'])
 })
+
+test('random public cache uses all eligible pages, works offline and forgets delisted actions', async (t) => {
+  const { RandomPublicActions } = require('../build/random-public-actions.js')
+  const { createHash } = require('node:crypto')
+  const dir = await mkdtemp(join(tmpdir(),'pets-random-public-'))
+  t.after(() => rm(dir,{force:true,recursive:true}))
+  const record = (ch, roleId=jingjing.id) => ({kind:'action',id:ch.repeat(24),roleId,name:'表情'+ch,
+    frameWidth:192,frameHeight:208,frameCount:8,frameMs:110,files:[{ name:'sheet.webp',bytes:alpha.length,
+      sha256:createHash('sha256').update(alpha).digest('hex') }]})
+  const one=record('a'), two=record('b'), other=record('c',chibi.id), bad=record('e')
+  let offline=false, removed=false, corrupt=false
+  let manifests=[]
+  const source={
+    async list(_,before) {
+      if (offline) throw new Error('offline')
+      if (removed) return {items:[two]}
+      return before ? {items:[two,bad]} : {items:[one,other],next:one.id}
+    },
+    async manifest(id) {manifests.push(id);return [one,two,other,bad].find((x)=>x.id===id)},
+    async download(item) {return new Map([['sheet.webp',item.id===bad.id || corrupt ? opaque : alpha]])},
+  }
+  const lib=new RandomPublicActions(dir,source)
+  await lib.refresh(jingjing,()=>true)
+  assert.deepEqual(manifests,[one.id,two.id,bad.id])
+  assert.deepEqual((await lib.choices(jingjing)).ids,[one.id,two.id])
+  assert.deepEqual((await lib.choices(chibi)).ids,[])
+  offline=true
+  const restored=new RandomPublicActions(dir,source)
+  await assert.rejects(restored.refresh(jingjing,()=>true),/offline/)
+  assert.equal((await restored.load(jingjing,one.id)).frameMs,110)
+  assert.equal(await restored.load(jingjing,other.id),undefined)
+  await writeFile(join(dir,jingjing.id,two.id+'.webp'),Buffer.alloc(alpha.length))
+  assert.equal(await restored.load(jingjing,two.id),undefined)
+  offline=false;removed=true;corrupt=false
+  await restored.refresh(jingjing,()=>true)
+  assert.deepEqual((await restored.choices(jingjing)).ids,[two.id])
+  assert.ok((await restored.load(jingjing,two.id)).imageUrl.startsWith('data:image/webp;base64,'))
+  assert.equal(await restored.load(jingjing,one.id),undefined)
+})

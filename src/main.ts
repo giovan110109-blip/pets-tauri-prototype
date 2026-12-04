@@ -18,6 +18,7 @@ import { RoleLibrary, readWebpDimensions } from './role-library'
 import { encodeRoleReference, localRoleReferenceSheet, publicRoleReference, roleReferenceFrame, roleReferenceName } from './role-reference'
 import { createOfficialActions } from './official-actions'
 import { LocalActionLibrary, inspectActionSheet, type LocalActionSummary, type LocalActionVisual } from './local-actions'
+import { RandomPublicActions } from './random-public-actions'
 import { watchTyping } from './typing'
 import { createWindowsUpdater } from './updates'
 import { resolveBackendConfig } from './backend-config'
@@ -107,6 +108,26 @@ function start(origin: string, lifecycle: PetLifecycle) {
   const actions = new LocalActionLibrary(dataDir, () => session.getAccount()?.id)
   const assemblies = createLocalAssemblies(dataDir)
   const publicAssets = createPublicAssets(origin)
+  const randomPublicActions = new RandomPublicActions(join(dataDir,'random-public-actions'), publicAssets)
+  let randomLocalActions: LocalActionSummary[] = []
+  let publicWarm: Promise<void> | undefined
+  let lastPublicWarm: { role: RoleVisual; owner: string; at: number } | undefined
+  const randomScope = (visual: RoleVisual) => ({ id: visual.id, frameWidth: visual.cellWidth ?? 192, frameHeight: visual.cellHeight ?? 208 })
+
+  function warmRandomActions() {
+    const selected = role, owner = session.getAccount()?.id
+    if (!owner || !rolePainted || quitting || publicWarm || pet.isDestroyed() || !pet.isVisible()) return
+    if (lastPublicWarm?.role === selected && lastPublicWarm.owner === owner &&
+        Date.now() - lastPublicWarm.at < 5 * 60_000) return
+    lastPublicWarm = { role: selected, owner, at: Date.now() }
+    publicWarm = randomPublicActions.refresh(randomScope(selected), () =>
+      selected === role && owner === session.getAccount()?.id && !quitting).catch(() => {})
+      .finally(() => {
+        publicWarm = undefined
+        if (selected !== role || owner !== session.getAccount()?.id) warmRandomActions()
+      })
+  }
+
   const actionRoleChecks = new Map<string, Promise<string | undefined>>()
   function readActionSource(id: string) {
     let result = actionRoleChecks.get(id)
@@ -495,6 +516,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     syncDesktopMcp()
     queuedLocalAction = undefined
     menuActions = []
+    randomLocalActions = []
     void refreshActions()
     lastCheck = accountReminderSince = Date.now()
     queue.length = 0
@@ -578,6 +600,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     petCanShowIncomingActions = true
     queuedLocalAction = undefined
     menuActions = []
+    randomLocalActions = []
     void refreshActions()
     if (pet.isDestroyed()) return
     if (active) playNoticeMotion(active)
@@ -595,7 +618,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
       try { equipped = new Set(assemblies.read(owner, id).map((entry) => entry.id)) } catch { /* 不把设置错误扩散到托盘。 */ }
     }
     // 保留旧版仅本机动作。新公开素材下载只是缓存，须装配才进入桌面菜单。
+    randomLocalActions = entries
     menuActions = entries.filter((entry) => !entry.publicAssetId || equipped.has(entry.id))
+    warmRandomActions()
     if (!pet.isDestroyed()) syncPetVisibility(pet.isVisible())
   }
 
@@ -1137,17 +1162,42 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (fromWindow(event, pet)) showNext()
   })
 
-  ipcMain.handle('pet:idle-action-ids', (event, roleId: unknown) => {
+  type RoleExtraChoice = { name: string; localId?: string; publicId?: string }
+  async function roleExtraChoices(selected: RoleVisual) {
+    const choices = new Map<string, RoleExtraChoice>()
+    if (!session.getAccount()) return choices
+    const { entries, available } = await randomPublicActions.choices(randomScope(selected))
+    for (const {id,name} of entries) choices.set('public:' + id, {name, publicId:id})
+    for (const item of randomLocalActions) {
+      const publicId = item.publicAssetId
+      if (item.roleId !== selected.id || publicId && available && !available.has(publicId)) continue
+      const key = publicId ? 'public:' + publicId : item.id
+      // Share one entry even if it was also cached by explicit import.
+      choices.set(key, {name:item.name,localId:item.id,publicId})
+    }
+    return choices
+  }
+
+  async function loadRoleExtraChoice(selected: RoleVisual, choice: RoleExtraChoice) {
+    return (choice.localId ? await actions.load(selected.id, choice.localId).catch(() => undefined) : undefined) ??
+      (choice.publicId ? await randomPublicActions.load(randomScope(selected),choice.publicId).catch(() => undefined) : undefined)
+  }
+
+  ipcMain.handle('pet:idle-action-ids', async (event, roleId: unknown) => {
     if (!fromWindow(event, pet) || roleId !== role.id || !canPlayIdleAction()) return
-    return menuActions.filter((item) => item.roleId === roleId && !item.publicAssetId).map((item) => item.id)
+    const selected = role, owner = session.getAccount()?.id
+    const choices = await roleExtraChoices(selected)
+    if (selected === role && owner === session.getAccount()?.id && canPlayIdleAction()) return [...choices.keys()]
   })
 
   ipcMain.handle('pet:idle-action', async (event, roleId: unknown, id: unknown) => {
-    if (!fromWindow(event, pet) || roleId !== role.id || typeof id !== 'string' || !canPlayIdleAction() ||
-        !menuActions.some((item) => item.roleId === roleId && !item.publicAssetId && item.id === id)) return
-    const selected = role
-    const visual = await loadRoleAction(selected.id, id).catch(() => undefined)
-    if (role === selected && canPlayIdleAction()) return visual
+    if (!fromWindow(event, pet) || roleId !== role.id || typeof id !== 'string' || !canPlayIdleAction()) return
+    const selected = role, owner = session.getAccount()?.id
+    const valid = () => selected === role && owner === session.getAccount()?.id && canPlayIdleAction()
+    const choice = (await roleExtraChoices(selected)).get(id)
+    if (!valid() || !choice) return
+    const visual = await loadRoleExtraChoice(selected, choice)
+    if (valid()) return visual
   })
 
   ipcMain.on('pet:role-checked', (event, requestId: unknown, ok: unknown) => {
@@ -2074,14 +2124,19 @@ function start(origin: string, lifecycle: PetLifecycle) {
     // Reserve the newest preview before awaits so an older slow read cannot replace it.
     const preview = { id, visual, token, pose }
     photoPreview = preview
-    let extra: LocalActionVisual | undefined
     try {
-      if (pose.startsWith('extra:') && /^extra:[a-f0-9-]{36}$/.test(pose)) extra = await loadRoleAction(visual.id, pose.slice(6))
-      const extras = await roleActionsList(visual.id).catch(() => [])
+      const extras = await roleExtraChoices(visual)
       if (!stillCurrent() || photoPreview !== preview) return { ok: false, message: '角色已变化，请刷新预览。' }
-      const basic = { ok: true, id, name: visual.displayName, roleId: visual.id, pose, motions, extras: extras.map(({ id, name }) => ({ id, name })) }
-      if (extra) return { ...basic, sheet: extra.imageUrl, width: extra.frameWidth, height: extra.frameHeight,
-        row: 0, column: Math.floor(extra.frameCount / 2) }
+      const basic = { ok: true, id, name: visual.displayName, roleId: visual.id, pose, motions,
+        extras: [...extras].map(([id,{name,publicId}]) => ({ id, name, source: publicId ? 'public' : 'local' })) }
+      if (pose.startsWith('extra:')) {
+        const choice = extras.get(pose.slice(6))
+        const extra = choice && await loadRoleExtraChoice(visual, choice)
+        if (!stillCurrent() || photoPreview !== preview) return { ok: false, message: '角色已变化，请刷新预览。' }
+        if (!extra) throw new Error('该动作的缓存暂不可用')
+        return { ...basic, sheet: extra.imageUrl, width: extra.frameWidth, height: extra.frameHeight,
+          row: 0, column: Math.floor(extra.frameCount / 2) }
+      }
       if (legacy && motions.includes(pose)) return { ...basic, legacy: true }
       const motion = motions.includes(pose) ? visual.motions?.[pose] : undefined
       const index = pose === 'idle' ? 0 : Math.floor((motion?.frames.length ?? 0) / 2)
@@ -2336,6 +2391,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   syncPetVisibility(pet.isVisible())
   pet.on('show', () => {
     syncPetVisibility(true)
+    warmRandomActions()
     showNext()
   })
   pet.on('hide', () => {
@@ -2620,7 +2676,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
   }
   screen.on('display-removed', closeVisitor)
   screen.on('display-metrics-changed', closeVisitor)
+  const randomWarmTimer = setInterval(warmRandomActions, 2 * 60_000)
   powerMonitor.on('resume', () => {
+    warmRandomActions()
     void session.verify()
     checkReminders()
     chat.resume()
@@ -2632,6 +2690,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   chat.resume()
   app.on('before-quit', () => {
     quitting = true
+    clearInterval(randomWarmTimer)
     syncDesktopMcp()
     lifecycle.stop('quit')
     closeVisitor()
