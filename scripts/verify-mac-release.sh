@@ -55,7 +55,9 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol
     const assert=require("node:assert/strict");
     const lines=require("node:fs").readFileSync(0,"utf8").trim().split("\n").map(JSON.parse);
     assert.equal(lines[0]?.result.serverInfo.name,"giovan-pets");
-    assert.equal(lines[1]?.result.tools.length,3);
+    assert.deepEqual(lines[1]?.result.tools.map(tool=>tool.name),[
+      "pets_list_roles","pets_get_role_reference","pets_validate_action","pets_import_role","pets_import_action"
+    ]);
   '
 echo "Verified packaged main MCP module and Codex adapter"
 echo "Verified macOS arm64 version $version: $name"

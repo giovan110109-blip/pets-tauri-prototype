@@ -13,8 +13,8 @@ app.whenReady().then(async () => {
       socialPhotoPreview: async (pose) => {
         const motions = Object.keys(petSocialArt.actionNames)
         const base = {ok: true, id: 'preview', name: '阿强', roleId: 'chibi-glasses', pose, motions,
-          extras: [{id: 'rain', name: '撑伞'}]}
-        return pose.startsWith('extra:') ? {...base, ...petSocialArt.legacyPose('wave')} : {...base, legacy: true}
+          extras: [{id: 'rain', name: '撑伞', source:'local'}, {id:'public:cache',name:'公开抱花',source:'public'}]}
+        return pose.startsWith('extra:') ? {...base, ...petSocialArt.legacyPose(pose==='extra:public:cache'?'hug':'wave')} : {...base, legacy: true}
       },
       socialPhotoInvite: async (...args) => {sent.push(args);return {data: {id: 'posted', status: 'pending', type:'photo', mine:true}}},
       onSocialChanged() {}
@@ -39,17 +39,27 @@ app.whenReady().then(async () => {
     // Every legacy row can actually decode and render a non-empty representative frame.
     const legacyFrames = await Promise.all(options.filter(k => !k.startsWith('extra:')).map(k => petSocialArt.capture(petSocialArt.legacyPose(k))))
     const builtinWave = legacyFrames[options.indexOf('wave')]
+    const groups=[...select.querySelectorAll('optgroup')].map(o=>o.label)
     select.value = 'extra:rain'
     select.dispatchEvent(new Event('change'))
     await wait(() => !button('发出邀请').disabled)
+    const localFrame=document.querySelector('img.pet-social-pose').src
+    select.value = 'extra:public:cache'
+    select.dispatchEvent(new Event('change'))
+    if (!button('发出邀请').disabled) throw Error('cannot confirm an earlier preview while loading')
+    await wait(() => !button('发出邀请').disabled)
+    const publicFrame=await petSocialArt.capture(petSocialArt.legacyPose('hug'))
     button('发出邀请').click()
     await wait(() => sent.length)
-    return {options, outputs: new Set(legacyFrames).size, sent: sent[0], builtinWave}
+    return {options, outputs: new Set(legacyFrames).size, sent: sent[0], builtinWave, localFrame, publicFrame, groups}
   })()`)
-  assert.equal(probe.options.length, 19)
+  assert.equal(probe.options.length, 20)
   assert.equal(probe.outputs, 18)
-  assert.equal(probe.sent[2], 'extra:rain')
-  assert.equal(probe.sent[4], probe.builtinWave)
+  assert.deepEqual(probe.groups,['本机导入','公开表情'])
+  assert.equal(probe.sent[2], 'extra:public:cache')
+  assert.equal(probe.localFrame, probe.builtinWave)
+  assert.equal(probe.sent[4], probe.publicFrame)
+  assert.notEqual(probe.publicFrame,probe.localFrame)
   const visit = await win.webContents.executeJavaScript(`(async () => {
     let callback, done = 0
     globalThis.pet = { onSocialVisit(fn) {callback = fn}, finishSocialVisit() {done++} }
@@ -65,6 +75,6 @@ app.whenReady().then(async () => {
     return {sources:window.sources, done}
   })()`)
   assert.deepEqual(visit, { sources: ['data:image/webp;base64,fixture'], done: 1 })
-  console.log('PASS: all 18 built-in actions, imported pose sharing, and no visitor substitution')
+  console.log('PASS: all 18 built-in actions, the local/public pose selectors, and no visitor substitution')
   app.exit(0)
 }).catch((error) => {console.error(error);app.exit(1)})

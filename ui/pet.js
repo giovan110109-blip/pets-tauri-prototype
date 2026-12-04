@@ -22,7 +22,7 @@ let incomingTextTimer
 const { motions, reminderMotions, reactionMotions, typingMotion } = globalThis.petMotionData
 const gestures = ['wave', 'think', 'jump', 'lookAround']
 const reactions = Object.keys(reactionMotions)
-const clickMotions = [...gestures, ...reactions]
+const reservedRandomMotions = new Set(['idle','runLeft','runRight','typing'])
 const idleBlinkInterval = 11_000
 const heartLitDuration = 3_500
 
@@ -32,7 +32,8 @@ let isVisible = false
 let isTyping = false
 let dragMotion
 let lastIdleMotion
-let lastGesture
+let randomMotionPending = false
+const randomActionRetryAfter = new Map()
 let frameTimer
 let idleTimer
 let nextIdleBlink
@@ -122,7 +123,7 @@ function legacyMotionSheet(name) {
 function restingMotionChoices() {
   const names = role?.motions ? Object.keys(role.motions)
     : Object.keys({ ...motions, ...reminderMotions, ...reactionMotions })
-  return names.filter((name) => name !== 'idle' &&
+  return names.filter((name) => !reservedRandomMotions.has(name) &&
     (role?.motions ? roleSheets.get(role.motions[name].sheet) : legacyMotionSheet(name))?.naturalWidth)
 }
 
@@ -130,33 +131,50 @@ function canStartIdleMotion() {
   return currentMotion === 'idle' && isVisible && !isTyping && !dragMotion && pressedPointer === undefined && !isReminderMotion
 }
 
-function scheduleIdleMotion() {
-  const first = lastIdleMotion === undefined
-  const generation = localActionGeneration
-  idleTimer = setTimeout(async () => {
-    const stillIdle = () => generation === localActionGeneration && currentMotion === 'idle' && isVisible
-    if (!stillIdle()) return
-    if (!canStartIdleMotion()) { scheduleIdleMotion(); return }
-    const roleId = role?.id
-    // Main returns only IDs for the visible role and only while no priority tasks are playing.
+async function playRandomMotion() {
+  if (randomMotionPending || !canStartIdleMotion()) return
+  const previous = localActionGeneration, roleId = role?.id
+  const stillIdle = () => previous === localActionGeneration && role?.id === roleId && canStartIdleMotion()
+  randomMotionPending = true
+  try {
+    // This IPC only reads local/cached actions. Never wait for a download on click.
     const custom = roleId ? await window.pet.idleActionIds(roleId).catch(() => undefined) : []
-    if (!stillIdle()) return
-    if (!custom || !canStartIdleMotion()) { scheduleIdleMotion(); return }
+    if (!stillIdle() || !custom) return
     const choices = [
       ...restingMotionChoices().map((id) => ({ id, key: 'built-in:' + id })),
-      ...custom.map((id) => ({ id, key: 'local:' + id, local: true })),
+      ...custom.filter((id) => (randomActionRetryAfter.get(id) ?? 0) <= performance.now())
+        .map((id) => ({ id, key: 'local:' + id, local: true })),
     ]
     const different = choices.filter(({ key }) => key !== lastIdleMotion)
     const pool = different.length ? different : choices
-    if (!pool.length) { scheduleIdleMotion(); return }
+    if (!pool.length) return
     const choice = pool[Math.floor(Math.random() * pool.length)]
-    lastIdleMotion = choice.key
-    if (!choice.local) { play(choice.id, false, false, true); return }
-    const action = await window.pet.idleAction(roleId, choice.id).catch(() => undefined)
-    if (!stillIdle()) return
-    if (!action || !canStartIdleMotion() || !await playLocalAction(action, true)) {
-      if (currentMotion === 'idle' && isVisible && idleTimer === pendingTimer) scheduleIdleMotion()
+    if (!choice.local) {
+      lastIdleMotion = choice.key
+      play(choice.id, false, false, true)
+      return true
     }
+    const action = await window.pet.idleAction(roleId, choice.id).catch(() => undefined)
+    if (action && stillIdle() && await playLocalAction(action, true)) {
+      lastIdleMotion = choice.key
+      return true
+    }
+    // Skip a missing/damaged file briefly while the background cache repairs it.
+    if (role?.id === roleId && canStartIdleMotion()) {
+      if (randomActionRetryAfter.size >= 128) randomActionRetryAfter.clear()
+      randomActionRetryAfter.set(choice.id, performance.now() + 60_000)
+    }
+  } finally {
+    randomMotionPending = false
+  }
+}
+
+function scheduleIdleMotion() {
+  const first = lastIdleMotion === undefined
+  idleTimer = setTimeout(async () => {
+    if (currentMotion !== 'idle' || !isVisible || idleTimer !== pendingTimer) return
+    const played = await playRandomMotion()
+    if (!played && currentMotion === 'idle' && isVisible && idleTimer === pendingTimer) scheduleIdleMotion()
   }, first ? 4_000 + Math.random() * 2_000 : 12_000 + Math.random() * 12_000)
   const pendingTimer = idleTimer
 }
@@ -214,16 +232,6 @@ function play(name, restart = false, reminderMotion = false, once = false) {
   if (name === 'idle' && !once) scheduleIdleMotion()
 }
 
-function playGesture(candidates) {
-  if (!isVisible || isTyping || dragMotion || isReminderMotion) return
-  const available = role?.motions ? candidates.filter((name) => roleSheets.get(role.motions[name]?.sheet)?.naturalWidth) : (reactionSheet.naturalWidth ? candidates : gestures)
-  if (!available.length) return
-  const choices = available.filter((motion) => motion !== lastGesture)
-  const selectable = choices.length ? choices : available
-  lastGesture = selectable[Math.floor(Math.random() * selectable.length)]
-  play(lastGesture, true)
-}
-
 sheet.onload = () => {
   if (!role?.motions && !reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
 }
@@ -261,7 +269,8 @@ function applyVisual(visual, images) {
   heartButton.disabled = false
   isReminderMotion = false
   dragMotion = undefined
-  lastGesture = lastIdleMotion = undefined
+  lastIdleMotion = undefined
+  randomActionRetryAfter.clear()
   role = visual
   roleSheets = images
   roleEffects = visual.effects ? new Image() : undefined
@@ -412,7 +421,7 @@ window.pet.onMotion((name, reminder) => {
     return
   }
   dragMotion = name === 'runLeft' || name === 'runRight' ? name : undefined
-  if (name === 'gesture') playGesture(clickMotions)
+  if (name === 'gesture') void playRandomMotion()
   else if (!isReminderMotion || dragMotion) playResting()
 })
 window.pet.onTyping((typing) => {

@@ -27,7 +27,7 @@ test('Windows uses a local named pipe and PowerShell literals with spaces and ap
     "codex mcp add giovan-pets --env ELECTRON_RUN_AS_NODE=1 -- '/x/a'\\''b' '/x/c d'")
 })
 
-test('local MCP starts over stdio; only authorized filesystem scope and 3 tools', {timeout:12000, skip:process.platform!=='win32'&&!process.getuid}, async () => {
+test('local MCP lists tools and rejects paths in the import and validation requests', {timeout:12000, skip:process.platform!=='win32'&&!process.getuid}, async () => {
   const scope = mkdtempSync(process.platform==='win32'?join(tmpdir(),'pets-mcp-test-'):'/tmp/pets-mcp-test-')
   const realRoles = new RoleLibrary(scope,join(__dirname,'..'))
   let active = true
@@ -37,11 +37,12 @@ test('local MCP starts over stdio; only authorized filesystem scope and 3 tools'
       if (!active) throw new Error('请先登录本机桌宠。')
       const roles = realRoles.list({id:'fixture',roleId:'jingjing'})
       if (name==='pets_list_roles') return {roles}
+      if (name==='pets_import_role') return {folderName:args.folderName}
       const role = realRoles.candidate(args.roleId)
       const {width,height} = roleReferenceFrame(role)
       if (name==='pets_get_role_reference') return {frameWidth:width,frameHeight:height,exported:false}
       const bytes = await readMcpAction(scope,args.fileName)
-      return {frameCount:inspectActionSheet(bytes,width,height),frameMs:args.frameMs ?? 90}
+      return {frameCount:inspectActionSheet(bytes,width,height),frameMs:args.frameMs ?? 90, ...(name==='pets_import_action' ? {name:args.name} : {})}
     },scope)
     await desktop.ready
     const inbox=mcpInbox(scope)
@@ -75,7 +76,7 @@ test('local MCP starts over stdio; only authorized filesystem scope and 3 tools'
       assert.equal(init.result.protocolVersion,'2025-06-18')
       send({method:'notifications/initialized'})
       const listed=(await call('tools/list')).result.tools
-      assert.deepEqual(listed.map(x=>x.name),['pets_list_roles','pets_get_role_reference','pets_validate_action'])
+      assert.deepEqual(listed.map(x=>x.name),['pets_list_roles','pets_get_role_reference','pets_validate_action','pets_import_role','pets_import_action'])
       const tool=(name,args={})=>call('tools/call',{name,arguments:args})
       const roles=(await tool(listed[0].name)).result.structuredContent.roles
       assert.equal(roles.find(r=>r.selected).id,'jingjing')
@@ -88,6 +89,17 @@ test('local MCP starts over stdio; only authorized filesystem scope and 3 tools'
       assert.equal((await validate('../valid.webp')).error.code,-32602)
       assert.equal((await validate('https://not-used.example/valid.webp')).error.code,-32602)
       for(const file of ['bad.webp','linked.webp','missing.webp']) assert.equal((await validate(file)).result.isError,true)
+      const importRole=folderName=>tool('pets_import_role',{folderName})
+      assert.equal((await importRole('cream-cat')).result.structuredContent.folderName,'cream-cat')
+      for(const folder of ['..','../cream-cat','C:\\cream-cat','cream-cat.zip','https://example.test/cream-cat']) {
+        assert.equal((await importRole(folder)).error.code,-32602)
+      }
+      const action={roleId:'jingjing',fileName:'valid.webp',name:'喝茶',frameMs:150}
+      const importAction=args=>tool('pets_import_action',{...action,...args})
+      assert.deepEqual((await importAction()).result.structuredContent,{frameCount:8,frameMs:150,name:'喝茶'})
+      for(const args of [{name:''},{name:'换\n行'},{fileName:'../valid.webp'},{frameMs:20}]) {
+        assert.equal((await importAction(args)).error.code,-32602)
+      }
       active=false
       assert.equal((await tool(listed[0].name)).result.isError,true)
       if(process.platform!=='win32') {

@@ -10,13 +10,19 @@ const SUPPORTED = new Set([VERSION, '2025-06-18', '2025-03-26', '2024-11-05'])
 const LIMIT = 8 * 1024 * 1024
 const SMALL_LINE = 16 * 1024
 const ACTION_FILE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}\.webp$/
+const ROLE_FOLDER = /^[a-z0-9][a-z0-9-]{0,49}$/
 const ROLE_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/
 const schema = (properties: object, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false })
 const roleId = { type: 'string', description: '已安装角色 ID，省略时使用当前角色。' }
+const actionFile = { type: 'string', pattern: ACTION_FILE.source }
+const frameMs = { type: 'integer', minimum: 40, maximum: 1000, default: 90 }
+const localImport = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false }
 const MCP_TOOLS = [
   { name: 'pets_list_roles', description: '列出已登录桌宠可选的本机角色、单帧尺寸和当前选择。', inputSchema: schema({}), annotations: { readOnlyHint: true, openWorldHint: false } },
   { name: 'pets_get_role_reference', description: '查看参考图规格。exportPng=true 时在桌宠打开保存对话框，用户选择位置后导出 PNG；不会把图片或本机路径交给模型。', inputSchema: schema({ roleId, exportPng: { type: 'boolean', default: false } }), annotations: { destructiveHint: false, openWorldHint: false } },
-  { name: 'pets_validate_action', description: '校验 MCP 收件箱里的静态 WebP。只接受文件名，不接受路径或 URL；不导入、上传或公开。', inputSchema: schema({ roleId, fileName: { type: 'string', pattern: ACTION_FILE.source }, frameMs: { type: 'integer', minimum: 40, maximum: 1000, default: 90 } }, ['fileName']), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'pets_validate_action', description: '校验 MCP 收件箱里的静态 WebP。只接受文件名，不接受路径或 URL；不导入、上传或公开。', inputSchema: schema({ roleId, fileName: actionFile, frameMs }, ['fileName']), annotations: { readOnlyHint: true, openWorldHint: false } },
+  { name: 'pets_import_role', description: '从 MCP 收件箱导入包含 pet.json 和 WebP 图集的角色文件夹。需要在桌宠确认，导入后可在角色选择中启用。只接受文件夹名称。', inputSchema: schema({ folderName: { type: 'string', pattern: ROLE_FOLDER.source } }, ['folderName']), annotations: localImport },
+  { name: 'pets_import_action', description: '从 MCP 收件箱导入一个静态 WebP 动作到指定角色的本机动作库。需要在桌宠确认，仅当前账号和本机可用。只接受文件名。', inputSchema: schema({ roleId, fileName: actionFile, frameMs, name: { type: 'string', minLength: 1, maxLength: 24 } }, ['fileName','name']), annotations: localImport },
 ] as const
 
 type Args = Record<string, unknown>
@@ -30,10 +36,14 @@ export function parseMcpTool(name: unknown, value: unknown) {
   if (!tool || !record(args) || Object.keys(args).some(k => !Object.hasOwn(tool.inputSchema.properties, k))) throw new Error('工具或参数无效。')
   if (args.roleId !== undefined && (typeof args.roleId !== 'string' || !ROLE_ID.test(args.roleId))) throw new Error('角色 ID 无效。')
   if (args.exportPng !== undefined && typeof args.exportPng !== 'boolean') throw new Error('exportPng 必须为 true 或 false。')
-  if (name === 'pets_validate_action') {
+  if (name === 'pets_import_role' && (typeof args.folderName !== 'string' || !ROLE_FOLDER.test(args.folderName)))
+    throw new Error('请输入收件箱内的角色文件夹名称，只能用小写字母、数字或短横线。')
+  if (name === 'pets_validate_action' || name === 'pets_import_action') {
     if (typeof args.fileName !== 'string' || !ACTION_FILE.test(args.fileName)) throw new Error('请使用收件箱内的英文 .webp 文件名，不要传路径或 URL。')
     if (args.frameMs !== undefined && (typeof args.frameMs !== 'number' || !Number.isInteger(args.frameMs) || args.frameMs < 40 || args.frameMs > 1000)) throw new Error('每帧间隔须为 40–1000 毫秒。')
   }
+  if (name === 'pets_import_action' && (typeof args.name !== 'string' || !args.name.trim() || args.name.length > 24 || /[\x00-\x1f\x7f]/.test(args.name)))
+    throw new Error('请输入 1–24 个字符的动作名称。')
   return { name, args }
 }
 

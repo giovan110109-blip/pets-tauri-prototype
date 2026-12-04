@@ -41,7 +41,7 @@ body { display: flow-root; margin: 0; height: 100vh; overflow: hidden; backgroun
 }
 header { display: flex; justify-content: space-between; padding: 9px 13px; align-items: center; border-bottom: 1px solid var(--edge); -webkit-app-region: drag; }
 .window-title { display: flex; align-items: center; min-width: 0; gap: 9px; }
-.window-title img { display: block; flex: none; width: clamp(68px, 22vw, 88px); height: auto; }
+.window-title img { display: block; flex: none; width: 28px; height: 28px; object-fit: contain; }
 .window-title h1, header #close { flex: none; }
 h1, h2, p { margin: 0; }
 h1 { font-size: 15px; font-weight: 720; }

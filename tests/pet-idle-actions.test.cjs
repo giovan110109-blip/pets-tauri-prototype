@@ -82,7 +82,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
 
 test('idle picks from character motions plus cached actions and returns to blinking after the clip', async () => {
   const f = fixture()
-  assert.equal(f.read('restingMotionChoices().join(",")'), 'wave,typing,runRight,loveYou,water')
+  assert.equal(f.read('restingMotionChoices().join(",")'), 'wave,loveYou,water')
   await f.advance(6200)
   assert.deepEqual(f.requests, [['pool', 'test-role'], ['load', 'test-role', 'custom-1']])
   assert.equal(f.frames.filter((name) => name === 'custom-sheet').length, 2)
@@ -94,9 +94,12 @@ test('idle picks from character motions plus cached actions and returns to blink
 
 test('a looped role motion plays only once when picked during idle', async () => {
   const f = fixture({random: 0.25, ids: []})
+  const visual = f.role // expose a genuinely looped non-system motion in the fixture
+  const current = f.read('role')
+  visual({...current,motions:{...current.motions,wave:{...current.motions.wave,loop:true}}})
   await f.advance(4800)
-  assert.equal(f.read('lastIdleMotion'), 'built-in:typing')
-  assert.equal(f.frames.filter((name) => name.endsWith('/typing.webp')).length, 2)
+  assert.equal(f.read('lastIdleMotion'), 'built-in:wave')
+  assert.equal(f.frames.filter((name) => name.endsWith('/wave.webp')).length, 2)
   assert.equal(f.read('currentMotion'), 'idle')
 })
 
@@ -255,4 +258,51 @@ test('desktop only acknowledges a role after its first frame; failed or supersed
   await f.callbacks.checkRole('valid', f.role('jingjing'), true)
   assert.deepEqual(f.roleResults, [['broken', false], ['valid', true]])
   assert.match(f.frames.at(-1), /jingjing/)
+})
+
+test('click and idle share loaded public expansions and one no-repeat history', async () => {
+  const id = 'public:' + 'd'.repeat(24)
+  const f = fixture({ ids: [id] })
+  f.callbacks.motion('gesture')
+  await new Promise(setImmediate)
+  await f.advance(500)
+  assert.deepEqual(f.requests, [['pool','test-role'],['load','test-role',id]])
+  assert.equal(f.frames.filter((x) => x === 'custom-sheet').length, 2)
+  assert.equal(f.read('lastIdleMotion'), 'local:' + id)
+  await f.advance(24500)
+  assert.equal(f.read('lastIdleMotion'), 'built-in:water')
+  assert.equal(f.frames.filter((x) => x === 'custom-sheet').length, 2)
+})
+
+test('click does not replace typing, drag, or an in-progress reminder', async () => {
+  const f = fixture()
+  f.callbacks.typing(true)
+  f.callbacks.motion('gesture')
+  await f.advance(100)
+  assert.equal(f.read('currentMotion'), 'typing')
+  assert.deepEqual(f.requests, [])
+  f.callbacks.typing(false)
+  f.read('pressedPointer = 12')
+  f.callbacks.motion('gesture')
+  await new Promise(setImmediate)
+  assert.deepEqual(f.requests, [])
+  f.read('pressedPointer = undefined')
+  f.callbacks.motion('water', true)
+  f.callbacks.motion('gesture')
+  await f.advance(170)
+  assert.equal(f.read('currentMotion'), 'water')
+  assert.deepEqual(f.requests, [])
+})
+
+test('a click waiting for an extra does not play it after role change', async () => {
+  let release
+  const f = fixture({loadAction: () => new Promise((r) => { release = r })})
+  f.callbacks.motion('gesture')
+  await new Promise(setImmediate)
+  assert.ok(release)
+  const visual=f.read('role')
+  f.role({...visual,id:'next-role'})
+  release({imageUrl:'stale-sheet',roleId:'test-role',frameCount:2,frameWidth:32,frameHeight:32,frameMs:100})
+  await f.advance(1000)
+  assert.ok(!f.frames.includes('stale-sheet'))
 })

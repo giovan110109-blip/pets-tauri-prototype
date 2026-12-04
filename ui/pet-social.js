@@ -166,18 +166,17 @@
           const frame = await art.capture(next.legacy ? art.legacyPose(pose) : next)
           await art.load(frame)
           if (active !== s || n !== sequence || !card.isConnected) return
-          if (select.dataset.roleId !== next.roleId || pose === 'idle') {
-            const options = next.motions.map((key) => new Option(art.actionNames[key] || key, key))
-            if (next.extras.length) {
-              const group = el('optgroup')
-              group.label = '导入动作'
-              group.append(...next.extras.map(({ id, name }) => new Option(name, 'extra:' + id)))
-              options.push(group)
-            }
-            select.replaceChildren(...options)
-            select.dataset.roleId = next.roleId
-            select.value = pose
+          const options = next.motions.map((key) => new Option(art.actionNames[key] || key, key))
+          for (const [isPublic,label] of [[false,'本机导入'],[true,'公开表情']]) {
+            const extras = (next.extras || []).filter((entry) => (entry.source === 'public') === isPublic)
+            if (!extras.length) continue
+            const group = el('optgroup')
+            group.label = label
+            group.append(...extras.map(({ id, name }) => new Option(name, 'extra:' + id)))
+            options.push(group)
           }
+          select.replaceChildren(...options)
+          select.value = pose
           select.disabled = false
           preview = { ...next, frame }
           img.alt = next.name + '的动作预览'
@@ -196,7 +195,7 @@
         select.value = 'idle'
         void previewPose()
       }), confirm)
-      card.append(img, label, el('p', '', '使用你当前的桌宠，可选角色自带或已导入的动作。预览这一帧就是拍下来的画面，只分享给本次合照的好友。'), actions)
+      card.append(img, label, el('p', '', '可选当前角色的自带动作、本机导入和已缓存的公开表情。只把你确认的这一帧分享给本次合照好友。'), actions)
       void previewPose()
       content.append(card)
       return
