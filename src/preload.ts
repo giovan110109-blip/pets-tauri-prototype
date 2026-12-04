@@ -191,6 +191,9 @@ contextBridge.exposeInMainWorld('petActions', {
   saveLocalAssembly(roleId: string, actionId: string, forTimer: boolean | null) {
     return ipcRenderer.invoke('pet:actions-assembly-local', roleId, actionId, forTimer)
   },
+  publishLocalAction(roleId: string, actionId: string) {
+    return ipcRenderer.invoke('pet:actions-publish-local', roleId, actionId)
+  },
   saveFriendSettings(roleId: string, items: unknown, revision: number) {
     return ipcRenderer.invoke('pet:actions-assembly-friends', roleId, items, revision)
   },

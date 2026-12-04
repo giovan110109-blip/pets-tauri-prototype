@@ -18,7 +18,7 @@ let locked = false, cloudLoading = false
 let category = 'all', selected = '', cached = []
 let selectedExtra, assembly, friendDraft, friendDirty = false, assemblyEpoch = 0
 const roleActionsUI = Object.fromEntries(['assembly','assembly-note','assembly-form','assembly-friends','assembly-timer',
-  'assembly-save','assembly-remove','assembly-try','friend-settings','friend-settings-note',
+  'assembly-save','assembly-remove','assembly-try','assembly-publish','friend-settings','friend-settings-note',
   'friend-settings-list','friend-settings-save','friend-settings-reload'].map((id)=>[id.replaceAll('-', '_'),$(id)]))
 
 function setStatus(message = '', error = false) {
@@ -163,6 +163,8 @@ function updateAssemblyControls() {
   const pref = assembly?.preferences
   const local = selectedExtra && assembly?.local.some((item) => item.id === selectedExtra.id)
   form.assembly_timer.disabled = locked || !assembly || !selectedExtra
+  form.assembly_publish.hidden=Boolean(selectedExtra?.publicAssetId)||!selectedExtra||typeof api.publishLocalAction!=='function';
+  form.assembly_publish.disabled=locked||!pref?.ok;
   form.assembly_friends.disabled = locked || !selectedExtra?.publicAssetId || !pref?.ok
   form.assembly_save.disabled = locked || !assembly || !selectedExtra
   form.assembly_remove.disabled = locked || !assembly || !selectedExtra
@@ -183,7 +185,7 @@ function renderAssembly() {
   form.assembly_save.textContent = local || allowed ? '保存用途' : '装配到当前角色'
   form.assembly_note.textContent = !assembly ? '装配设置暂不可用。'
     : !assembly.preferences?.ok ? (assembly.preferences?.message || '这个角色只支持本机装配。')
-    : !selectedExtra.publicAssetId ? '本机素材可用于定时提醒；要开放给好友，请从公开动作库装配。'
+    : !selectedExtra.publicAssetId ? '本机动作不会发给好友。先手动公开，再勾选「好友可以发给我」。'
     : '不勾选用途也可以收藏；试播不会向好友发消息。'
   updateAssemblyControls()
 }
@@ -295,6 +297,34 @@ async function saveExtra(remove = false) {
     form.assembly_note.textContent = (localSaved ? '本机设置已保存。' : '') + message(error)
   } finally { busy(false) }
 }
+const publishDialog=$('publish-action-confirm')
+roleActionsUI.assembly_publish.addEventListener('click',()=>{
+  if(locked||!selectedExtra||selectedExtra.publicAssetId||!assembly?.preferences?.ok||publishDialog.open)return
+  $('publish-action-detail').textContent='公开「'+selectedExtra.name+'」后，所有用户都能在公开动作库看到它。公开不会自动开放好友提醒。'
+  publishDialog.returnValue='cancel'
+  publishDialog.showModal()
+})
+publishDialog.addEventListener('close',async()=>{
+  if(publishDialog.returnValue!=='publish'||locked||!role||!selectedExtra||selectedExtra.publicAssetId)return
+  const item=selectedExtra,target=role.id
+  busy(true)
+  roleActionsUI.assembly_note.textContent='正在上传并公开…'
+  try{
+    const saved=await api.publishLocalAction(target,item.id)
+    if(!saved?.publicAssetId)throw new Error('未能确认公开结果，可重试。')
+    selectedExtra=saved
+    cached=cached.map(row=>row.id===saved.id?saved:row)
+    renderActions()
+    renderAssembly()
+    roleActionsUI.assembly_note.textContent='已公开入库。勾选「好友可以发给我」，再保存用途。'
+    void loadCommunity()
+  }catch(error){roleActionsUI.assembly_note.textContent=message(error,'未能公开，可重试。')}
+  finally{
+    busy(false)
+    const next=selectedExtra?.publicAssetId?roleActionsUI.assembly_friends:roleActionsUI.assembly_publish
+    next.focus({preventScroll:true})
+  }
+})
 roleActionsUI.assembly_form.addEventListener('submit', (event) => { event.preventDefault(); void saveExtra() })
 roleActionsUI.assembly_remove.addEventListener('click', () => void saveExtra(true))
 roleActionsUI.assembly_try.addEventListener('click', async () => {
@@ -361,11 +391,11 @@ async function loadCommunity(append = false) {
     if (target !== role.id) return
     if (!append) cloud.replaceChildren()
     for (const entry of page.items) {
-      const detail = !entry.compatible ? '尺寸不符' : entry.cachedId ? entry.frameCount + ' 帧' : '下载'
+      const detail = !entry.compatible ? (entry.incompatibility || '尺寸不符') : entry.cachedId ? entry.frameCount + ' 帧' : '下载'
       const {li,button,indicator,count} = tile(entry,entry.cachedId ? '▷' : '↓',detail)
       button.dataset.compatible = String(entry.compatible)
       button.disabled = locked || Boolean(draft) || !entry.compatible
-      button.title = entry.name + ' · ' + entry.frameWidth + ' × ' + entry.frameHeight + ' px / 帧'
+      button.title = entry.name + ' · ' + (!entry.compatible ? detail : entry.frameWidth + ' × ' + entry.frameHeight + ' px / 帧')
       button.addEventListener('click', async () => {
         if (locked || draft || !entry.compatible) return
         busy(true)
@@ -504,7 +534,7 @@ ui.editor.addEventListener('submit', async (event) => {
   finally { busy(false) }
 })
 ui.close.addEventListener('click', () => api?.close())
-window.addEventListener('keydown', (event) => { if (event.key === 'Escape') api?.close() })
+window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !publishDialog.open) api?.close() })
 
 async function init() {
   busy(true)

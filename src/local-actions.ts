@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { extname, join } from 'node:path'
 
 export type LocalActionRole = { id: string; frameWidth: number; frameHeight: number }
-export type LocalActionSummary = { id: string; roleId: string; name: string; frameWidth: number; frameHeight: number; frameCount: number; frameMs: number; publicAssetId?: string }
+export type LocalActionSummary = { id: string; roleId: string; name: string; frameWidth: number; frameHeight: number; frameCount: number; frameMs: number; publicAssetId?: string; sourceRoleId?: string }
 export type LocalActionVisual = LocalActionSummary & { imageUrl: string }
 export type LocalActionDraft = Omit<LocalActionVisual, 'name'|'id'|'publicAssetId'> & { draftId: string }
 const SIZE_LIMIT = 8 * 1024 * 1024
@@ -97,7 +97,7 @@ export class LocalActionLibrary {
   private readonly dir: string
   private pending?: { draftId: string; expires: number; roleId: string; frameWidth: number; frameHeight: number; frameCount: number; bytes: Buffer }
   private saveQueue: Promise<unknown> = Promise.resolve()
-  constructor(userData: string) { this.dir = join(userData, 'local-actions') }
+  constructor(userData: string, private readonly owner: () => string | undefined = () => undefined) { this.dir = join(userData, 'local-actions') }
 
   async stage(role: LocalActionRole, filePath: string): Promise<LocalActionDraft> {
     this.pending = undefined
@@ -127,6 +127,7 @@ export class LocalActionLibrary {
 
   installPublic(action: LocalActionSummary, bytes: Buffer) {
     checkRole(action.roleId)
+    if (action.sourceRoleId !== undefined && action.sourceRoleId !== action.roleId) throw new Error('该动作属于其他角色')
     if (!ACTION_ID.test(action.id) || !frameInterval(action.frameMs) ||
         inspectActionSheet(bytes, action.frameWidth, action.frameHeight) !== action.frameCount) {
       throw new Error('公开动作帧数或配置不一致')
@@ -141,7 +142,7 @@ export class LocalActionLibrary {
         if (cached.imageUrl !== dataUrl(bytes) || cached.name !== safe.name || cached.frameMs !== safe.frameMs) {
           throw new Error('本机已有同 ID 的不同动作，未覆盖')
         }
-        if (!cached.publicAssetId && safe.publicAssetId) {
+        if (safe.publicAssetId && (!cached.publicAssetId || (safe.sourceRoleId && !cached.sourceRoleId))) {
           const actionDir = join(this.dir, safe.roleId, safe.id)
           const temp = join(actionDir, '.meta-' + randomUUID())
           try {
@@ -157,6 +158,28 @@ export class LocalActionLibrary {
     return result
   }
 
+  linkPublicAsset(roleId: string, id: string, publicAssetId: string, authorized: () => boolean) {
+    if (!/^[a-f0-9]{24}$/.test(publicAssetId)) throw new Error('公开动作 ID 无效')
+    const result = this.saveQueue.then(async () => {
+      if (!authorized()) throw new Error('账号或窗口已切换')
+      const current = await this.metadata(roleId,id)
+      if (current.publicAssetId && current.publicAssetId !== publicAssetId) throw new Error('本机动作已绑定另一个公开素材')
+      const dir=join(this.dir, roleId,id)
+      const path=join(dir,'action.json')
+      const raw=JSON.parse((await readRegular(path,8192)).toString('utf8')) as {ownerId?: string}
+      const updated={...current,publicAssetId,sourceRoleId:roleId}
+      const tmp=join(dir,'.meta-'+randomUUID())
+      try {
+        await writeFile(tmp,JSON.stringify({...updated,...(raw.ownerId ? {ownerId:raw.ownerId} : {})}),{flag:'wx',mode:0o600})
+        if (!authorized() || (raw.ownerId && raw.ownerId !== this.owner())) throw new Error('账号或窗口已切换')
+        await rename(tmp,path)
+      } finally { await rm(tmp,{force:true}) }
+      return updated
+    })
+    this.saveQueue=result.catch(()=>{})
+    return result
+  }
+
   private async persist(roleId: string, draftId: string, candidateName: string, frameMs: number): Promise<LocalActionSummary> {
     const draft = this.pending
     if (!draft || draft.draftId !== draftId || draft.roleId !== roleId || draft.expires < Date.now()) throw new Error('预览已过期，请重新选择图集')
@@ -168,7 +191,21 @@ export class LocalActionLibrary {
     return action
   }
 
-  private async storeAction(action: LocalActionSummary, bytes: Buffer) {
+  saveGenerated(role: LocalActionRole, name: string, frameMs: number, bytes: Buffer, ownerId: string, authorized: () => boolean) {
+    checkRole(role.id)
+    if (!/^[a-f0-9]{24}$/.test(ownerId) || !frameInterval(frameMs)) throw new Error('动作或账号无效')
+    const frameCount = inspectActionSheet(bytes, role.frameWidth, role.frameHeight)
+    const action: LocalActionSummary = { id: randomUUID(), roleId: role.id, name: actionName(name),
+      frameWidth: role.frameWidth, frameHeight: role.frameHeight, frameMs, frameCount }
+    const result = this.saveQueue.then(async () => {
+      if (!authorized()) throw new Error('账号或窗口已切换，未保存。')
+      return this.storeAction(action, bytes, ownerId, authorized)
+    })
+    this.saveQueue = result.catch(() => {})
+    return result
+  }
+
+  private async storeAction(action: LocalActionSummary, bytes: Buffer, ownerId?: string, authorized?: () => boolean) {
     const roleDir = join(this.dir, action.roleId)
     await mkdir(this.dir, { recursive: true, mode: 0o700 })
     if (!(await lstat(this.dir)).isDirectory()) throw new Error('动作目录不可用')
@@ -178,7 +215,8 @@ export class LocalActionLibrary {
     const tmp = await mkdtemp(join(roleDir, '.import-'))
     try {
       await writeFile(join(tmp, 'sheet.webp'), bytes, { flag: 'wx', mode: 0o600 })
-      await writeFile(join(tmp, 'action.json'), JSON.stringify(action), { flag: 'wx', mode: 0o600 })
+      await writeFile(join(tmp, 'action.json'), JSON.stringify({ ...action, ...(ownerId ? { ownerId } : {}) }), { flag: 'wx', mode: 0o600 })
+      if (authorized && !authorized()) throw new Error('账号或窗口已切换，未保存。')
       await rename(tmp, join(roleDir, action.id))
     } finally { await rm(tmp, { recursive: true, force: true }) }
     return action
@@ -190,12 +228,16 @@ export class LocalActionLibrary {
     const roleDir = join(this.dir, roleId)
     const actionDir = join(roleDir,id)
     for (const dir of [this.dir, roleDir, actionDir]) if (!(await lstat(dir)).isDirectory()) throw new Error('动作目录不可用')
-    const data: Partial<LocalActionSummary> | null = JSON.parse((await readRegular(join(actionDir,'action.json'),8192)).toString('utf8'))
+    const data: (Partial<LocalActionSummary> & { ownerId?: unknown }) | null = JSON.parse((await readRegular(join(actionDir,'action.json'),8192)).toString('utf8'))
+    if (data && data.ownerId !== undefined && (typeof data.ownerId !== 'string' || data.ownerId !== this.owner()))
+      throw new Error('这个本机动作不属于当前账号')
     if (!data || data.id !== id || data.roleId !== roleId || !frameSize(data.frameWidth) || !frameSize(data.frameHeight) ||
         !frameInterval(data.frameMs) || typeof data.frameCount !== 'number' || !Number.isInteger(data.frameCount) ||
         data.frameCount < 1 || data.frameCount > 60) throw new Error('动作配置损坏')
+    if (data.sourceRoleId !== undefined && data.sourceRoleId !== roleId) throw new Error('该动作属于其他角色')
     return { id, roleId, name: actionName(data.name), frameWidth: data.frameWidth, frameHeight: data.frameHeight, frameCount: data.frameCount, frameMs: data.frameMs,
-      ...(typeof data.publicAssetId === 'string' && /^[a-f0-9]{24}$/.test(data.publicAssetId) ? { publicAssetId: data.publicAssetId } : {}) }
+      ...(typeof data.publicAssetId === 'string' && /^[a-f0-9]{24}$/.test(data.publicAssetId) ? { publicAssetId: data.publicAssetId } : {}),
+      ...(data.sourceRoleId === roleId ? { sourceRoleId: roleId } : {}) }
   }
 
   async list(roleId: string): Promise<LocalActionSummary[]> {

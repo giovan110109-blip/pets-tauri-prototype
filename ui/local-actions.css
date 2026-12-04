@@ -21,7 +21,7 @@ button:disabled,select:disabled { opacity:.55; cursor:default; }
 .creation-tools { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:11px; }
 .creation-tools button { min-height:34px; font-size:12px; }
 .creation-tools .preview-tag { margin-left:3px; font-size:10px; font-weight:600; opacity:.78; }
-#roles { max-width:calc(100% - 116px); min-width:min(116px, 42%); border:1px solid #c59c89; border-radius:8px; background:#fffdfb; padding:4px 9px; }
+#roles { max-width:calc(100% - 116px); min-width:min(116px, 42%); border:1px solid #c59c89; border-radius:8px; background-color:#fffdfb; padding-block:4px; padding-inline-start:9px; }
 .accent-soft { color:var(--accent); background:var(--soft); border-color:transparent; }
 .accent-soft:enabled:hover { background:#f3dacb; }
 .accent-solid, .accent-solid:enabled:hover { color:#fff; background:var(--accent); border-color:transparent; }
@@ -66,3 +66,9 @@ canvas { display:block; width:auto; max-width:100%; max-height:116px; }
 .friend-setting-name input { width:100%; min-height:28px; padding:4px 6px; border:1px solid #c59c89; border-radius:7px; background:#fffdfb; font-size:12px; }
 .friend-setting-buttons { display:flex; flex-wrap:wrap; gap:3px; justify-content:flex-end; align-items:center; }
 .friend-setting-buttons button { min-height:29px; padding:3px 6px; font-size:12px; }
+
+#publish-action-confirm{width:min(340px,calc(100% - 24px));border:1px solid var(--pet-outline,#e4d5c8);border-radius:14px;padding:16px;color:var(--pet-text,#352923);background:var(--pet-surface,#fffcf8);box-shadow:0 10px 32px #34241c40}
+#publish-action-confirm::backdrop{background:#40302462}
+#publish-action-confirm h2{font-size:15px;margin:0 0 8px}
+#publish-action-confirm p{font-size:12px;overflow-wrap:anywhere}
+#publish-action-confirm form{display:flex;justify-content:flex-end;gap:8px}

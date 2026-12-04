@@ -17,8 +17,8 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     requestSingleInstanceLock: () => true, whenReady: async () => {}, setAppUserModelId() {}, focus() {}, quit() {},
   })
   const windows = [], handlers = new Map()
-  const incomingActions = [], noticeMotions = [], localPlayback = [], saveDialogs = []
-  let saveReference
+  const incomingActions = [], noticeMotions = [], localPlayback = [], saveDialogs = [], studioConfirmations = []
+  let saveReference, confirmStudio = 0, providerCalls = 0
   const referencePng = Buffer.alloc(33)
   Buffer.from('89504e470d0a1a0a', 'hex').copy(referencePng)
   referencePng.writeUInt32BE(192, 16)
@@ -43,6 +43,14 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
         mainFrame: {}, isDestroyed: () => false, isLoadingMainFrame: () => Boolean(this.loading), setWindowOpenHandler() {},
         executeJavaScript: async () => 'data:image/png;base64,' + referencePng.toString('base64'),
         send: (name, ...args) => {
+          if (name === 'pet:ai-studio-confirmation') {
+            studioConfirmations.push(args[0])
+            queueMicrotask(()=>{
+              listeners.emit('pet:ai-studio-confirmation-reply', this.event(), 'stale-id', true)
+              listeners.emit('pet:ai-studio-confirmation-reply', windows[0].event(), args[0].id, true)
+              listeners.emit('pet:ai-studio-confirmation-reply', this.event(), args[0].id, confirmStudio===1)
+            })
+          }
           if (name === 'pet:check-role') {
             const finish = (ok = true) => {
               if (ok && args[2]) rendered.push(args[1].id)
@@ -100,14 +108,19 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     friends: async () => ({ ok: true, data: { friendships: friends, requests: [] } }),
     send: async (d) => { sent.push(d); return cooldownResult ?? { ok: true, data: { ...d } } },
     socialCapabilities: async () => ({ ok: false }),
-    rolePreferences: async (role, update) => ({ ok:true, data:{ roleKey:role,items:update?.items || [],revision:0,defaults:[] } }),
+    rolePreferences: async (role, update) => {if(update)friendPreferenceWrites++; return {ok:true,data:{roleKey:role,items:update?.items || [],revision:0,defaults:[]}}},
     refresh() {}, resume() {}, pause() {}, accessChanged() {},
   }
   const electron = {
     app, BrowserWindow: Window, Tray,
+    safeStorage: {
+      isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'fixture',
+      encryptString: (str) => Buffer.from([...str].reverse().join('')),
+      decryptString: (bytes) => [...bytes.toString()].reverse().join(''),
+    },
     shell: { openExternal: async (url) => { externalPages.push(url) } },
     dialog: {
-      async showMessageBox(_, opts) { dialogCalls.push(opts) },
+      async showMessageBox(_, opts) { dialogCalls.push(opts); return { response: confirmStudio } },
       async showSaveDialog(window, opts) {
         saveDialogs.push({ window, opts })
         return saveReference?.() ?? { canceled: true }
@@ -130,8 +143,26 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   }
   const { createTextMessageNudge, chatActionsForPoll, chatActionTimeLeft, createReceivedHeartQueue } = compileHelper('pet-chat')
   const roleReports = []
+  let actionPublications=0, friendPreferenceWrites=0
+  const alienId = '8'.repeat(24)
+  const alien = {id:alienId,roleId:'jingjing',kind:'action',name:'上厕所',frameWidth:192,frameHeight:208,frameCount:8,frameMs:90}
   const substitutes = {
     electron,
+    './public-assets': {
+      publicActionLocalId: id => id===alienId ? '95f7ba03-fc47-4507-b3c4-79649224cbed' : '86c0bc36-b614-4ee3-98e4-a6fa493ad701',
+      createPublicAssets: () => ({
+        list: async () => ({items:[alien]}),
+        manifest: async id => {assert.equal(id,alienId);return alien},
+        download: async () => {throw new Error('cross-role action must not download')},
+        publish: async (_token,metadata,files)=>{
+          actionPublications++
+          assert.equal(metadata.roleId,'xingjiuqi')
+          assert.equal(metadata.name,'本机 AI 动作')
+          assert.ok(files.get('sheet.webp').length>0)
+          return {...metadata,id:'6'.repeat(24)}
+        },
+      }),
+    },
     './account-session': { createAccountSession: (_file, changed) => ({
       getToken: () => currentAccount ? 'fixture-token' : undefined,
       getAccount: () => currentAccount, verify: async () => {}, dispose() {},
@@ -278,6 +309,22 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     reopened = windows.findLast((window) => window.name === 'chat.html')
     assert.equal(chatModes.at(-1), view)
   }
+  cooldownResult = undefined
+  const reminderId = 'public-action-' + '8'.repeat(24)
+  const actionReminder = {kind:'reminder', text:'去上厕所', reminderId, reminderRole:'chibi-glasses',
+    conversationId, clientId:'23456789-1234-1234-1234-123456789abc'}
+  const actionResult = await write(reopened.event(),actionReminder)
+  assert.equal(actionResult.ok,true)
+  assert.equal(sent.at(-1).reminderId,reminderId,'the validated action ID must survive the desktop IPC handler')
+  assert.equal(sent.at(-1).reminderRole,'chibi-glasses','the recipient role must survive the desktop IPC handler')
+  const {reminderId:_id,reminderRole:_role,...textReminder}=actionReminder
+  await write(reopened.event(),{...textReminder,clientId:'3456789a-1234-1234-1234-123456789abc'})
+  assert.equal(sent.at(-1).reminderId,undefined,'an ordinary text reminder must not pick an action by name')
+  assert.equal(sent.at(-1).reminderRole,undefined)
+  const priorWrites=sent.length
+  const denied=await write(reopened.event(),{...actionReminder,reminderRole:undefined})
+  assert.equal(denied.ok,false)
+  assert.equal(sent.length,priorWrites,'do not silently send a malformed action as text')
   const reminderMenu = '我的定时提醒…'
   tray.menu.find((item) => item.label === reminderMenu).click()
   await wait()
@@ -294,11 +341,36 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   const { LocalActionLibrary } = requireLocal('./local-actions')
   const alpha = Buffer.from(fs.readFileSync(path.join(root,'tests','local-actions.test.cjs'),'utf8').match(/const alpha = Buffer.from\('([^']+)'/)[1], 'base64')
   const sample = {id:'5afb1b86-6651-471b-888a-e6c8454d758a',roleId:'xingjiuqi',name:'咖啡',
-    frameWidth:192,frameHeight:208,frameCount:8,frameMs:90,publicAssetId:'9'.repeat(24)}
+    frameWidth:192,frameHeight:208,frameCount:8,frameMs:90,publicAssetId:'9'.repeat(24),sourceRoleId:'xingjiuqi'}
   await new LocalActionLibrary(dir).installPublic(sample,alpha)
   tray.menu.find((item)=>item.label === '动作').submenu.find((item)=>item.label === '打开动作库…').click()
   await wait()
   const actionsWindow = windows.findLast((window)=>window.name === 'local-actions.html')
+  const staleId = '95f7ba03-fc47-4507-b3c4-79649224cbed'
+  await new LocalActionLibrary(dir).installPublic({...sample,id:staleId,name:alien.name,sourceRoleId:undefined,publicAssetId:alienId},alpha)
+  assert.deepEqual(Array.from(await handlers.get('pet:actions-list')(actionsWindow.event(),sample.roleId), x=>x.id),[sample.id])
+  await assert.rejects(handlers.get('pet:actions-load')(actionsWindow.event(),sample.roleId,staleId),/不.*当前角色|无法确认/)
+  const crossRolePage = await handlers.get('pet:actions-cloud-list')(actionsWindow.event())
+  assert.equal(crossRolePage.items[0].compatible,false)
+  assert.equal(crossRolePage.items[0].incompatibility,'其他角色')
+  await assert.rejects(handlers.get('pet:actions-cloud-install')(actionsWindow.event(),alienId),/未绑定/)
+  assert.ok((await new LocalActionLibrary(dir).list(sample.roleId)).some(x=>x.id===staleId),'old cache is preserved')
+  const privateLib=new LocalActionLibrary(dir,()=>aid)
+  const unpublished=await privateLib.saveGenerated({id:sample.roleId,frameWidth:192,frameHeight:208},'本机 AI 动作',90,alpha,aid,()=>true)
+  const publish=handlers.get('pet:actions-publish-local')
+  await assert.rejects(publish(pet.event(),sample.roleId,unpublished.id),/账号或角色/)
+  assert.equal(actionPublications,0)
+  const shared=await publish(actionsWindow.event(),sample.roleId,unpublished.id)
+  assert.equal(shared.id,unpublished.id)
+  assert.equal(shared.publicAssetId,'6'.repeat(24))
+  assert.equal(shared.sourceRoleId,unpublished.roleId)
+  assert.equal(friendPreferenceWrites,0,'publishing never enables friend reminders')
+  assert.equal((await publish(actionsWindow.event(),sample.roleId,unpublished.id)).publicAssetId,shared.publicAssetId)
+  assert.equal(actionPublications,1)
+  assert.equal((await new LocalActionLibrary(dir,()=>bid).list(sample.roleId)).some(x=>x.id===shared.id),false)
+  const enabled=await handlers.get('pet:actions-assembly-friends')(actionsWindow.event(),sample.roleId,[{id:'public-action-'+shared.publicAssetId}],0)
+  assert.equal(enabled.ok,true)
+  assert.equal(friendPreferenceWrites,1)
   const beforeAi = windows.length
   listeners.emit('pet:actions-ai-preview', pet.event())
   assert.equal(windows.length, beforeAi, 'other windows cannot open the AI preview')
@@ -306,20 +378,123 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   await wait()
   const aiPreview = windows.findLast((window) => window.name === 'ai-studio.html')
   assert.ok(aiPreview?.isVisible())
-  assert.equal(aiPreview.options.parent, actionsWindow)
-  assert.equal(aiPreview.options.webPreferences.preload, undefined, 'static preview has no app bridge')
+  assert.equal(aiPreview.options.parent, undefined, 'the floating action library is not the native parent')
+  assert.equal(aiPreview.options.alwaysOnTop, false)
+  assert.equal(actionsWindow.isVisible(), false, 'the floating launcher does not cover the workbench')
+  assert.match(aiPreview.options.webPreferences.preload, /ai-studio-preload\.js$/, 'uses a dedicated and limited bridge')
   assert.equal(aiPreview.options.webPreferences.sandbox, true)
   listeners.emit('pet:actions-ai-preview', actionsWindow.event())
   assert.equal(windows.length, beforeAi + 1, 'reopening focuses the existing preview')
   const aiMenu = tray.menu.find((item) => item.label === 'AI 创作…')
   assert.equal(typeof aiMenu?.click, 'function', 'AI creation is a top-level native menu item')
   aiPreview.close()
+  assert.equal(actionsWindow.isVisible(), true, 'closing the workbench restores the action library')
   aiMenu.click()
   await wait()
   const nativeAiPreview = windows.findLast((window) => window.name === 'ai-studio.html')
   assert.notEqual(nativeAiPreview, aiPreview)
   assert.equal(nativeAiPreview.options.parent, undefined, 'native entry does not need the action library')
+  assert.equal(nativeAiPreview.options.alwaysOnTop, false)
   assert.ok(nativeAiPreview.isVisible())
+  const studioModule = requireLocal('./ai-studio')
+  studioModule.callImageProvider = async (_cfg, _signal, ref) => { providerCalls++; return ref && referencePng }
+  studioModule.packAiSheet = async () => alpha
+  const studioRoles = handlers.get('pet:ai-studio-roles')
+  const studioReference = handlers.get('pet:ai-studio-reference')
+  assert.throws(() => studioRoles(pet.event()), /重新打开 AI 创作/)
+  assert.equal(studioRoles(nativeAiPreview.event()).initialRoleId, 'xingjiuqi')
+  assert.ok(studioRoles(nativeAiPreview.event()).roles.some((entry) => entry.id === 'jingjing'))
+  await assert.rejects(studioReference(nativeAiPreview.event(), '../bad'), /角色不可用/)
+  await assert.rejects(studioReference(pet.event(), 'jingjing'), /角色不可用/)
+  const studioPng = await studioReference(nativeAiPreview.event(), 'jingjing')
+  assert.equal(studioPng.id, 'jingjing')
+  assert.equal(studioPng.width, 192)
+  assert.equal(studioPng.height, 208)
+  assert.equal(studioPng.imageUrl, 'data:image/png;base64,'+referencePng.toString('base64'))
+  const studioCall = (action,...args) => handlers.get('pet:ai-studio-'+action)(nativeAiPreview.event(),...args)
+  const nativeDialogCount = dialogCalls.length
+  const config = {base:'https://picture.fixture/v1', model:'fixture-image', key:'fixture secret'.replace(' ','-')}
+  await assert.rejects(handlers.get('pet:ai-studio-settings-save')(pet.event(),config),/重新登录/)
+  let modelCalls = 0
+  studioModule.listAiModels = async (connection) => {
+    modelCalls++
+    assert.deepEqual({...connection}, {base:config.base,key:config.key})
+    return ['fixture-image','other-image']
+  }
+  assert.throws(()=>handlers.get('pet:ai-studio-models')(pet.event(),config),/重新登录/)
+  assert.equal(await studioCall('models',config),null)
+  assert.equal(modelCalls,0,'cancelled model lookup makes no request')
+  confirmStudio = 1
+  assert.deepEqual(await studioCall('models',{base:config.base,key:config.key}),['fixture-image','other-image'])
+  assert.equal(studioCall('settings').hasKey,false,'listing models does not save credentials')
+  confirmStudio = 0
+  assert.equal(await studioCall('settings-save',config),false)
+  assert.equal(studioCall('settings').hasKey,false)
+  confirmStudio = 1
+  assert.equal(await studioCall('settings-save',config),true)
+  assert.equal(studioCall('settings').hasKey,true)
+  assert.equal(studioCall('settings').key,undefined)
+  assert.deepEqual(await studioCall('models',{base:config.base,key:''}),['fixture-image','other-image'])
+  assert.throws(()=>studioCall('models',{base:'https://different.fixture/v1',key:''}),/Key/)
+  assert.equal(modelCalls,2,'saved keys may not be forwarded to a different address')
+  assert.doesNotMatch(fs.readFileSync(path.join(dir,'ai-provider-'+aid+'.json'),'utf8'),/fixture-secret/)
+  confirmStudio = 0
+  const job = {title:'喝奶茶',description:'举起杯子',frames:8,frameMs:130}
+  assert.equal(await studioCall('generate','jingjing',job),undefined)
+  assert.equal(providerCalls,0,'rejecting upload consent must make no request')
+  confirmStudio = 1
+  const aiDraft = await studioCall('generate','jingjing',job)
+  assert.equal(providerCalls,1)
+  assert.equal(aiDraft.frames,8)
+  const aiFile = path.join(dir,'generated.webp')
+  saveReference = () => ({filePath:aiFile})
+  assert.equal(await studioCall('export',aiDraft.id),true)
+  assert.deepEqual(fs.readFileSync(aiFile),alpha)
+  saveReference = undefined
+  confirmStudio = 0
+  assert.equal(await studioCall('import',aiDraft.id),false)
+  assert.equal((await new LocalActionLibrary(dir,()=>aid).list('jingjing')).length,0)
+  confirmStudio = 1
+  assert.equal(await studioCall('import',aiDraft.id),true)
+  assert.equal((await new LocalActionLibrary(dir,()=>aid).list('jingjing'))[0].name,'喝奶茶')
+  assert.equal((await new LocalActionLibrary(dir,()=>bid).list('jingjing')).length,0)
+  confirmStudio = 0
+  const charGenerate=handlers.get('pet:ai-character-generate'), charExport=handlers.get('pet:ai-character-export')
+  const character={name:'栗栗',description:'圆脸小橘虎',useReference:false}
+  let paid=0
+  studioModule.generateAiCharacter=async(_provider,_signal,spec,reference)=>{
+    assert.equal(spec.name,'栗栗'); assert.equal(reference,undefined)
+    paid++;return referencePng
+  }
+  studioModule.prepareCharacterPng=async(bytes,_mime,candidate)=>{
+    assert.equal(candidate,true); assert.deepEqual(bytes,referencePng); return bytes
+  }
+  assert.throws(()=>charGenerate(pet.event(),character),/重新登录/)
+  assert.throws(()=>charGenerate(nativeAiPreview.event(),{...character,useReference:true},'missing'),/重新选择/)
+  assert.equal(await charGenerate(nativeAiPreview.event(),character),undefined)
+  assert.equal(paid,0)
+  confirmStudio=1
+  const candidates=[]
+  for(let i=0;i<4;i++) candidates.push(await charGenerate(nativeAiPreview.event(),character))
+  assert.equal(paid,4)
+  await assert.rejects(charExport(nativeAiPreview.event(),candidates[0].id),/有效候选/)
+  assert.equal(await charExport(nativeAiPreview.event(),candidates[3].id),false)
+  const characterPng=path.join(dir,'character.png')
+  saveReference=()=>({filePath:characterPng})
+  assert.equal(await charExport(nativeAiPreview.event(),candidates[3].id),true)
+  assert.deepEqual(fs.readFileSync(characterPng),referencePng)
+  saveReference=undefined
+  confirmStudio=0
+  assert.equal(await studioCall('settings-clear'),false)
+  assert.equal(studioCall('settings').hasKey,true)
+  confirmStudio = 1
+  assert.equal(await studioCall('settings-clear'),true)
+  assert.equal(studioCall('settings').hasKey,false)
+  confirmStudio = 0
+  assert.ok(studioConfirmations.length >= 7)
+  assert.ok(studioConfirmations.some(x=>x.confirmLabel==='发送并生成' && x.detail.includes('可能计费')))
+  assert.doesNotMatch(JSON.stringify(studioConfirmations), /fixture-secret/)
+  assert.equal(dialogCalls.length,nativeDialogCount,'AI confirmations do not open native message boxes')
   const downloadReference = handlers.get('pet:actions-reference-download')
   const downloadSkill = handlers.get('pet:actions-skill-download')
   assert.throws(() => downloadReference(pet.event(), sample.roleId), /重新打开动作库/)

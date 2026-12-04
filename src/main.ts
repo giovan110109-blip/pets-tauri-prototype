@@ -1,9 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
+import { callImageProvider, generateAiCharacter, listAiModels, packAiSheet, prepareCharacterPng, readAiConnection, readAiProvider, readAiRequest, readCharacterRequest, type AiProvider, type AiRequest } from './ai-studio'
 import { createPetLifecycle, type PetLifecycle } from './pet-lifecycle'
 import { isPhotoRoleFrame, isSocialPose, readSocialPhoto, socialRole, type SocialRecord } from './pet-social-contract'
 import {
-  app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, screen, shell, Tray,
+  app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, screen, shell, Tray,
   type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Point, type Rectangle,
 } from 'electron'
 import { formatTime, getDueReminders, initialPersonalReminderRules, type Notice } from './schedule'
@@ -98,9 +99,36 @@ function start(origin: string, lifecycle: PetLifecycle) {
   const stateFile = join(dataDir, 'state.json')
   const avatars = createChatAvatarCache(join(dataDir, 'chat-avatars'), origin)
   const roles = new RoleLibrary(dataDir, root)
-  const actions = new LocalActionLibrary(dataDir)
+  const actions = new LocalActionLibrary(dataDir, () => session.getAccount()?.id)
   const assemblies = createLocalAssemblies(dataDir)
   const publicAssets = createPublicAssets(origin)
+  const actionRoleChecks = new Map<string, Promise<string | undefined>>()
+  function readActionSource(id: string) {
+    let result = actionRoleChecks.get(id)
+    if (!result) {
+      if (actionRoleChecks.size >= 96) actionRoleChecks.clear()
+      result = publicAssets.manifest(id, 'action').then((asset) => asset.roleId, () => {
+        if (actionRoleChecks.get(id) === result) actionRoleChecks.delete(id)
+        return undefined
+      })
+      actionRoleChecks.set(id, result)
+    }
+    return result
+  }
+  async function belongsToRole(item: LocalActionSummary, roleId: string) {
+    return !item.publicAssetId || (item.sourceRoleId ?? await readActionSource(item.publicAssetId)) === roleId
+  }
+  async function roleActionsList(roleId: string) {
+    const items = await actions.list(roleId)
+    const matches = await Promise.all(items.map((item) => belongsToRole(item, roleId)))
+    return items.filter((_, i) => matches[i])
+  }
+  async function loadRoleAction(roleId: string, id: string) {
+    const item = await actions.load(roleId, id)
+    if (!await belongsToRole(item, roleId)) throw new Error('无法确认该动作属于当前角色，未播放。')
+    return item
+  }
+
   const quickReminderPrefs = createQuickReminderPrefs(dataDir)
   let actionCloudBusy = false
   const official = createOfficialActions(origin, readWebpDimensions)
@@ -259,6 +287,14 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let actionsWindow: BrowserWindow | undefined
   let aiStudioWindow: BrowserWindow | undefined
   let aiStudioOwner: BrowserWindow | undefined
+  let aiStudioInitialRole: string | undefined
+  let aiStudioReferenceBusy = false
+  let aiStudioBusy: AbortController | undefined
+  let aiStudioDraft: { id: string; roleId: string; frameWidth: number; frameHeight: number; spec: AiRequest; bytes: Buffer } | undefined
+  let aiStudioSaving = false
+  let aiCharacterReference: {id: string; bytes: Buffer} | undefined
+  const aiCharacterCandidates = new Map<string,{name: string; bytes: Buffer}>()
+  let aiStudioConfirmation: { owner: BrowserWindow; id: string; finish: (accepted: boolean) => void } | undefined
   let actionsTarget: RoleVisual | undefined
   let menuActions: LocalActionSummary[] = []
   let queuedLocalAction: LocalActionVisual | undefined
@@ -529,7 +565,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
 
   async function refreshActions() {
     const id = role.id, owner = session.getAccount()?.id
-    const entries = owner ? await actions.list(id).catch(() => []) : []
+    const entries = owner ? await roleActionsList(id).catch(() => []) : []
     if (role.id !== id || session.getAccount()?.id !== owner || quitting) return
     let equipped = new Set<string>()
     if (owner) {
@@ -558,9 +594,9 @@ function start(origin: string, lifecycle: PetLifecycle) {
     window.once('ready-to-show', () => window.show())
     window.on('closed', () => {
       if (actionsWindow === window) {
-        if (aiStudioOwner === window) aiStudioWindow?.close()
         actionsWindow = undefined
         actionsTarget = undefined
+        if (aiStudioOwner === window) aiStudioWindow?.close()
       }
     })
     void window.loadFile(join(root, 'ui', 'local-actions.html'), {
@@ -580,21 +616,50 @@ function start(origin: string, lifecycle: PetLifecycle) {
     const width = Math.min(1120, Math.max(320, area.width - 32))
     const height = Math.min(870, Math.max(400, area.height - 32))
     const window = new BrowserWindow({
-      icon, title: '醒酒器 · AI 创作预览', ...(owner ? { parent: owner } : {}), show: false, backgroundColor: '#f2eae0',
+      // A floating action library must not become the native parent of the workbench.
+      icon, title: '醒酒器 · AI 创作', alwaysOnTop: false, show: false, backgroundColor: '#f2eae0',
       width, height, minWidth: Math.min(width, 440), minHeight: Math.min(height, 400),
       x: area.x + Math.max(0, Math.round((area.width - width) / 2)),
       y: area.y + Math.max(0, Math.round((area.height - height) / 2)),
-      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, partition: 'pets-ai-studio-preview' },
+      webPreferences: {
+        preload: join(__dirname, 'ai-studio-preload.js'),
+        contextIsolation: true, sandbox: true, nodeIntegration: false, partition: 'pets-ai-studio-preview',
+      },
     })
     aiStudioWindow = window
     aiStudioOwner = owner
+    aiStudioInitialRole = (owner ? actionsTarget?.id : undefined) ?? role.id
     window.webContents.on('will-navigate', (event) => event.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    const cancelConfirmation = () => {
+      if (aiStudioConfirmation?.owner === window) aiStudioConfirmation.finish(false)
+    }
+    window.webContents.on('did-start-loading', cancelConfirmation)
+    window.webContents.on('render-process-gone', cancelConfirmation)
+    window.once('closed', cancelConfirmation)
+    let restoreOwner = false
     window.once('ready-to-show', () => {
-      if (aiStudioWindow === window && !window.isDestroyed()) window.show()
+      if (aiStudioWindow !== window || window.isDestroyed()) return
+      // While editing, don't let the floating launcher cover the regular window.
+      if (owner && !owner.isDestroyed() && owner.isVisible()) {
+        restoreOwner = true
+        owner.hide()
+      }
+      window.show()
     })
     window.on('closed', () => {
-      if (aiStudioWindow === window) { aiStudioWindow = undefined; aiStudioOwner = undefined }
+      if (aiStudioWindow === window) {
+        aiStudioWindow = undefined
+        aiStudioOwner = undefined
+        aiStudioInitialRole = undefined
+        aiStudioBusy?.abort()
+        aiStudioDraft = undefined
+        aiCharacterReference = undefined
+        aiCharacterCandidates.clear()
+        if (restoreOwner && owner && actionsWindow === owner && !owner.isDestroyed() && !quitting && session.getAccount()) {
+          owner.showInactive()
+        }
+      }
     })
     void window.loadFile(join(root, 'ui', 'ai-studio.html')).catch(() => {
       if (!window.isDestroyed()) window.destroy()
@@ -606,7 +671,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (!accountId) return
     const idOfRole = role.id
     try {
-      const visual = await actions.load(idOfRole, id)
+      const visual = await loadRoleAction(idOfRole, id)
       if (session.getAccount()?.id !== accountId || role.id !== idOfRole || quitting || !visual) return
       queuedLocalAction = visual
       showNext()
@@ -650,7 +715,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     let entries: LocalActionSummary[] = []
     try {
       const enabled = new Set(assemblies.read(owner, selected).filter((item) => item.forTimer).map((item) => item.id))
-      if (enabled.size) entries = (await actions.list(selected)).filter((item) => enabled.has(item.id))
+      if (enabled.size) entries = (await roleActionsList(selected)).filter((item) => enabled.has(item.id))
     } catch { /* 动作索引损坏也不影响原定时设置。 */ }
     if (!isPersonalReminderWindow(event) || owner !== accountId || selected !== role.id)
       return { ok: false, message: '账号或角色已变，请重试。' }
@@ -803,7 +868,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     const localAction = notice.reminder.localAction
     if (localAction) {
       if (!owner || role.id !== localAction.roleId || !assemblies.forTimer(owner, role.id, localAction.id)) return
-      void actions.load(role.id, localAction.id).then((visual) => {
+      void loadRoleAction(role.id, localAction.id).then((visual) => {
         if (visible() && assemblies.forTimer(owner, selected.id, localAction.id)) pet.webContents.send('pet:local-action', visual)
       }).catch(() => {})
       return
@@ -824,7 +889,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       if (ref?.assetId) {
         try {
           const item = await publicAssets.manifest(ref.assetId, 'action')
-          if (item.frameWidth !== (selected.cellWidth ?? 192) || item.frameHeight !== (selected.cellHeight ?? 208) ||
+          if (item.roleId !== selected.id || item.frameWidth !== (selected.cellWidth ?? 192) || item.frameHeight !== (selected.cellHeight ?? 208) ||
               !item.frameCount || !item.frameMs) return
           const data = (await publicAssets.download(item)).get('sheet.webp')
           if (!data || inspectActionSheet(data, item.frameWidth, item.frameHeight) !== item.frameCount) return
@@ -1057,7 +1122,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (!fromWindow(event, pet) || roleId !== role.id || typeof id !== 'string' || !canPlayIdleAction() ||
         !menuActions.some((item) => item.roleId === roleId && !item.publicAssetId && item.id === id)) return
     const selected = role
-    const visual = await actions.load(selected.id, id).catch(() => undefined)
+    const visual = await loadRoleAction(selected.id, id).catch(() => undefined)
     if (role === selected && canPlayIdleAction()) return visual
   })
 
@@ -1106,6 +1171,275 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return publicAssets.roleThumbnail(id)
   })
 
+  async function withAiCanvas<T>(work: (run: (code: string) => Promise<unknown>) => Promise<T>): Promise<T> {
+    const worker = new BrowserWindow({
+      show: false, skipTaskbar: true,
+      webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+    })
+    worker.webContents.on('will-navigate', (navigation) => navigation.preventDefault())
+    worker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('生成参考图超时，请重试。')), 8_000)
+      })
+      const page = 'data:text/html;charset=utf-8,' + encodeURIComponent(
+        '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:">')
+      return await Promise.race([deadline, (async () => {
+        await worker.loadURL(page)
+        return work((code) => worker.webContents.executeJavaScript(code))
+      })()])
+    } finally {
+      clearTimeout(timer)
+      if (!worker.isDestroyed()) worker.destroy()
+    }
+  }
+
+  function renderRoleReferencePng(frame: ReturnType<typeof roleReferenceFrame>, bytes: Buffer) {
+    return withAiCanvas((run) => encodeRoleReference(frame, bytes, run))
+  }
+
+  function studioContext(event: IpcMainInvokeEvent) {
+    const window = aiStudioWindow, account = session.getAccount(), token = session.getToken()
+    if (!window || !account || !token || !fromWindow(event, window) || quitting) throw new Error('请重新登录后打开 AI 创作。')
+    return { window, account, authorized: () => !quitting && window === aiStudioWindow &&
+      fromWindow(event, window) && session.getToken() === token }
+  }
+  function confirmInStudio(owner: BrowserWindow, details: {
+    title: string; message: string; detail?: string; confirmLabel: string; destructive?: boolean
+  }, signal?: AbortSignal): Promise<boolean> {
+    if (owner.isDestroyed() || signal?.aborted || owner !== aiStudioWindow) return Promise.resolve(false)
+    if (aiStudioConfirmation) throw new Error('请先处理当前确认。')
+    return new Promise<boolean>((resolve) => {
+      const id = crypto.randomUUID()
+      const cancel = () => finish(false)
+      const finish = (accepted: boolean) => {
+        if (aiStudioConfirmation?.id !== id) return
+        aiStudioConfirmation = undefined
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
+        if (!owner.isDestroyed() && !owner.webContents.isDestroyed()) {
+          try { owner.webContents.send('pet:ai-studio-confirmation-dismiss', id) } catch { /* window closed */ }
+        }
+        resolve(accepted)
+      }
+      const timer = setTimeout(cancel, 120_000)
+      aiStudioConfirmation = {owner, id, finish}
+      signal?.addEventListener('abort', cancel, {once:true})
+      try { owner.webContents.send('pet:ai-studio-confirmation', {id, ...details}) }
+      catch { finish(false) }
+    })
+  }
+  ipcMain.on('pet:ai-studio-confirmation-reply', (event, id: unknown, accepted: unknown) => {
+    const pending = aiStudioConfirmation
+    if (!pending || pending.id !== id || !fromWindow(event, pending.owner)) return
+    pending.finish(accepted === true && !quitting && Boolean(session.getToken()))
+  })
+  function studioProviderFile(id: string) {
+    if (!/^[a-f0-9]{24}$/.test(id)) throw new Error('账号无效。')
+    return join(dataDir, 'ai-provider-' + id + '.json')
+  }
+  function studioCanEncrypt() {
+    return safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text')
+  }
+  function studioReadProvider(id: string): AiProvider | undefined {
+    try {
+      const file = JSON.parse(readFileSync(studioProviderFile(id), 'utf8'))
+      if (!studioCanEncrypt() || typeof file.encryptedKey !== 'string' || file.encryptedKey.length > 4096) return
+      return readAiProvider(file, safeStorage.decryptString(Buffer.from(file.encryptedKey,'base64')))
+    } catch { return undefined }
+  }
+  ipcMain.handle('pet:ai-studio-settings', (event) => {
+    const {account} = studioContext(event)
+    const provider = studioReadProvider(account.id)
+    return provider ? {base:provider.base, model:provider.model, hasKey:true} : {base:'',model:'',hasKey:false}
+  })
+  ipcMain.handle('pet:ai-studio-settings-save', async (event, value: unknown) => {
+    const {account, window, authorized} = studioContext(event)
+    if (aiStudioBusy) throw new Error('请等当前请求结束。')
+    const old = studioReadProvider(account.id)
+    const v = value as Partial<AiProvider> | null
+    const key = v?.key === '' && old?.base === v.base?.trim().replace(/\/+$/,'') ? old?.key : v?.key
+    const next = readAiProvider(v,key)
+    if (!studioCanEncrypt()) throw new Error('系统安全存储不可用，未保存 Key。')
+    if (next.base !== old?.base) {
+      const accepted = await confirmInStudio(window, {title:'确认 AI 服务地址',
+        message:'保存后，桌宠会用此 API Key 连接下列服务。', detail:next.base, confirmLabel:'保存配置'})
+      if (!accepted || !authorized() || aiStudioBusy) return false
+    }
+    const path = studioProviderFile(account.id), tmp = path + '-' + crypto.randomUUID()
+    try {
+      writeFileSync(tmp, JSON.stringify({base:next.base,model:next.model,encryptedKey:safeStorage.encryptString(next.key).toString('base64')}),
+        {flag:'wx', mode:0o600})
+      renameSync(tmp,path)
+    } catch { throw new Error('AI 设置未能保存。') }
+    finally { try { rmSync(tmp,{force:true}) } catch { /* preserve original error */ } }
+    return true
+  })
+  ipcMain.handle('pet:ai-studio-settings-clear', async (event) => {
+    const {account, window, authorized} = studioContext(event)
+    if (aiStudioBusy || aiStudioSaving) throw new Error('请等当前请求结束。')
+    const accepted = await confirmInStudio(window, {title:'清除 AI 设置',
+      message:'移除当前账号在这台电脑上保存的地址、模型和 API Key？已导入的动作不受影响。',
+      confirmLabel:'清除设置', destructive:true})
+    if (!accepted || !authorized() || aiStudioBusy || aiStudioSaving) return false
+    try { rmSync(studioProviderFile(account.id),{force:true}) } catch { throw new Error('未能清除 AI 设置。') }
+    return true
+  })
+  async function studioRun<T>(ms: number, work: (signal: AbortSignal) => Promise<T>) {
+    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation) throw new Error('另一个创作操作正在进行。')
+    const controller = new AbortController()
+    aiStudioBusy = controller
+    const timeout = setTimeout(() => controller.abort(), ms)
+    try { return await work(controller.signal) }
+    finally { clearTimeout(timeout); if (aiStudioBusy === controller) aiStudioBusy = undefined }
+  }
+  ipcMain.handle('pet:ai-studio-models', (event, value: unknown) => {
+    const {account, window, authorized} = studioContext(event)
+    const v = value as Partial<AiProvider> | null
+    const old = studioReadProvider(account.id)
+    const key = v?.key === '' && typeof v.base === 'string' && old?.base === v.base.trim().replace(/\/+$/,'') ? old?.key : v?.key
+    const connection = readAiConnection(v?.base, key)
+    return (async () => {
+      if (connection.base !== old?.base || connection.key !== old?.key) {
+        const accepted = await confirmInStudio(window, {title:'获取模型列表',
+          message:'向下列服务发送 API Key 以读取模型列表？', detail:connection.base, confirmLabel:'获取模型'})
+        if (!accepted || !authorized()) return null
+      }
+      return studioRun(15_000, async (signal) => {
+        const models = await listAiModels(connection, signal, undefined, app.isPackaged ? undefined
+          : details => console.info('[AI 创作][GET /models] 响应', JSON.stringify(details)))
+        return authorized() ? models : null
+      })
+    })()
+  })
+  ipcMain.handle('pet:ai-studio-test', (event) => {
+    const {account, authorized} = studioContext(event)
+    const provider = studioReadProvider(account.id)
+    if (!provider) throw new Error('请先保存 AI 服务设置。')
+    return studioRun(15_000, async (signal) => {
+      await callImageProvider(provider,signal)
+      return authorized()
+    })
+  })
+  ipcMain.handle('pet:ai-studio-cancel', (event) => { studioContext(event); aiStudioBusy?.abort() })
+  ipcMain.handle('pet:ai-studio-generate', (event, id: unknown, value: unknown) => {
+    const {window, account, authorized} = studioContext(event)
+    if (typeof id !== 'string' || !roles.list(account, role.id).some(item=>item.id===id))
+      throw new Error('角色不可用，请重新选择。')
+    const provider = studioReadProvider(account.id)
+    if (!provider) throw new Error('请先在 AI 设置里保存服务地址、模型和 Key。')
+    const spec = readAiRequest(value), visual = roles.candidate(id), frame = roleReferenceFrame(visual)
+    return studioRun(240_000, async (signal) => {
+      const accepted = await confirmInStudio(window, {title:'确认调用 AI 服务',
+        message:'把「'+visual.displayName+'」的待机参考图和动作描述发送给图片服务？',
+        detail:provider.base + '\n模型：' + provider.model + '\n本次生成可能计费，不会自动重试或公开。',
+        confirmLabel:'发送并生成'}, signal)
+      if (!accepted || !authorized() || signal.aborted) return
+      const src = await localRoleReferenceSheet(root,visual,frame)
+      const ref = await renderRoleReferencePng(frame,src)
+      if (!authorized() || signal.aborted) return
+      const png = await callImageProvider(provider,signal,ref,spec)
+      if (!png || !authorized() || signal.aborted) return
+      const bytes = await withAiCanvas(run=>packAiSheet(png,frame.width,frame.height,spec.frames,run))
+      if (!authorized() || signal.aborted) return
+      if (inspectActionSheet(bytes,frame.width,frame.height) !== spec.frames) throw new Error('生成帧数与所选设置不符。')
+      const draft = {id:crypto.randomUUID(),roleId:id,frameWidth:frame.width,frameHeight:frame.height,spec,bytes}
+      aiStudioDraft = draft
+      return {id:draft.id,roleId:id,width:frame.width,height:frame.height,frames:spec.frames,frameMs:spec.frameMs,
+        imageUrl:'data:image/webp;base64,'+bytes.toString('base64')}
+    })
+  })
+  ipcMain.handle('pet:ai-character-pick', async (event) => {
+    const {window, authorized} = studioContext(event)
+    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation) throw new Error('另一个创作操作正在进行。')
+    aiStudioSaving = true
+    try {
+      const picked = await dialog.showOpenDialog(window, {title:'选择角色参考图',
+        properties:['openFile'], filters:[{name:'PNG、JPG 或 WebP 图片',extensions:['png','jpg','jpeg','webp']}]})
+      const file = picked.filePaths[0]
+      if (picked.canceled || !file || !authorized()) return
+      const {bytes,mime} = await readProfileAvatar(file)
+      const clean = await withAiCanvas(run=>prepareCharacterPng(bytes,mime,false,run))
+      if (!authorized()) return
+      const id = crypto.randomUUID()
+      aiCharacterReference = {id,bytes:clean}
+      return {id,imageUrl:'data:image/png;base64,'+clean.toString('base64')}
+    } finally { aiStudioSaving = false }
+  })
+  ipcMain.handle('pet:ai-character-generate', (event, value: unknown, referenceId: unknown) => {
+    const {window, account, authorized} = studioContext(event)
+    const provider = studioReadProvider(account.id)
+    if (!provider) throw new Error('请先保存 AI 服务地址、图片模型和 API Key。')
+    const spec = readCharacterRequest(value)
+    const reference = spec.useReference ? aiCharacterReference : undefined
+    if (spec.useReference && (!reference || reference.id !== referenceId)) throw new Error('请重新选择角色参考图。')
+    return studioRun(240_000, async (signal) => {
+      const accepted = await confirmInStudio(window,{title:'生成角色候选',
+        message:reference ? '把参考图和角色描述发送给下列图片服务？' : '把角色描述发送给下列图片服务？',
+        detail:provider.base+'\n模型：'+provider.model+'\n本次只生成一个候选，可能计费，不会自动重试或公开。',
+        confirmLabel:'发送并生成'},signal)
+      if (!accepted || !authorized() || signal.aborted) return
+      const raw = await generateAiCharacter(provider,signal,spec,reference?.bytes)
+      if (!authorized() || signal.aborted) return
+      const bytes = await withAiCanvas(run=>prepareCharacterPng(raw,'image/png',true,run))
+      if (!authorized() || signal.aborted) return
+      const id = crypto.randomUUID()
+      aiCharacterCandidates.set(id,{name:spec.name,bytes})
+      while (aiCharacterCandidates.size>3) aiCharacterCandidates.delete(aiCharacterCandidates.keys().next().value!)
+      return {id,name:spec.name,imageUrl:'data:image/png;base64,'+bytes.toString('base64')}
+    })
+  })
+  ipcMain.handle('pet:ai-character-export', async (event, id: unknown) => {
+    const {window, authorized} = studioContext(event)
+    const candidate = typeof id==='string' ? aiCharacterCandidates.get(id) : undefined
+    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation || !candidate) throw new Error('未选定有效候选，或另一个操作正在进行。')
+    aiStudioSaving = true
+    try {
+      const name = candidate.name.replace(/[<>:"/\\|?*]/g,'_').replace(/[. ]+$/,'') || '桌宠定稿'
+      const picked = await dialog.showSaveDialog(window,{title:'保存角色定稿',defaultPath:name+'-定稿.png',filters:[{name:'透明 PNG',extensions:['png']}]})
+      if (picked.canceled || !picked.filePath || !authorized()) return false
+      const tmp = join(dirname(picked.filePath),'.pet-character-'+crypto.randomUUID())
+      try { writeFileSync(tmp,candidate.bytes,{flag:'wx',mode:0o600});renameSync(tmp,picked.filePath) }
+      catch { throw new Error('未能保存定稿，请换个位置重试。') }
+      finally { try { rmSync(tmp,{force:true}) } catch { /* preserve original error */ } }
+      return true
+    } finally { aiStudioSaving = false }
+  })
+  async function studioFinish(event: IpcMainInvokeEvent, id: unknown, exporting: boolean) {
+    const {window, account, authorized} = studioContext(event)
+    const draft = aiStudioDraft
+    if (aiStudioSaving || aiStudioBusy || !draft || draft.id !== id || !roles.list(account,role.id).some(item=>item.id===draft.roleId))
+      throw new Error('动作预览已失效，或另一个操作正在进行。')
+    const visual = roles.candidate(draft.roleId), reference = roleReferenceFrame(visual)
+    if (reference.width !== draft.frameWidth || reference.height !== draft.frameHeight) throw new Error('角色尺寸已改变，请重新生成。')
+    aiStudioSaving = true
+    try {
+      if (exporting) {
+        const defaultPath = draft.spec.title.replace(/[<>:"/\|?*]/g,'_').replace(/[. ]+$/,'') || '桌宠动作'
+        const result = await dialog.showSaveDialog(window, {title:'导出本机动作',defaultPath:defaultPath+'.webp',
+          filters:[{name:'WebP 图集',extensions:['webp']}]})
+        if (result.canceled || !result.filePath || !authorized() || aiStudioDraft !== draft) return false
+        const tmp = join(dirname(result.filePath),'.pet-ai-export-'+crypto.randomUUID())
+        try { writeFileSync(tmp,draft.bytes,{flag:'wx',mode:0o600}); renameSync(tmp,result.filePath) }
+        catch { throw new Error('导出失败，请换个位置重试。') }
+        finally { try { rmSync(tmp,{force:true}) } catch { /* preserve original error */ } }
+      } else {
+        const accepted = await confirmInStudio(window, {title:'确认导入本机动作',
+          message:'把「'+draft.spec.title+'」保存到 '+visual.displayName+' 的动作库？',
+          detail:'仅当前账号、当前电脑可见，不会公开。', confirmLabel:'导入本机'})
+        if (!accepted || !authorized() || aiStudioDraft !== draft) return false
+        await actions.saveGenerated({id:draft.roleId,frameWidth:draft.frameWidth,frameHeight:draft.frameHeight},
+          draft.spec.title,draft.spec.frameMs,draft.bytes,account.id,authorized)
+        if (aiStudioDraft === draft) aiStudioDraft = undefined
+        await refreshActions()
+      }
+      return true
+    } finally { aiStudioSaving = false }
+  }
+  ipcMain.handle('pet:ai-studio-export', (event,id: unknown) => studioFinish(event,id,true))
+  ipcMain.handle('pet:ai-studio-import', (event,id: unknown) => studioFinish(event,id,false))
+
   let roleReferenceBusy = false
   async function downloadRoleReference(
     owner: BrowserWindow, source: { local: RoleVisual } | { publicId: string }, stillAuthorized: () => boolean,
@@ -1132,28 +1466,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       }
       if (!bytes) throw new Error('找不到角色待机图集。')
       if (!stillAuthorized()) return { canceled: true }
-      const worker = new BrowserWindow({
-        show: false, skipTaskbar: true,
-        webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
-      })
-      worker.webContents.on('will-navigate', (navigation) => navigation.preventDefault())
-      worker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let png: Buffer
-      try {
-        const deadline = new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('生成参考图超时，请重试。')), 8_000)
-        })
-        const page = 'data:text/html;charset=utf-8,' + encodeURIComponent(
-          '<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:">')
-        png = await Promise.race([deadline, (async () => {
-          await worker.loadURL(page)
-          return encodeRoleReference(frame, bytes!, (code) => worker.webContents.executeJavaScript(code))
-        })()])
-      } finally {
-        clearTimeout(timer)
-        if (!worker.isDestroyed()) worker.destroy()
-      }
+      const png = await renderRoleReferencePng(frame, bytes)
       if (!stillAuthorized()) return { canceled: true }
       const dest = await dialog.showSaveDialog(owner, {
         title: '保存角色参考图', defaultPath: roleReferenceName(visual.displayName, frame),
@@ -1169,6 +1482,31 @@ function start(origin: string, lifecycle: PetLifecycle) {
       return { canceled: false }
     } finally { roleReferenceBusy = false }
   }
+
+  ipcMain.handle('pet:ai-studio-roles', (event) => {
+    const account = session.getAccount()
+    if (quitting || !account || !fromWindow(event, aiStudioWindow)) throw new Error('请重新打开 AI 创作。')
+    const available = roles.list(account, role.id)
+    const initialRoleId = available.some((item) => item.id === aiStudioInitialRole) ? aiStudioInitialRole : role.id
+    return { initialRoleId, roles: available }
+  })
+  ipcMain.handle('pet:ai-studio-reference', async (event, id: unknown) => {
+    const window = aiStudioWindow
+    const account = session.getAccount()
+    if (quitting || !account || !fromWindow(event, window) || typeof id !== 'string' ||
+        !roles.list(account, role.id).some((item) => item.id === id)) throw new Error('角色不可用，请重新选择。')
+    if (aiStudioReferenceBusy) throw new Error('正在读取参考图，请稍后重试。')
+    aiStudioReferenceBusy = true
+    try {
+      const visual = roles.candidate(id)
+      const frame = roleReferenceFrame(visual)
+      const bytes = await localRoleReferenceSheet(root, visual, frame)
+      const png = await renderRoleReferencePng(frame, bytes)
+      if (quitting || window !== aiStudioWindow || !fromWindow(event, window) || account.id !== session.getAccount()?.id)
+        throw new Error('账号或窗口已切换，请重试。')
+      return { id, width: frame.width, height: frame.height, imageUrl: 'data:image/png;base64,' + png.toString('base64') }
+    } finally { aiStudioReferenceBusy = false }
+  })
 
   ipcMain.handle('pet:roles-reference-download', (event, source: unknown, id: unknown) => {
     const owner = rolePicker
@@ -1239,7 +1577,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return target.assetUrls?.[target.motions[motion].sheet]
   })
   ipcMain.handle('pet:actions-list', (event, id: unknown) =>
-    fromWindow(event, actionsWindow) && actionsTarget && id === actionsTarget.id ? actions.list(actionsTarget.id) : [])
+    fromWindow(event, actionsWindow) && actionsTarget && id === actionsTarget.id ? roleActionsList(actionsTarget.id) : [])
   function assemblyContext(event: IpcMainInvokeEvent, id: unknown) {
     const owner = session.getAccount()?.id, token = session.getToken(), target = actionsTarget
     if (!fromWindow(event, actionsWindow) || !owner || !token || !target || target.id !== id || quitting)
@@ -1269,7 +1607,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   ipcMain.handle('pet:actions-assembly-local', async (event, id: unknown, actionId: unknown, forTimer: unknown) => {
     const { owner, token, target } = assemblyContext(event, id)
     if (!localActionId(actionId) || !(forTimer === null || typeof forTimer === 'boolean')) throw new Error('装配参数无效')
-    if (forTimer !== null) await actions.load(target.id, actionId)
+    if (forTimer !== null) await loadRoleAction(target.id, actionId)
     if (token !== assemblyContext(event, id).token) throw new Error('账号已切换')
     const items = assemblies.set(owner, target.id, actionId, forTimer)
     void refreshActions()
@@ -1289,7 +1627,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     const { token, target } = assemblyContext(event, id)
     if (!localActionId(actionId) || role.id !== target.id || !pet.isVisible() || pet.isDestroyed())
       throw new Error('请先在桌面启用并显示这个角色')
-    const visual = await actions.load(target.id, actionId)
+    const visual = await loadRoleAction(target.id, actionId)
     if (token !== assemblyContext(event, id).token || role.id !== target.id || !pet.isVisible() || pet.isDestroyed())
       throw new Error('角色已切换或隐藏，未试播')
     if (active || incomingAction || drag) throw new Error('桌宠正忙，请稍后再试')
@@ -1305,31 +1643,34 @@ function start(origin: string, lifecycle: PetLifecycle) {
       return actions.stage({ id: target.id, frameWidth: target.cellWidth ?? 192, frameHeight: target.cellHeight ?? 208 }, choice.filePaths[0])
     }
   })
-  async function cachePublicAction(target: RoleVisual, entry: Awaited<ReturnType<typeof publicAssets.manifest>>) {
+  async function cachePublicAction(target: RoleVisual, entry: Awaited<ReturnType<typeof publicAssets.manifest>>, justPublished = false) {
+    if (entry.roleId !== target.id && !(justPublished && entry.roleId === 'unbound' && roleAssemblyKey(target.id) === 'local-custom'))
+      throw new Error('该动作未绑定到当前角色，请选择对应的角色。')
     if (entry.frameWidth !== (target.cellWidth ?? 192) || entry.frameHeight !== (target.cellHeight ?? 208) ||
         !entry.frameCount || !entry.frameMs) throw new Error('该动作帧尺寸与当前角色不兼容')
     const id = publicActionLocalId(entry.id)
     const found = (await actions.list(target.id)).find((action) => action.id === id)
-    if (found?.publicAssetId === entry.id) {
-      await actions.load(target.id, id)
+    if (found?.publicAssetId === entry.id && found.sourceRoleId === target.id) {
+      await loadRoleAction(target.id, id)
       return found
     }
     const data = await publicAssets.download(entry)
     return actions.installPublic({
       id, roleId: target.id, name: entry.name, frameWidth: entry.frameWidth, frameHeight: entry.frameHeight,
-      frameCount: entry.frameCount, frameMs: entry.frameMs, publicAssetId: entry.id,
+      frameCount: entry.frameCount, frameMs: entry.frameMs, publicAssetId: entry.id, sourceRoleId: target.id,
     }, data.get('sheet.webp')!)
   }
   ipcMain.handle('pet:actions-cloud-list', async (event, before: unknown) => {
     const target = actionsTarget
     if (!fromWindow(event, actionsWindow) || !target ||
         (before !== undefined && typeof before !== 'string')) throw new Error('无效的公开动作请求')
-    const [page, local] = await Promise.all([publicAssets.list('action', before), actions.list(target.id)])
+    const [page, local] = await Promise.all([publicAssets.list('action', before), roleActionsList(target.id)])
     const cache = new Set(local.map((item) => item.id))
     return { ...page, items: page.items.map((item) => {
       const localId = publicActionLocalId(item.id)
       return { ...item, cachedId: cache.has(localId) ? localId : undefined,
-        compatible: item.frameWidth === (target.cellWidth ?? 192) && item.frameHeight === (target.cellHeight ?? 208) }
+        compatible: item.roleId === target.id && item.frameWidth === (target.cellWidth ?? 192) && item.frameHeight === (target.cellHeight ?? 208),
+        ...(item.roleId !== target.id ? { incompatibility: item.roleId === 'unbound' ? '未绑定角色' : '其他角色' } : {}) }
     }) }
   })
   ipcMain.handle('pet:actions-cloud-install', async (event, id: unknown) => {
@@ -1341,6 +1682,31 @@ function start(origin: string, lifecycle: PetLifecycle) {
       await refreshActions()
       return entry
     } finally { actionCloudBusy = false }
+  })
+  ipcMain.handle('pet:actions-publish-local', async (event, roleId: unknown, id: unknown) => {
+    const {owner,token,target}=assemblyContext(event,roleId)
+    const window=actionsWindow
+    const authorized=()=>!quitting && fromWindow(event,window) && actionsWindow===window && actionsTarget===target &&
+      session.getAccount()?.id===owner && session.getToken()===token
+    if (!localActionId(id) || actionCloudBusy || roleAssemblyKey(target.id)==='local-custom')
+      throw new Error('请选用可同步的角色后再公开动作。')
+    actionCloudBusy=true
+    try {
+      const item=await loadRoleAction(target.id,id)
+      if (!authorized()) throw new Error('账号或角色已切换。')
+      const {imageUrl, ...summary}=item
+      if (summary.publicAssetId) return summary
+      const bytes=Buffer.from(imageUrl.slice('data:image/webp;base64,'.length),'base64')
+      const {name,frameWidth,frameHeight,frameMs}=summary
+      const metadata={kind:'action' as const,roleId:target.id,name,frameWidth,frameHeight,frameMs}
+      const published=await publicAssets.publish(token,metadata,new Map([['sheet.webp',bytes]]))
+      if (published.roleId!==target.id) throw new Error('服务端返回的动作不属于此角色，未绑定。')
+      try {
+        const updated=await actions.linkPublicAsset(target.id,id,published.id,authorized)
+        void refreshActions()
+        return updated
+      } catch { throw new Error('动作已公开，但未更新本机关联。请在动作库重试，不会自动给好友开放。') }
+    } finally { actionCloudBusy=false }
   })
   ipcMain.handle('pet:actions-save', async (event, roleId: unknown, draftId: unknown, name: unknown, frameMs: unknown) => {
     const target = actionsTarget
@@ -1355,7 +1721,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       const metadata = { ...draft, roleId: publishedRole, kind: 'action' as const }
       const result = await publicAssets.publish(token, metadata, new Map([['sheet.webp', bytes]]))
       try {
-        const entry = await cachePublicAction(target, result)
+        const entry = await cachePublicAction(target, result, true)
         await refreshActions()
         return entry
       } catch { throw new Error('动作已公开，但本地缓存未完成；可从公开动作库重新下载。') }
@@ -1363,7 +1729,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   })
   ipcMain.handle('pet:actions-load', (event, roleId: unknown, id: unknown) => {
     if (!fromWindow(event, actionsWindow) || !actionsTarget || roleId !== actionsTarget.id || typeof id !== 'string') return
-    return actions.load(actionsTarget.id, id)
+    return loadRoleAction(actionsTarget.id, id)
   })
 
   ipcMain.on('pet:account-close', (event) => {
@@ -1751,8 +2117,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
         !Array.isArray(mentionIds) || mentionIds.length < 1 || mentionIds.length > 5 ||
         mentionIds.some((id) => typeof id !== 'string' || !/^[a-f0-9]{24}$/.test(id) || id === ownId) ||
         new Set(mentionIds).size !== mentionIds.length)) return invalidChatRequest
+    // Keep the validated action identity on the wire; text alone is a different, generic reminder.
     const result = await chat.send({ clientId: value.clientId, kind: value.kind, text: value.text, preset: value.preset,
-      conversationId, ...(mentionIds ? { mentionIds } : {}) })
+      conversationId, ...(value.kind === 'reminder' && value.reminderId !== undefined
+        ? { reminderId: value.reminderId, reminderRole: value.reminderRole } : {}),
+      ...(mentionIds ? { mentionIds } : {}) })
     return result
   })
 

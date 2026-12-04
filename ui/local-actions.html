@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>动作库 · 醒酒器桌宠</title>
   <link rel="stylesheet" href="local-actions.css">
+  <link rel="stylesheet" href="pet-select.css">
   <script defer src="pet-motion-data.js"></script>
   <script defer src="local-actions.js"></script>
 </head>
@@ -18,7 +19,7 @@
   </header>
   <main>
     <div class="toolbar">
-      <select id="roles" aria-label="选择角色" disabled></select>
+      <select id="roles" class="pet-select" aria-label="选择角色" disabled></select>
       <button id="pick" class="accent-soft" type="button"><span aria-hidden="true">＋</span> 导入动作</button>
     </div>
     <div class="creation-tools" role="group" aria-label="制作角色表情">
@@ -57,6 +58,7 @@
           <label><input id="assembly-timer" type="checkbox"> 用在我的定时提醒</label>
         </div>
         <div class="actions">
+          <button id="assembly-publish" type="button" hidden>公开此动作</button>
           <button id="assembly-remove" type="button" hidden>移除装配</button>
           <button id="assembly-save" type="submit" class="accent-solid">装配到当前角色</button>
         </div>
@@ -89,5 +91,10 @@
     </section>
   </main>
   </div>
+  <dialog id="publish-action-confirm" aria-labelledby="publish-action-title" aria-describedby="publish-action-detail">
+    <h2 id="publish-action-title">公开此动作</h2>
+    <p id="publish-action-detail"></p>
+    <form method="dialog"><button type="submit" value="cancel" autofocus>取消</button><button class="accent-solid" type="submit" value="publish">确认公开</button></form>
+  </dialog>
 </body>
 </html>

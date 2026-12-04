@@ -1249,12 +1249,17 @@ function renderQuickSelection() {
   const focused = presetOptions.contains(document.activeElement) ? document.activeElement.dataset.preset : undefined
   const catalog = roleReminderCatalog
   const modern = friends?.roleReminderVersion === 2
-  const choices = modern
-    ? (catalog?.roleKey ? [...catalog.motions, ...catalog.extensions].sort((a, b) => a.order - b.order)
-      .map(({id, label, text}) => ({id, title: label, text})) : [])
+  const roleChoices = modern && catalog?.roleKey
+    ? [...catalog.motions, ...catalog.extensions].sort((a, b) => a.order - b.order)
+      .map(({id, label, text}) => ({id, title: label, text}))
+    : []
+  const personalSupported = friends?.personalReminderVersion === 1
+  // A successful but empty role catalog should still allow the original text reminders.
+  // Never attach an action or a role ID when falling back.
+  const basicOnly = modern && Boolean(catalog) && !roleChoices.length && personalSupported
+  const choices = modern ? (basicOnly ? defaultQuickPrefs() : roleChoices)
     : quickPreference.filter((row) => row.enabled && !roleReminderId(row.id))
   quickSettings.textContent = modern ? '管理我的动作' : '提醒设置'
-  const personalSupported = friends?.personalReminderVersion === 1
   let limited = false
   const buttons = choices.map(({ id, title, text }) => {
     const builtin = builtinPresets.get(id)?.[1] === text
@@ -1262,14 +1267,15 @@ function renderQuickSelection() {
     control.type = 'button'
     control.dataset.preset = id
     control.textContent = title
-    control.title = text
+    control.title = basicOnly ? '基础文字提醒：' + text : text
     control.disabled = !catalog && !builtin && !personalSupported
     limited ||= control.disabled
     control.addEventListener('click', () => {
       if (quickReminders.hidden || !canSend() || sending || mode || isGroup(selected) ||
           (catalog ? catalog !== roleReminderCatalog : !builtin && friends?.personalReminderVersion !== 1)) return
       toggleReminders(false)
-      void sendCurrent({ kind: 'reminder', ...(catalog ? { reminderId: id, reminderRole: catalog.roleKey, text }
+      void sendCurrent({ kind: 'reminder', ...(basicOnly ? { text }
+        : catalog ? { reminderId: id, reminderRole: catalog.roleKey, text }
         : builtin ? { preset: id } : { text }), label: title })
     })
     return control
@@ -1279,6 +1285,7 @@ function renderQuickSelection() {
     : modern && (roleReminderFailed || !catalog) ? '暂时读不到对方的提醒，重新打开可重试。' : '暂无可用提醒'
   presetEmpty.hidden = buttons.length > 0
   document.querySelector('#preset-limited').hidden = !limited
+  document.querySelector('#preset-basic').hidden = !basicOnly
   if (focused) (buttons.find((item) => item.dataset.preset === focused && !item.disabled) ??
     buttons.find((item) => !item.disabled) ?? quickSettings).focus({ preventScroll: true })
 }

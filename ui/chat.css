@@ -177,7 +177,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible, .search-box:fo
 .reminder-options button:hover:not(:disabled), .reminder-options button:focus-visible {
   color: var(--accent); background: var(--accent-soft); outline-offset: -2px;
 }
-#preset-empty, #preset-limited { color: var(--muted); margin: 6px 8px; font-size: 12px; }
+#preset-empty, #preset-limited, #preset-basic { color: var(--muted); margin: 6px 8px; font-size: 12px; }
 #quick-settings {
   justify-content: flex-start; flex: none; min-height: 31px; margin-top: 3px;
   padding-inline: 9px; border-top: 1px solid #f0e1d6; border-radius: 5px;

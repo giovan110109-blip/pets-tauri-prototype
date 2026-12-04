@@ -7,6 +7,7 @@
   <title>醒酒器 · 我的定时提醒</title>
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="personal-reminders.css">
+  <link rel="stylesheet" href="pet-select.css">
   <script src="personal-reminders.js" defer></script>
 </head>
 <body class="pet-ui">
@@ -38,7 +39,7 @@
         <textarea id="body" class="pet-field" required maxlength="100" rows="2"></textarea>
       </label>
       <label class="pet-label">触发方式
-        <select id="kind" class="pet-field">
+        <select id="kind" class="pet-field pet-select">
           <option value="fixed">指定时间重复</option>
           <option value="interval">时段内重复</option>
           <option value="once">只提醒一次</option>
@@ -68,7 +69,7 @@
         <input id="at" class="pet-field" type="datetime-local">
       </label>
       <label class="pet-label">播放动作
-        <select id="motion" class="pet-field"></select>
+        <select id="motion" class="pet-field pet-select"></select>
       </label>
       <p id="editor-status" role="status"></p>
       <div class="row">

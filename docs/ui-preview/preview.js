@@ -169,7 +169,7 @@ function search(what) {
   return `<label class="search">${icon('search')}<input class="pet-field" type="search" data-search aria-label="搜索${what}" placeholder="搜索${what}"></label>`
 }
 function select(label, name, options, selected) {
-  return `<label class="field-group"><span class="pet-label">${label}</span><select class="pet-field" name="${name}">${options.map(([value, title]) =>
+  return `<label class="field-group"><span class="pet-label">${label}</span><select class="pet-field pet-select" name="${name}">${options.map(([value, title]) =>
     `<option value="${escapeText(value)}"${value === selected ? ' selected' : ''}>${escapeText(title)}</option>`).join('')}</select></label>`
 }
 function sprite(id, motion = 'idle') {
@@ -305,7 +305,7 @@ function actionScreen(panel) {
   const entries = Object.keys(role.motions).filter(id => motionMeta[id] && (filter === '全部' || motionMeta[id].group === filter))
   return content(`<div class="stack">
     <div class="inline">
-      <label class="inline grow"><span class="visually-hidden">动作库角色</span><select class="pet-field inline-select" name="action-role">${Object.entries(roles).map(([id, item]) =>
+      <label class="inline grow"><span class="visually-hidden">动作库角色</span><select class="pet-field pet-select inline-select" name="action-role">${Object.entries(roles).map(([id, item]) =>
         `<option value="${id}"${id === libraryRoleId ? ' selected' : ''}>${escapeText(item.name)}</option>`).join('')}</select></label>
       ${button('导入动作', 'view', { value: 'action-import', tone: 'soft', glyph: 'plus' })}
     </div>

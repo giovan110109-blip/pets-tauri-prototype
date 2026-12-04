@@ -1,134 +1,61 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
-<title>醒酒器桌宠 · AI 创作静态预览</title><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="ai-studio.css"><body class="pet-ui">
+<meta name="color-scheme" content="light"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>醒酒器桌宠 · AI 创作</title><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="ai-studio.css"><link rel="stylesheet" href="pet-select.css"><body class="pet-ui">
 <main class="sheet"><div class="meta"><b>醒酒器桌宠 / AI 创作</b><span id="demo-label">第一版 · 静态交互预览</span></div>
-<div data-view="v1"><section class="window pet-window "><header class="pet-titlebar"><div class="brand"><div class="logo"><img width="31" height="31" src="../assets/icon.png" alt=""></div><div><strong>醒酒器 · AI 创作</strong><small>桌宠创作工作台</small></div></div><div class="row"><span class="pill demo-pill">静态演示</span><button type="button" class="btn-secondary" data-nav="settings" aria-label="AI 设置"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></svg>AI 设置</button><button type="button" class="icon ghost" data-close aria-label="关闭 AI 创作">×</button></div></header><nav class="nav"><div class="tabs"><button type="button" class="tab active" data-nav="v1" aria-current=page><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.2 6.2 3.8 8.8 10 10-6.2 1.2-8.8 3.8-10 10-1.2-6.2-3.8-8.8-10-10C8.2 10.8 10.8 8.2 12 2Z"/></svg>生成表情</button><button type="button" class="tab " data-nav="v2" >创建角色</button></div><div class="steps"><span class="step done"><i>✓</i>选角色</span> <span>›</span> <span class="step on"><i>2</i>对照预览</span> <span>›</span> <span class="step "><i>3</i>导入</span></div></nav><div class="content pet-window-body">
+<div data-view="v1"><section class="window pet-window "><header class="pet-titlebar"><div class="brand"><div class="logo"><img width="31" height="31" src="../assets/icon.png" alt=""></div><div><strong>创作工作台</strong></div></div><div class="row"><span class="pill demo-pill">本机创作</span><button type="button" class="btn-secondary" data-nav="settings" aria-label="AI 设置"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></svg>AI 设置</button></div></header><nav class="nav"><div class="tabs"><button type="button" class="tab active" data-nav="v1" aria-current=page><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.2 6.2 3.8 8.8 10 10-6.2 1.2-8.8 3.8-10 10-1.2-6.2-3.8-8.8-10-10C8.2 10.8 10.8 8.2 12 2Z"/></svg>生成表情</button><button type="button" class="tab " data-nav="v2" >创建角色</button></div><div class="steps"><span class="step done"><i>✓</i>选角色</span> <span>›</span> <span class="step on"><i>2</i>对照预览</span> <span>›</span> <span class="step "><i>3</i>导入</span></div></nav><div class="content pet-window-body">
 <aside class="side"><h2>给角色加表情</h2><p class="subtitle">只生成新动作，不改变原角色。</p>
-<label class="field-label">示例角色</label><div class="field "><div class="sel-role"><img src="./ai-studio-demo/frame-00.png" alt=""><div><strong>婧婧</strong><small>原尺寸透明参考图 · 192 × 208</small></div><span class="chev right">⌄</span></div></div>
-<label class="field-label" for="action-name">动作名称</label><input id="action-name" class="field" value="去上厕所" >
-<label class="field-label" for="action-summary">动作描述</label><textarea id="action-summary" class="field multiline" rows="3">举手示意「等一下」，出现 WC 小气泡，再朝一侧迈一步。</textarea>
-<div class="split"><label class="field-label" for="frame-count">总帧数</label><select id="frame-count" class="field"><option>8 帧</option><option>6 帧</option><option>10 帧</option></select><label class="field-label" for="frame-delay">每帧间隔</label><input id="frame-delay" class="field" value="130" type="number" min="40" max="1000" ></div>
+<label class="field-label" for="studio-role">目标角色</label>
+<select id="studio-role" class="field pet-select" disabled aria-describedby="studio-role-status"><option>正在加载角色…</option></select>
+<div class="role-reference-status"><small id="studio-role-status" role="status">参考图只从本机角色库读取。</small><button type="button" class="ghost" data-action="retry-reference" hidden>重试</button></div>
+<label class="field-label" for="action-name">动作名称</label><input id="action-name" class="field" maxlength="24" value="去上厕所" >
+<label class="field-label" for="action-summary">动作描述</label><textarea id="action-summary" class="field multiline" maxlength="500" rows="3">举手示意「等一下」，出现 WC 小气泡，再朝一侧迈一步。</textarea>
+<div class="split"><label class="field-label" for="frame-count">总帧数</label><select id="frame-count" class="field pet-select"><option>8 帧</option><option>6 帧</option><option>10 帧</option></select><label class="field-label" for="frame-delay">帧间隔 (ms)</label><input id="frame-delay" class="field" value="130" type="number" min="40" max="1000" ></div>
 <label class="field-label">画风约束</label><div class="field "><div class="chips"><span class="chip">比例一致</span><span class="chip">配色一致</span><span class="chip">脚底对齐</span></div></div>
-<div class="helper"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>生成时，参考图只发给你配置的 AI 服务。</div><div class="left-generate"><button class="btn-secondary" data-action="generate"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.2 6.2 3.8 8.8 10 10-6.2 1.2-8.8 3.8-10 10-1.2-6.2-3.8-8.8-10-10C8.2 10.8 10.8 8.2 12 2Z"/></svg>按描述生成关键帧</button></div></aside>
+<div class="helper"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>参考图和描述只在你确认后发给所选图片服务。</div><div class="left-generate"><button class="btn-secondary" data-action="generate"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.2 6.2 3.8 8.8 10 10-6.2 1.2-8.8 3.8-10 10-1.2-6.2-3.8-8.8-10-10C8.2 10.8 10.8 8.2 12 2Z"/></svg>生成动作</button></div><button type="button" class="btn-secondary" data-action="cancel-ai" hidden>取消生成</button><p id="generation-status" role="status"></p></aside>
 <div class="work"><div class="work-top"><div><h2>待机与新动作</h2><p class="subtitle">定格对照角色大小和配色，再播放看衔接。</p></div><div class="controls"><div class="toggle"><button data-theme="light" class="chosen" aria-pressed="true">浅底</button><button data-theme="dark" aria-pressed="false">深底</button></div><button class="btn-secondary" data-action="play"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 5v14l11-7-11-7Z"/></svg>播放</button></div></div>
-<div class="stage" id="comparison"><div class="preview"><span class="stage-label">原待机参考</span><span class="baseline"></span><img src="./ai-studio-demo/frame-00.png" alt=""></div><div class="preview"><span class="stage-label em" id="preview-caption">新动作 · 第 3 帧</span><span class="baseline"></span><div class="sprite" id="motion-preview" role="img" aria-label="婧婧动作预览"></div></div></div>
-<div class="framebar"><b>关键帧 <span>· 共 8 帧</span></b><button class="btn-secondary" data-action="reroll"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8a8 8 0 1 0 0 8m0-11v4h-4"/></svg>重做选中帧</button></div>
-<div class="frames"><button type="button" class="frame " data-frame="1" aria-pressed="false"><img src="./ai-studio-demo/frame-01.png" alt=""><div><b>01 起势</b><small>抬眼准备</small></div></button><button type="button" class="frame active" data-frame="3" aria-pressed="true"><img src="./ai-studio-demo/frame-02.png" alt=""><div><b>03 举手</b><small>当前选中</small></div></button><button type="button" class="frame " data-frame="6" aria-pressed="false"><img src="./ai-studio-demo/frame-03.png" alt=""><div><b>06 迈步</b><small>动作过渡</small></div></button><button type="button" class="frame " data-frame="8" aria-pressed="false"><img src="./ai-studio-demo/frame-04.png" alt=""><div><b>08 收尾</b><small>回到待机</small></div></button></div></div></div><footer><div class="footnote"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>默认仅保存到本机 · 不会自动公开</div><div class="row"><button class="btn-secondary" data-action="show-export">导出 WebP</button><button class="primary" data-action="import"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>确认并导入动作库</button></div></footer></section></div><div data-view="v2" hidden><section class="window pet-window "><header class="pet-titlebar"><div class="brand"><div class="logo"><img width="31" height="31" src="../assets/icon.png" alt=""></div><div><strong>醒酒器 · AI 创作</strong><small>桌宠创作工作台</small></div></div><div class="row"><span class="pill demo-pill">静态演示</span><button type="button" class="btn-secondary" data-nav="settings" aria-label="AI 设置"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></svg>AI 设置</button><button type="button" class="icon ghost" data-close aria-label="关闭 AI 创作">×</button></div></header><nav class="nav"><div class="tabs"><button type="button" class="tab " data-nav="v1" ><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.2 6.2 3.8 8.8 10 10-6.2 1.2-8.8 3.8-10 10-1.2-6.2-3.8-8.8-10-10C8.2 10.8 10.8 8.2 12 2Z"/></svg>生成表情</button><button type="button" class="tab active" data-nav="v2" aria-current=page>创建角色</button></div><div class="steps"><span class="step done"><i>✓</i>角色设定</span> <span>›</span> <span class="step on"><i>2</i>选择定稿</span> <span>›</span> <span class="step "><i>3</i>制作动作</span> <span>›</span> <span class="step "><i>4</i>导出</span></div></nav><div class="content pet-window-body">
-<aside class="side"><h2>创建新桌宠</h2><p class="subtitle">从一句描述或一张参考图起步。</p>
-<label class="field-label">输入方式</label><div class="field "><div class="toggle"><button data-role-input="text" class="chosen" aria-pressed="true">文字描述</button><button data-role-input="photo" aria-pressed="false">上传参考图</button></div></div>
-<label class="field-label" for="role-name">角色名称</label><input class="field" id="role-name" value="栗栗">
-<label class="field-label" for="role-summary">角色设定</label><textarea class="field multiline" id="role-summary" rows="3">一只圆脸小橘虎，戴鼠尾草绿围巾。性格温和，眯眼时像在偷笑。</textarea>
-<label class="field-label">外观约束</label><div class="field "><div class="chips"><span class="chip">全身站姿</span><span class="chip">透明底</span><span class="chip">统一配色</span></div></div>
-<div class="color-list" aria-label="配色样本"><i style="--sw:#ebab71"></i><i style="--sw:#fff0d7"></i><i style="--sw:#76927a"></i><i style="--sw:#714a38"></i><span class="dim">暖橘 · 奶油 · 草绿</span></div>
-<div class="helper"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2c1.2 6.2 3.8 8.8 10 10-6.2 1.2-8.8 3.8-10 10-1.2-6.2-3.8-8.8-10-10C8.2 10.8 10.8 8.2 12 2Z"/></svg>这里只选角色，不会一次出完 18 个动作。</div></aside>
-<div class="work"><div class="work-top"><div><h2>先确认角色长什么样</h2><p class="subtitle">后续每个动作都沿用这张全身定稿。</p></div><div class="controls"><button class="btn-secondary" data-action="recreate"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8a8 8 0 1 0 0 8m0-11v4h-4"/></svg>再出一组候选</button></div></div>
-<div class="stage v2-stage"><span class="stage-label em" id="role-preview-caption">候选 A · 已选</span><span class="base"></span><svg class="drawcat" viewBox="0 0 208 220" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs><linearGradient id="furhero" x2=".7" y2="1"><stop stop-color="#f7d8a9"/><stop offset="1" stop-color="#ebab71"/></linearGradient></defs>
-    <ellipse cx="105" cy="183" rx="64" ry="8" fill="#8a6046" opacity=".14"/>
-    <g stroke="#714a38" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#704838" stroke-width="14"/>
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#ebab71" stroke-width="8"/>
-    <path d="M157 161l1-7m13-1-3-6" stroke-width="4"/>
-    <path d="M73 124c-10 10-15 28-10 40 7 15 62 18 77 4 8-7 8-24-2-42" fill="url(#furhero)"/>
-    <path d="M68 153q22-23 65-4v14c-8 14-52 14-65 3z" fill="#fff0d7" stroke="none"/>
-    <path d="M76 149c-7 2-25 10-21 20 6 11 28 6 40 3m22 0c12 4 31 4 34-4 4-9-15-17-22-16" fill="#f9d9a7"/>
-    <path d="M73 128q27 9 58-1v15q-24 10-51 5l-10-7z" fill="#76927a"/>
-    <path d="m121 144 14 3 4 22-18-1-4-21" fill="#76927a"/>
-    <path d="M53 77C38 60 42 39 59 36c14-2 24 11 25 18m45 0c4-13 15-21 28-17 16 4 18 24 6 39" fill="url(#furhero)"/>
-    <path d="M56 61q-11-18 3-18 11-1 16 12m66 1q9-14 18-10 7 4-1 16" fill="#f9b49f" stroke="#a76b56" stroke-width="2"/>
-    <path d="M103 48c34-1 57 19 64 40 13 41-22 53-65 54-32 0-65-10-65-32 0-27 26-62 66-62Z" fill="url(#furhero)"/>
-    <path d="M48 104q11-21 31-18c12 1 15 6 25 6s15-7 26-7q26-1 31 21c6 22-18 32-54 32-31 1-68-8-59-34Z" fill="#fff1d9" stroke="none"/>
-    <path d="M94 51l8 18 6-19m9 1 2 12M48 84l14 4m-20 7 12 4m105-13-14 5m19 5-11 5" fill="none" stroke-width="4"/>
-    <ellipse cx="79" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <ellipse cx="128" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <circle cx="78" cy="97" r="2" fill="white" stroke="none"/><circle cx="127" cy="97" r="2" fill="white" stroke="none"/>
-    <ellipse cx="65" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <ellipse cx="143" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <path d="M99 108q5-4 11 0l-5 5z" fill="#9d6250" stroke-width="2"/>
-    <path d="M105 114q-2 7-7 5m7-5q3 7 8 4" fill="none" stroke-width="2"/>
-    </g></svg><span class="scale">全身定稿 · 透明参考</span></div>
-<div class="framebar"><b>角色候选 <span>· 选 1 份进入下一步</span></b><span>尚未生成动作</span></div>
-<div class="frames"><button type="button" class="frame active" data-candidate="A" aria-pressed="true"><svg class="drawcat" viewBox="0 0 208 220" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs><linearGradient id="furca" x2=".7" y2="1"><stop stop-color="#f7d8a9"/><stop offset="1" stop-color="#ebab71"/></linearGradient></defs>
-    <ellipse cx="105" cy="183" rx="64" ry="8" fill="#8a6046" opacity=".14"/>
-    <g stroke="#714a38" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#704838" stroke-width="14"/>
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#ebab71" stroke-width="8"/>
-    <path d="M157 161l1-7m13-1-3-6" stroke-width="4"/>
-    <path d="M73 124c-10 10-15 28-10 40 7 15 62 18 77 4 8-7 8-24-2-42" fill="url(#furca)"/>
-    <path d="M68 153q22-23 65-4v14c-8 14-52 14-65 3z" fill="#fff0d7" stroke="none"/>
-    <path d="M76 149c-7 2-25 10-21 20 6 11 28 6 40 3m22 0c12 4 31 4 34-4 4-9-15-17-22-16" fill="#f9d9a7"/>
-    <path d="M73 128q27 9 58-1v15q-24 10-51 5l-10-7z" fill="#76927a"/>
-    <path d="m121 144 14 3 4 22-18-1-4-21" fill="#76927a"/>
-    <path d="M53 77C38 60 42 39 59 36c14-2 24 11 25 18m45 0c4-13 15-21 28-17 16 4 18 24 6 39" fill="url(#furca)"/>
-    <path d="M56 61q-11-18 3-18 11-1 16 12m66 1q9-14 18-10 7 4-1 16" fill="#f9b49f" stroke="#a76b56" stroke-width="2"/>
-    <path d="M103 48c34-1 57 19 64 40 13 41-22 53-65 54-32 0-65-10-65-32 0-27 26-62 66-62Z" fill="url(#furca)"/>
-    <path d="M48 104q11-21 31-18c12 1 15 6 25 6s15-7 26-7q26-1 31 21c6 22-18 32-54 32-31 1-68-8-59-34Z" fill="#fff1d9" stroke="none"/>
-    <path d="M94 51l8 18 6-19m9 1 2 12M48 84l14 4m-20 7 12 4m105-13-14 5m19 5-11 5" fill="none" stroke-width="4"/>
-    <ellipse cx="79" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <ellipse cx="128" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <circle cx="78" cy="97" r="2" fill="white" stroke="none"/><circle cx="127" cy="97" r="2" fill="white" stroke="none"/>
-    <ellipse cx="65" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <ellipse cx="143" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <path d="M99 108q5-4 11 0l-5 5z" fill="#9d6250" stroke-width="2"/>
-    <path d="M105 114q-2 7-7 5m7-5q3 7 8 4" fill="none" stroke-width="2"/>
-    </g></svg><div><b>A 草绿围巾</b><small>已选风格</small></div></button><button type="button" class="frame " data-candidate="B" aria-pressed="false"><svg class="drawcat" viewBox="0 0 208 220" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs><linearGradient id="furcb" x2=".7" y2="1"><stop stop-color="#f7d8a9"/><stop offset="1" stop-color="#e3a16e"/></linearGradient></defs>
-    <ellipse cx="105" cy="183" rx="64" ry="8" fill="#8a6046" opacity=".14"/>
-    <g stroke="#714a38" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#704838" stroke-width="14"/>
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#e3a16e" stroke-width="8"/>
-    <path d="M157 161l1-7m13-1-3-6" stroke-width="4"/>
-    <path d="M73 124c-10 10-15 28-10 40 7 15 62 18 77 4 8-7 8-24-2-42" fill="url(#furcb)"/>
-    <path d="M68 153q22-23 65-4v14c-8 14-52 14-65 3z" fill="#fff0d7" stroke="none"/>
-    <path d="M76 149c-7 2-25 10-21 20 6 11 28 6 40 3m22 0c12 4 31 4 34-4 4-9-15-17-22-16" fill="#f9d9a7"/>
-    <path d="M73 128q27 9 58-1v15q-24 10-51 5l-10-7z" fill="#b77251"/>
-    <path d="m121 144 14 3 4 22-18-1-4-21" fill="#b77251"/>
-    <path d="M53 77C38 60 42 39 59 36c14-2 24 11 25 18m45 0c4-13 15-21 28-17 16 4 18 24 6 39" fill="url(#furcb)"/>
-    <path d="M56 61q-11-18 3-18 11-1 16 12m66 1q9-14 18-10 7 4-1 16" fill="#f9b49f" stroke="#a76b56" stroke-width="2"/>
-    <path d="M103 48c34-1 57 19 64 40 13 41-22 53-65 54-32 0-65-10-65-32 0-27 26-62 66-62Z" fill="url(#furcb)"/>
-    <path d="M48 104q11-21 31-18c12 1 15 6 25 6s15-7 26-7q26-1 31 21c6 22-18 32-54 32-31 1-68-8-59-34Z" fill="#fff1d9" stroke="none"/>
-    <path d="M94 51l8 18 6-19m9 1 2 12M48 84l14 4m-20 7 12 4m105-13-14 5m19 5-11 5" fill="none" stroke-width="4"/>
-    <ellipse cx="79" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <ellipse cx="128" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <circle cx="78" cy="97" r="2" fill="white" stroke="none"/><circle cx="127" cy="97" r="2" fill="white" stroke="none"/>
-    <ellipse cx="65" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <ellipse cx="143" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <path d="M99 108q5-4 11 0l-5 5z" fill="#9d6250" stroke-width="2"/>
-    <path d="M105 114q-2 7-7 5m7-5q3 7 8 4" fill="none" stroke-width="2"/>
-    </g></svg><div><b>B 暖棕围巾</b><small>备选</small></div></button><button type="button" class="frame " data-candidate="C" aria-pressed="false"><svg class="drawcat" viewBox="0 0 208 220" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
-    <defs><linearGradient id="furcc" x2=".7" y2="1"><stop stop-color="#f7d8a9"/><stop offset="1" stop-color="#daa77e"/></linearGradient></defs>
-    <ellipse cx="105" cy="183" rx="64" ry="8" fill="#8a6046" opacity=".14"/>
-    <g stroke="#714a38" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#704838" stroke-width="14"/>
-    <path d="M138 159c24 12 46-7 42-20-3-10-17-8-17 1" fill="none" stroke="#daa77e" stroke-width="8"/>
-    <path d="M157 161l1-7m13-1-3-6" stroke-width="4"/>
-    <path d="M73 124c-10 10-15 28-10 40 7 15 62 18 77 4 8-7 8-24-2-42" fill="url(#furcc)"/>
-    <path d="M68 153q22-23 65-4v14c-8 14-52 14-65 3z" fill="#fff0d7" stroke="none"/>
-    <path d="M76 149c-7 2-25 10-21 20 6 11 28 6 40 3m22 0c12 4 31 4 34-4 4-9-15-17-22-16" fill="#f9d9a7"/>
-    <path d="M73 128q27 9 58-1v15q-24 10-51 5l-10-7z" fill="#8498a7"/>
-    <path d="m121 144 14 3 4 22-18-1-4-21" fill="#8498a7"/>
-    <path d="M53 77C38 60 42 39 59 36c14-2 24 11 25 18m45 0c4-13 15-21 28-17 16 4 18 24 6 39" fill="url(#furcc)"/>
-    <path d="M56 61q-11-18 3-18 11-1 16 12m66 1q9-14 18-10 7 4-1 16" fill="#f9b49f" stroke="#a76b56" stroke-width="2"/>
-    <path d="M103 48c34-1 57 19 64 40 13 41-22 53-65 54-32 0-65-10-65-32 0-27 26-62 66-62Z" fill="url(#furcc)"/>
-    <path d="M48 104q11-21 31-18c12 1 15 6 25 6s15-7 26-7q26-1 31 21c6 22-18 32-54 32-31 1-68-8-59-34Z" fill="#fff1d9" stroke="none"/>
-    <path d="M94 51l8 18 6-19m9 1 2 12M48 84l14 4m-20 7 12 4m105-13-14 5m19 5-11 5" fill="none" stroke-width="4"/>
-    <ellipse cx="79" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <ellipse cx="128" cy="100" rx="5.6" ry="7.2" fill="#42271d" stroke="none"/>
-    <circle cx="78" cy="97" r="2" fill="white" stroke="none"/><circle cx="127" cy="97" r="2" fill="white" stroke="none"/>
-    <ellipse cx="65" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <ellipse cx="143" cy="114" rx="8" ry="4" fill="#efa18d" opacity=".85" stroke="none"/>
-    <path d="M99 108q5-4 11 0l-5 5z" fill="#9d6250" stroke-width="2"/>
-    <path d="M105 114q-2 7-7 5m7-5q3 7 8 4" fill="none" stroke-width="2"/>
-    </g></svg><div><b>C 雾蓝围巾</b><small>备选</small></div></button><div class="frame"><div></div><div><b>下一步</b><small>制作 18 个标准动作</small></div></div></div></div></div><footer><div class="footnote"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>先选定外观，再生成整套动作。不会自动公开。</div><div class="row"><button class="btn-secondary" data-action="draft">仅保存草稿</button><button class="primary" data-action="role-next"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>确认定稿，进入动作制作</button></div></footer></section></div><div data-view="settings" hidden><section class="window pet-window settings"><header class="pet-titlebar"><div class="brand"><div class="logo"><img width="31" height="31" src="../assets/icon.png" alt=""></div><div><strong>醒酒器 · AI 创作</strong><small>桌宠创作工作台</small></div></div><div class="row"><span class="pill demo-pill">静态演示</span><button type="button" class="btn-secondary" data-nav="settings" aria-label="AI 设置"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></svg>AI 设置</button><button type="button" class="icon ghost" data-close aria-label="返回创作工作台">×</button></div></header><div class="content pet-window-body"><div class="box">
-<h2>连接你的 AI 服务</h2><p class="subtitle">两种创作模式共用。此处仅供演示，请勿输入真实 Key。</p>
-<label class="field-label">服务类型</label><div class="field ">支持参考图的图片生成接口　⌄</div>
-<label class="field-label" for="server">服务地址</label><input class="field example" id="server" spellcheck="false" value="https://image-api.example.com/v1">
-<label class="field-label" for="model">图片模型</label><input class="field example" id="model" spellcheck="false" value="your-image-model">
-<label class="field-label">API Key（示例）</label><div class="field "><div class="row"><span id="demo-key">••••••••••••••••</span><button data-action="demo-key" class="icon ghost right" aria-label="显示或隐藏示例 Key"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s4-6 10-6 10 6 10 6-4 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="2"/></svg></span></div></div>
-<div class="privacy"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg><div><b>正式版计划把 Key 保存在本机系统凭据库</b><br>调用时只发送给你选择的服务。首次上传参考图前会显示目标服务，并由你确认。</div></div>
-<div class="modal-foot"><small>测试连接不上传角色参考图。</small><div class="row"><button class="btn-secondary" data-action="test">测试连接</button><button class="primary" data-action="save"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>保存设置（演示）</button></div></div></div></div></section></div>
+<div class="stage" id="comparison"><div class="preview"><span class="stage-label">原待机参考</span><span class="baseline"></span><img id="studio-role-reference" alt="" hidden><span class="reference-placeholder" id="reference-placeholder">正在读取参考图…</span></div><div class="preview" id="action-stage" aria-busy="false"><span class="stage-label em" id="preview-caption">待生成</span><span class="baseline"></span><div class="sprite" id="motion-preview" role="img" aria-label="婧婧示例动作" hidden></div><canvas id="generated-motion" class="generated-motion" role="img" aria-label="生成动作预览" hidden></canvas><span class="reference-placeholder" id="motion-placeholder">生成后将在这里预览新动作</span></div></div>
+<div class="framebar" id="demo-framebar" hidden><b>关键帧 <span>· 共 8 帧</span></b><button class="btn-secondary" data-action="reroll"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 8a8 8 0 1 0 0 8m0-11v4h-4"/></svg>重做选中帧</button></div>
+<div class="frames" id="demo-frames" hidden><button type="button" class="frame " data-frame="1" aria-pressed="false"><img src="./ai-studio-demo/frame-01.png" alt=""><div><b>01 起势</b><small>抬眼准备</small></div></button><button type="button" class="frame active" data-frame="3" aria-pressed="true"><img src="./ai-studio-demo/frame-02.png" alt=""><div><b>03 举手</b><small>当前选中</small></div></button><button type="button" class="frame " data-frame="6" aria-pressed="false"><img src="./ai-studio-demo/frame-03.png" alt=""><div><b>06 迈步</b><small>动作过渡</small></div></button><button type="button" class="frame " data-frame="8" aria-pressed="false"><img src="./ai-studio-demo/frame-04.png" alt=""><div><b>08 收尾</b><small>回到待机</small></div></button></div><div class="frames" id="generated-frames" hidden aria-label="查看生成帧"></div></div></div><footer><div class="studio-footer-feedback" id="action-footer-feedback" role="status" hidden></div><div class="footnote"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 1 1 8 0v3m-4 5v2"/></svg>默认仅保存到本机 · 不会自动公开</div><div class="row"><button class="btn-secondary" data-action="show-export">导出 WebP</button><button class="primary" data-action="import"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg><span id="import-action-label">确认并导入动作库</span></button></div></footer></section></div><div data-view="v2" hidden><section class="window pet-window "><header class="pet-titlebar"><div class="brand"><div class="logo"><img width="31" height="31" src="../assets/icon.png" alt=""></div><div><strong>创作工作台</strong></div></div><div class="row"><span class="pill demo-pill">本机创作</span><button type="button" class="btn-secondary" data-nav="settings" aria-label="AI 设置"><svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M19 5l-2 2M7 17l-2 2"/></svg>AI 设置</button></div></header><nav class="nav" aria-label="创作模式"><div class="tabs"><button class="tab" type="button" data-nav="v1">生成表情</button><button class="tab active" type="button" data-nav="v2" aria-current="page">创建角色</button></div></nav>
+<div class="content pet-window-body">
+  <section class="side">
+    <h2>创建新桌宠</h2><p class="subtitle">先定造型，再制作整套动作。</p>
+    <div class="toggle role-input-toggle" aria-label="输入方式"><button type="button" data-role-input="text" class="chosen" aria-pressed="true">文字描述</button><button type="button" data-role-input="photo" aria-pressed="false">参考图</button></div>
+    <div id="character-reference" hidden>
+      <button type="button" class="btn-secondary" data-action="pick-character">选择参考图</button>
+      <img id="character-reference-image" alt="已选的参考图" hidden>
+    </div>
+    <label class="field-label" for="role-name">角色名称</label><input class="field" id="role-name" maxlength="60" placeholder="例如：栗栗">
+    <label class="field-label" for="character-description">角色设定</label><textarea class="field multiline" id="character-description" maxlength="600" rows="3" placeholder="例如：圆脸小橘虎，戴草绿围巾，奶油色肚皮。"></textarea>
+    <p class="subtitle">全身立姿 · 透明底 · 统一配色</p>
+  </section>
+  <section class="work">
+    <div class="work-top"><div><h2>角色候选</h2><p class="subtitle">每次生成一张，最多保留最近三张供对比。</p></div><div class="controls"><button type="button" class="primary" data-action="recreate">生成候选</button><button type="button" class="btn-secondary" data-action="cancel-character" hidden>取消生成</button></div></div>
+    <div class="stage v2-stage" id="character-stage" aria-busy="false">
+      <span class="stage-label" id="role-preview-caption" hidden></span>
+      <img id="character-preview" width="192" height="208" alt="选中的透明角色候选" hidden>
+      <p id="character-empty">生成后在这里查看全身立姿。</p>
+    </div>
+    <div id="character-candidates" class="frames" aria-label="选择候选" hidden></div>
+    <p id="character-status" role="status" aria-live="polite"></p>
+  </section>
+</div>
+<footer><div class="studio-footer-feedback" id="character-footer-feedback" role="status" hidden></div><div class="footnote">本阶段只保存透明定稿，不生成 18 个动作、不公开。</div><div class="row"><button type="button" class="primary" data-action="role-next" disabled>确认并保存定稿</button></div></footer>
+</section></div><div data-view="settings" hidden><section class="window pet-window settings"><header class="pet-titlebar settings-titlebar"><div class="brand"><div class="logo"><img width="31" height="31" src="../assets/icon.png" alt=""></div><strong>AI 设置</strong></div><button type="button" class="btn-secondary" data-close>返回创作</button></header><div class="content pet-window-body"><div class="settings-form">
+<h2>连接你的 AI 服务</h2><p class="subtitle">首版支持 OpenAI 兼容的图片编辑接口，需要模型能输出透明 PNG。</p>
+<label class="field-label" for="server">服务地址</label><input class="field example" id="server" maxlength="350" spellcheck="false" placeholder="https://api.openai.com/v1" autocomplete="off">
+<label class="field-label" for="api-key">API Key</label><input class="field example" id="api-key" type="password" maxlength="512" autocomplete="off" spellcheck="false" placeholder="输入服务的 API Key">
+<div class="model-tools"><label class="field-label" for="model-list">图片模型</label><div class="row"><button type="button" class="btn-secondary" data-action="models">获取模型列表</button><button type="button" class="btn-secondary" data-action="manual-model" aria-expanded="false" aria-controls="manual-model">手动添加</button></div></div>
+<select class="field example pet-select" id="model-list"><option value="">请先获取模型列表</option></select>
+<div id="manual-model" hidden><label class="field-label" for="model">模型名称</label><input class="field example" id="model" maxlength="120" spellcheck="false" placeholder="填写服务支持的图片模型" autocomplete="off"></div>
+<div class="privacy">列表由所填服务提供。生成表情需选支持图片编辑和透明 PNG 的模型。</div>
+<p id="ai-settings-status" role="status"></p>
+<div class="modal-foot"><small>设置仅保存到本机。</small><div class="row"><button class="ghost" data-action="clear-settings">清除设置</button><button class="btn-secondary" data-action="test">测试已保存设置</button><button class="primary" data-action="save">保存设置</button></div></div></div></div></section></div>
 <div id="notice" class="toast" role="status" aria-live="polite" hidden></div>
-<dialog id="demo-dialog"><div id="demo-dialog-content"></div><form method="dialog"><button class="primary">关闭</button></form></dialog></main>
+<template id="studio-loading-template"><div class="studio-loading" hidden aria-hidden="true"><span class="stage-label em">生成中</span><span class="studio-loading-label"><svg class="ico" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2c1.2 6.2 3.8 8.8 10 10-6.2 1.2-8.8 3.8-10 10-1.2-6.2-3.8-8.8-10-10C8.2 10.8 10.8 8.2 12 2Z"/></svg><span></span></span></div></template>
+<dialog id="studio-confirmation" aria-labelledby="studio-confirmation-title" aria-describedby="studio-confirmation-message studio-confirmation-detail">
+<h2 id="studio-confirmation-title"></h2><p id="studio-confirmation-message"></p><p id="studio-confirmation-detail" hidden></p>
+<form method="dialog"><button class="btn-secondary" value="cancel" autofocus>取消</button><button class="primary" id="studio-confirmation-accept" value="accept">确认</button></form>
+</dialog>
+</main>
 <script src="ai-studio.js"></script></body></html>
