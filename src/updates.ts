@@ -1,12 +1,14 @@
 import { existsSync } from 'node:fs'
 import { app, shell, type MenuItemConstructorOptions, type Rectangle } from 'electron'
-import { downloadManualRelease, fetchManualRelease, isNewerRelease, UpdateHttpError } from './manual-update'
+import { downloadManualRelease, fetchManualRelease, isNewerRelease, UpdateHttpError, type UpdatePlatform } from './manual-update'
 import { createUpdateWindow } from './update-window'
 
 type ReleaseState = 'idle' | 'checking' | 'prompting' | 'downloading'
 
 export function createWindowsUpdater(hooks: { refreshMenu: () => void; getToken: () => string | undefined; login: () => void; verify: () => Promise<void>; anchor: () => Rectangle | undefined }) {
-  const canUpdate = app.isPackaged && process.platform === 'win32' && process.arch === 'x64'
+  const platform: UpdatePlatform | undefined = process.platform === 'win32' && process.arch === 'x64'
+    ? 'windows' : process.platform === 'darwin' && process.arch === 'arm64' ? 'macos' : undefined
+  const canUpdate = app.isPackaged && Boolean(platform)
   const prompt = canUpdate ? createUpdateWindow(hooks.anchor) : undefined
   let state: ReleaseState = 'idle'
   let progress = 0
@@ -40,7 +42,7 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void; getToken:
   }
 
   async function check(manual: boolean) {
-    if (disposed || !canUpdate || state !== 'idle') return
+    if (disposed || !canUpdate || !platform || state !== 'idle') return
     const activeToken = hooks.getToken()
     if (!activeToken) {
       if (manual) hooks.login()
@@ -52,7 +54,7 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void; getToken:
     let approved = false
     setState('checking')
     try {
-      const release = await fetchManualRelease(activeToken, request.signal)
+      const release = await fetchManualRelease(activeToken, request.signal, platform)
       if (!current()) return
       if (!isNewerRelease(release.version, app.getVersion())) {
         if (manual) await message('当前没有可用的新版本（' + app.getVersion() + '）。')
@@ -68,7 +70,9 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void; getToken:
       const answer = await prompt?.show({
         type: 'question', title: '发现桌宠新版',
         message: '发现新版 ' + release.version + '，要现在下载吗？',
-        detail: '下载完成后会打开安装包所在文件夹，由你双击安装。桌宠不会自动安装或重启。',
+        detail: platform === 'macos'
+          ? '下载后会在 Finder 中定位安装包。请退出桌宠，打开 .dmg 并把新版拖到「应用程序」。'
+          : '下载完成后会打开安装包所在文件夹，由你双击安装。桌宠不会自动安装或重启。',
         notes: release.notes,
       }, manual)
       if (!answer || !current()) return
@@ -80,10 +84,20 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void; getToken:
         if (!current() || progress === rounded) return
         progress = rounded
         hooks.refreshMenu()
-      })
+      }, undefined, platform)
       if (!current()) return
       downloaded = { version: release.version, path: file }
-      revealDownload()
+      if (platform === 'macos') {
+        setState('prompting')
+        const answer = await prompt?.show({
+          type: 'question', title: '安装包已下载', confirmLabel: '在 Finder 中查看',
+          message: '新版 ' + release.version + ' 已准备好，要在 Finder 中查看吗？',
+          detail: '请先退出桌宠，再打开 .dmg 并替换「应用程序」里的旧版。也可以稍后从菜单找到安装包。',
+        }, true)
+        if (answer && current()) revealDownload()
+      } else {
+        revealDownload()
+      }
     } catch (error) {
       if (!current()) return
       const status = error instanceof UpdateHttpError ? error.status : undefined
@@ -92,6 +106,8 @@ export function createWindowsUpdater(hooks: { refreshMenu: () => void; getToken:
       if (!manual && !approved) return
       if (status === 401 || status === 403) {
         await message('当前会话无法使用更新服务，请重新登录或检查桌宠权限。', 'warning')
+      } else if (platform === 'macos' && status === 404 && !approved) {
+        await message('暂时没有可用的 Mac 更新。')
       } else if (status === 429) {
         await message('更新请求太频繁，请稍等一会儿再试。', 'warning')
       } else {

@@ -11,6 +11,7 @@ window.pet.onUpdatePrompt((prompt) => {
   detail.hidden = !prompt.detail
   document.querySelector('#notes').textContent = prompt.notes ?? ''
   notesSection.hidden = !prompt.notes
+  download.textContent = prompt.confirmLabel ?? '下载更新'
   download.hidden = prompt.type !== 'question'
   later.textContent = prompt.type === 'question' ? '稍后' : '知道了'
   later.focus()

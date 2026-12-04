@@ -6,6 +6,7 @@ export type UpdatePrompt = {
   message: string
   detail?: string
   notes?: string
+  confirmLabel?: string
   type: 'question' | 'info' | 'warning'
 }
 

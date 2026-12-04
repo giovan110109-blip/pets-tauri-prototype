@@ -712,3 +712,40 @@ test('push authenticates in a frame and stops or reconnects cleanly when the hea
   tick(120_000)
   assert.equal(created.length, 2)
 })
+
+test('Mac checks its own channel, rejects cross-platform manifests and verifies DMG bytes before marking', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-update-mac-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const artifact = Buffer.from('fake disk image')
+  const sha512 = require('node:crypto').createHash('sha512').update(artifact).digest('base64')
+  const fileName = 'Pets-Setup-0.3.1-arm64.dmg'
+  const manifest = JSON.stringify({ version: '0.3.1', path: fileName, sha512,
+    files: [{ url: fileName, sha512, size: artifact.length }] })
+  const cloud = 'https://pets-updates.giovan.cn/pets/macos/arm64/' + Buffer.from(sha512, 'base64').toString('hex') +
+    '/' + fileName + '?e=2000000000&token=example-access:' + 'a'.repeat(27) + '='
+  const calls = []
+  let corrupt = false
+  const { parseManualRelease, fetchManualRelease, isNewerRelease, downloadManualRelease } = loadSource('manual-update', {}, {
+    fetch: async (url, options) => {
+      calls.push({ url, options })
+      if (url.endsWith('latest.yml')) return new Response(manifest)
+      if (options.method === 'HEAD') return new Response(null, { headers: { 'X-Pets-Download-Url': cloud } })
+      assert.equal(url, cloud)
+      assert.equal(options.headers.Authorization, undefined)
+      return new Response(corrupt ? Buffer.alloc(artifact.length) : artifact)
+    },
+  })
+  assert.throws(() => parseManualRelease(manifest), /安装包信息无效/)
+  const signal = new AbortController().signal
+  const release = await fetchManualRelease('test-session', signal, 'macos')
+  assert.equal(isNewerRelease(release.version, '0.3.0'), true)
+  assert.equal(isNewerRelease('0.3.0', release.version), false)
+  assert.ok(calls[0].url.endsWith('/macos/arm64/latest.yml'))
+  assert.equal(calls[0].options.headers.Authorization, 'Bearer test-session')
+  let marking = 0
+  const run = () => downloadManualRelease(release, 'test-session', dir, signal, () => {}, async () => { marking++ }, 'macos')
+  assert.deepEqual(fs.readFileSync(await run()), artifact)
+  corrupt = true
+  await assert.rejects(run, /完整性校验失败/)
+  assert.equal(marking, 1)
+})

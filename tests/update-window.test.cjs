@@ -113,3 +113,48 @@ test('update prompt is a visible, recoverable window and downloads only after it
   updater.dispose()
   assert.equal(ipcMain.listenerCount('pet:update-prompt-choice'), 0)
 })
+
+test('Mac update requires download consent and shows a separate Finder confirmation', async () => {
+  const prompts = []
+  const revealed = []
+  let downloadCount = 0
+  const file = path.join(__dirname, 'update-window.test.cjs')
+  const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'updates.ts'), 'utf8')
+  const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText
+  const deps = {
+    electron: { app: { isPackaged: true, getVersion: () => '0.3.0', getPath: () => '/downloads' },
+      shell: { showItemInFolder: (path) => revealed.push(path) } },
+    './manual-update': {
+      fetchManualRelease: async (_token, _signal, platform) => {
+        assert.equal(platform, 'macos'); return { version: '0.3.1' }
+      },
+      isNewerRelease: () => true, UpdateHttpError: class extends Error {},
+      downloadManualRelease: async (_release, _token, _downloads, _signal, _progress, _marker, platform) => {
+        assert.equal(platform, 'macos'); downloadCount++; return file
+      },
+    },
+    './update-window': { createUpdateWindow: () => ({
+      show: (options) => new Promise(resolve => prompts.push({ options, resolve })), dispose() {},
+    }) },
+  }
+  const module = { exports: {} }
+  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => deps[id] ?? require(id),
+    AbortController, console, process: { platform: 'darwin', arch: 'arm64' },
+    setTimeout: () => ({ unref() {} }), setInterval: () => ({ unref() {} }), clearTimeout() {}, clearInterval() {},
+  })
+  const updater = module.exports.createWindowsUpdater({ refreshMenu() {}, getToken: () => 'session', anchor() {} })
+  const flush = () => new Promise(resolve => setImmediate(resolve))
+  updater.menu().click()
+  await flush()
+  assert.equal(downloadCount, 0)
+  prompts[0].resolve(true)
+  await flush()
+  assert.equal(downloadCount, 1)
+  assert.equal(prompts[1].options.title, '安装包已下载')
+  assert.equal(prompts[1].options.confirmLabel, '在 Finder 中查看')
+  assert.deepEqual(revealed, [])
+  prompts[1].resolve(true)
+  await flush()
+  assert.deepEqual(revealed, [file])
+  updater.dispose()
+})
