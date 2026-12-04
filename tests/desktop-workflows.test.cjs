@@ -11,6 +11,8 @@ for (const platform of ['darwin','win32']) {
 test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-workflow-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const mcpInbox = path.join(dir, 'inbox')
+  fs.mkdirSync(mcpInbox)
   const root = path.join(__dirname, '..')
   const listeners = new EventEmitter()
   const app = Object.assign(new EventEmitter(), {
@@ -19,7 +21,9 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   })
   const windows = [], handlers = new Map()
   const incomingActions = [], noticeMotions = [], localPlayback = [], saveDialogs = [], studioConfirmations = []
+  const mcpDialogs = [], actionChanges = []
   let saveReference, confirmStudio = 0, providerCalls = 0
+  let confirmMcp = () => 0, mcpActionBytes = Buffer.alloc(0), mcpDecodeResult = ''
   const referencePng = Buffer.alloc(33)
   Buffer.from('89504e470d0a1a0a', 'hex').copy(referencePng)
   referencePng.writeUInt32BE(192, 16)
@@ -42,7 +46,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
       this.bounds = { x: 0, y: 0, width: opts.width, height: opts.height }
       this.webContents = Object.assign(new EventEmitter(), {
         mainFrame: {}, isDestroyed: () => false, isLoadingMainFrame: () => Boolean(this.loading), setWindowOpenHandler() {},
-        executeJavaScript: async () => 'data:image/png;base64,' + referencePng.toString('base64'),
+        executeJavaScript: async (code) => code.includes('帧没有透明背景') ? mcpDecodeResult : 'data:image/png;base64,' + referencePng.toString('base64'),
         send: (name, ...args) => {
           if (name === 'pet:ai-studio-confirmation') {
             studioConfirmations.push(args[0])
@@ -63,6 +67,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
           if (name === 'pet:chat-mode') chatModes.push(args[0])
           if (name === 'pet:motion') noticeMotions.push(args)
           if (name === 'pet:local-action') localPlayback.push(args[0])
+          if (name === 'pet:actions-local-changed') actionChanges.push(args[0])
           if (name === 'pet:incoming-text' || name === 'pet:incoming-heart') incomingActions.push([name, args[0]])
         },
       })
@@ -123,7 +128,11 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
     },
     shell: { openExternal: async (url) => { externalPages.push(url) } },
     dialog: {
-      async showMessageBox(_, opts) { dialogCalls.push(opts); return { response: confirmStudio } },
+      async showMessageBox(_, opts) {
+        if (opts.title === '导入本机桌宠素材') { mcpDialogs.push(opts); return { response: confirmMcp() } }
+        dialogCalls.push(opts)
+        return { response: confirmStudio }
+      },
       async showSaveDialog(window, opts) {
         saveDialogs.push({ window, opts })
         return saveReference?.() ?? { canceled: true }
@@ -154,9 +163,10 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
     electron,
     './pets-mcp': {
       mcpRoot: () => dir,
+      mcpInbox: () => mcpInbox,
       startDesktopMcp: call => { mcpStarts++; mcpCall = call; return { ready: Promise.resolve(), close() { mcpStops++ } } },
       codexMcpCommand: (_executable, adapter, target) => 'fixture-command ' + target + ' ' + adapter,
-      readMcpAction: async () => Buffer.alloc(0),
+      readMcpAction: async () => mcpActionBytes,
     },
     './codex-mcp-registration': { registerCodexMcp: async (target,signal) => { codexTargets.push({target,signal}); return 'registered' } },
     './public-assets': {
@@ -277,15 +287,24 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   assert.throws(()=>removeLocalRole(windows[0].event(),'jingjing'),/重新登录/)
   assert.throws(()=>removeLocalRole(chooser.event(),'xingjiuqi'),/正在使用|内置角色/)
   assert.throws(()=>removeLocalRole(chooser.event(),'jingjing'),/内置角色/)
-  const testRoleSource=path.join(dir,'fixture-removable-role')
+  const testRoleSource=path.join(mcpInbox,'fixture-removable-role')
   fs.cpSync(path.join(root,'assets','roles','jingjing'),testRoleSource,{recursive:true})
   const testRoleFile=path.join(testRoleSource,'pet.json')
   const testRole=JSON.parse(fs.readFileSync(testRoleFile))
   testRole.id='fixture-removable-role'
   fs.writeFileSync(testRoleFile,JSON.stringify(testRole))
-  const {RoleLibrary}=requireLocal('./role-library')
-  await new RoleLibrary(dir,root).importFolder(testRoleSource,async()=>true)
+  const importRole=()=>mcpCall('pets_import_role',{folderName:testRole.id},new AbortController().signal)
+  assert.equal((await importRole()).imported,false)
+  assert.ok(!handlers.get('pet:roles-list')(chooser.event()).some(r=>r.id===testRole.id))
+  const reportedBeforeImport=roleReports.length
+  confirmMcp=()=>1
+  assert.equal((await importRole()).roleId,testRole.id)
+  confirmMcp=()=>0
+  assert.match(mcpDialogs.at(-1).message,new RegExp(testRole.displayName))
   assert.ok(handlers.get('pet:roles-list')(chooser.event()).some(r=>r.id===testRole.id))
+  assert.equal(handlers.get('pet:roles-list')(chooser.event()).find(r=>r.selected).id,'xingjiuqi')
+  assert.equal(roleReports.length,reportedBeforeImport,'a private role import never selects or reports the role')
+  await assert.rejects(importRole(),/角色 ID 已存在/)
   const reportedBeforeRemoval=roleReports.length
   assert.equal(removeLocalRole(chooser.event(),testRole.id).cleanupPending,false)
   assert.ok(!handlers.get('pet:roles-list')(chooser.event()).some(r=>r.id===testRole.id))
@@ -433,6 +452,30 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   await assert.rejects(handlers.get('pet:actions-cloud-install')(actionsWindow.event(),alienId),/未绑定/)
   assert.ok((await new LocalActionLibrary(dir).list(sample.roleId)).some(x=>x.id===staleId),'old cache is preserved')
   const privateLib=new LocalActionLibrary(dir,()=>aid)
+  mcpActionBytes=alpha
+  const mcpAction={roleId:sample.roleId,fileName:'tea.webp',name:'抿茶',frameMs:150}
+  const importAction=(signal=new AbortController().signal)=>mcpCall('pets_import_action',mcpAction,signal)
+  const beforeMcpDialogs=mcpDialogs.length
+  mcpDecodeResult='第 2 帧没有透明背景。'
+  await assert.rejects(importAction(),/第 2 帧没有透明背景/)
+  assert.equal(mcpDialogs.length,beforeMcpDialogs)
+  mcpDecodeResult=''
+  assert.equal((await importAction()).imported,false)
+  const canceledImport=new AbortController()
+  confirmMcp=()=>{ canceledImport.abort(); return 1 }
+  assert.equal((await importAction(canceledImport.signal)).imported,false)
+  assert.ok(!(await privateLib.list(sample.roleId)).some(x=>x.name===mcpAction.name))
+  confirmMcp=()=>1
+  const imported=await importAction()
+  confirmMcp=()=>0
+  assert.equal(imported.imported,true)
+  assert.equal(imported.action.frameMs,150)
+  assert.equal(imported.action.frameCount,8)
+  assert.match(mcpDialogs.at(-1).message,/抿茶.*醒酒器/)
+  assert.deepEqual(actionChanges,[sample.roleId])
+  assert.ok((await handlers.get('pet:actions-list')(actionsWindow.event(),sample.roleId)).some(x=>x.id===imported.action.id))
+  assert.ok(!(await new LocalActionLibrary(dir,()=>bid).list(sample.roleId)).some(x=>x.id===imported.action.id))
+  assert.equal(actionPublications,0)
   const unpublished=await privateLib.saveGenerated({id:sample.roleId,frameWidth:192,frameHeight:208},'本机 AI 动作',90,alpha,aid,()=>true)
   const publish=handlers.get('pet:actions-publish-local')
   await assert.rejects(publish(pet.event(),sample.roleId,unpublished.id),/账号或角色/)
@@ -465,6 +508,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   assert.ok(photo.ok)
   assert.ok(photo.motions.includes('runRight'),'system motions remain selectable for a photo')
   const photoIds=Array.from(photo.extras,x=>x.id)
+  assert.ok(photoIds.includes(imported.action.id),'private current-role action is selectable')
   assert.ok(photoIds.includes('public:'+autoPublicId),'background-cached public action is selectable')
   assert.equal(photoIds.filter(x=>x==='public:'+sample.publicAssetId).length,1,'manual and background caches are deduplicated')
   assert.ok(!photoIds.includes('public:'+alienId),'other roles do not leak into the selector')

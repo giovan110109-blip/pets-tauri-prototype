@@ -184,6 +184,9 @@ contextBridge.exposeInMainWorld('petActions', {
   downloadSkill(roleId: string) { return ipcRenderer.invoke('pet:actions-skill-download', roleId) },
   motionAsset(roleId: string, motion: string) { return ipcRenderer.invoke('pet:actions-motion-asset', roleId, motion) },
   list(roleId: string) { return ipcRenderer.invoke('pet:actions-list', roleId) },
+  onLocalChanged(callback: (roleId: string) => void) {
+    ipcRenderer.on('pet:actions-local-changed', (_event, roleId: string) => callback(roleId))
+  },
   pick(roleId: string) { return ipcRenderer.invoke('pet:actions-pick', roleId) },
   save(roleId: string, draftId: string, name: string, frameMs: number) {
     return ipcRenderer.invoke('pet:actions-save', roleId, draftId, name, frameMs)

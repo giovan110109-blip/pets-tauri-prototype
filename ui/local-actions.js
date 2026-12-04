@@ -402,9 +402,15 @@ function renderActions() {
   ui.empty.hidden = entries.length > 0
 }
 async function refresh() {
-  cached = await api.list(role.id)
+  const target = role
+  const entries = await api.list(target.id)
+  if (target !== role) return
+  cached = entries
   renderActions()
 }
+api?.onLocalChanged((id) => {
+  if (role?.id === id) void refresh().catch((error) => setStatus(message(error),true))
+})
 async function loadCommunity(append = false) {
   if (!role || cloudLoading || (append && !cloudNext)) return
   const target = role.id

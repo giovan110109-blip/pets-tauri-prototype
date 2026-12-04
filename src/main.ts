@@ -2523,6 +2523,14 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (mcpSettings && !mcpSettings.isDestroyed() && !mcpSettings.webContents.isDestroyed())
       mcpSettings.webContents.send('pet:mcp-state',mcpView())
   }
+  async function confirmMcpImport(message: string, detail: string, signal: AbortSignal) {
+    if (signal.aborted || pet.isDestroyed()) return false
+    // macOS 需要有可见的父窗口才能显示可随 MCP 请求取消的确认框。
+    if (!pet.isVisible()) pet.showInactive()
+    const result = await dialog.showMessageBox(pet, { type:'question', title:'导入本机桌宠素材', message, detail,
+      buttons:['取消','导入本机'], defaultId:0, cancelId:0, noLink:true, signal })
+    return result.response === 1 && !signal.aborted
+  }
   function syncDesktopMcp() {
     const owner = accountId === session.getAccount()?.id && session.getToken() ? accountId : undefined
     if (!quitting && mcpSupported && owner && mcpDesired() && mcpOwner === owner && desktopMcp) return
@@ -2537,12 +2545,35 @@ function start(origin: string, lifecycle: PetLifecycle) {
     mcpStatus = 'starting'
     try {
       // Treat MCP as optional: a damaged adapter must never block desktop startup.
-      const { mcpRoot, readMcpAction, startDesktopMcp } = require('./pets-mcp') as typeof import('./pets-mcp')
+      const { mcpRoot, mcpInbox, readMcpAction, startDesktopMcp } = require('./pets-mcp') as typeof import('./pets-mcp')
       const directory = mcpRoot()
       const started = startDesktopMcp(async (name, args, signal) => {
         const account = session.getAccount(), token = session.getToken()
         if (quitting || !account || !token || account.id !== owner || desktopMcp !== started) throw new Error('请先登录本机桌宠。')
         const authorized = () => !quitting && desktopMcp === started && !signal.aborted && session.getToken() === token && session.getAccount()?.id === account.id
+        if (name === 'pets_import_role') {
+          if (!authorized() || roleOperation) throw new Error('暂时不能导入角色，请稍后重试。')
+          roleOperation = true
+          const canceled = new Error('已取消角色导入。')
+          try {
+            const folder = join(mcpInbox(directory), args.folderName as string)
+            // 角色库先读取并校验素材，确认后提交相同的内容，避免确认期间替换收件箱素材。
+            const id = await roles.importFolder(folder, async visual => {
+              if (/^public-[a-f0-9]{32}$/.test(visual.id)) throw new Error('本机角色不能使用公开角色 ID。')
+              if (!await verifyRoleVisual(visual)) return false
+              if (!authorized()) throw new Error('角色导入授权已失效。')
+              const accepted = await confirmMcpImport('将「' + visual.displayName + '」加入角色库？',
+                '导入后可在角色选择里启用。素材保存在本机。', signal)
+              if (!accepted) throw canceled
+              return true
+            }, authorized)
+            if (rolePicker && !rolePicker.isDestroyed()) rolePicker.webContents.send('pet:role-current-changed')
+            return { imported:true, roleId:id }
+          } catch (error) {
+            if (error === canceled) return { imported:false }
+            throw error
+          } finally { roleOperation = false }
+        }
         const listed = roles.list(account, role.id)
         const selected = args.roleId === undefined ? role.id : args.roleId
         if (name === 'pets_list_roles') {
@@ -2564,7 +2595,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
           const result = await downloadRoleReference(pet, {local:visual}, authorized)
           return { ...reference, exported: !result.canceled }
         }
-        if (name !== 'pets_validate_action') throw new Error('MCP 工具不可用。')
+        if (name !== 'pets_validate_action' && name !== 'pets_import_action') throw new Error('MCP 工具不可用。')
         const bytes = await readMcpAction(directory, args.fileName as string)
         const frameCount = inspectActionSheet(bytes, frame.width, frame.height)
         if (!authorized()) throw new Error('登录状态已变更，未继续校验。')
@@ -2593,7 +2624,26 @@ function start(origin: string, lifecycle: PetLifecycle) {
         if (!authorized()) throw new Error('登录状态已变更，未继续校验。')
         if (typeof invalidFrame !== 'string') throw new Error('WebP 图集无法解码。')
         if (invalidFrame) throw new Error(invalidFrame)
-        return { valid:true, roleId:selected, frameWidth:frame.width, frameHeight:frame.height, frameCount, frameMs:args.frameMs ?? 90 }
+        const frameMs = (args.frameMs as number | undefined) ?? 90
+        if (name === 'pets_validate_action') return { valid:true, roleId:selected, frameWidth:frame.width, frameHeight:frame.height, frameCount, frameMs }
+        if (roleOperation) throw new Error('请等当前角色操作完成再试。')
+        roleOperation = true
+        try {
+          const target = roles.candidate(selected)
+          const size = roleReferenceFrame(target)
+          if (size.width !== frame.width || size.height !== frame.height || target.displayName !== visual.displayName)
+            throw new Error('目标角色已变更，请重新导入。')
+          const actionName = (args.name as string).trim()
+          const accepted = await confirmMcpImport('将「' + actionName + '」加入「' + target.displayName + '」的动作库？',
+            frameCount + ' 帧，' + frameMs + ' 毫秒/帧。仅当前账号在本机可用。', signal)
+          if (!accepted) return { imported:false }
+          const action = await actions.saveGenerated({ id:selected, frameWidth:frame.width, frameHeight:frame.height },
+            actionName, frameMs, bytes, account.id, authorized)
+          if (actionsWindow && !actionsWindow.isDestroyed() && actionsTarget?.id === selected)
+            actionsWindow.webContents.send('pet:actions-local-changed', selected)
+          void refreshActions()
+          return { imported:true, action }
+        } finally { roleOperation = false }
       }, directory)
       desktopMcp = started
       void started.ready.then(() => {
