@@ -31,6 +31,9 @@
   --pet-shadow: 0 18px 32px -22px #6744336e, 0 3px 8px #51332410;
   --pet-control-height: 34px;
   --pet-titlebar-height: 48px;
+  --pet-titlebar-icon-size: 26px;
+  --pet-titlebar-font-size: 15px;
+  --pet-titlebar-close-size: 34px;
   scrollbar-color: var(--pet-control-line) transparent;
 }
 
@@ -59,6 +62,21 @@
 }
 .pet-titlebar img { width: 26px; height: 26px; border-radius: var(--pet-radius-control); }
 .pet-titlebar :is(h1, h2) { margin: 0; flex: 1; min-width: 0; font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pet-titlebar[data-window-titlebar] {
+  box-sizing: border-box; height: var(--pet-titlebar-height); min-height: var(--pet-titlebar-height);
+  flex: none; display: flex; align-items: center; gap: var(--pet-space-2);
+  padding: 0 var(--pet-space-3); margin: 0; border-bottom: 1px solid var(--pet-line);
+}
+.pet-titlebar[data-window-titlebar] > .pet-titlebar-icon {
+  display: block; width: var(--pet-titlebar-icon-size); height: var(--pet-titlebar-icon-size);
+  flex: none; object-fit: contain; border-radius: 8px; pointer-events: none;
+}
+.pet-titlebar[data-window-titlebar] > .pet-window-title {
+  flex: 1; min-width: 0; margin: 0;
+  font: 700 var(--pet-titlebar-font-size)/1.2 var(--pet-font);
+  color: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.pet-titlebar[data-window-titlebar] > [data-pet-close] { --pet-close-size: var(--pet-titlebar-close-size); }
 .pet-titlebar[data-drag] { -webkit-app-region: drag; app-region: drag; }
 .pet-titlebar :is(button, a, input) { -webkit-app-region: no-drag; app-region: no-drag; }
 .pet-window-body { min-height: 0; min-width: 0; overflow: auto; }

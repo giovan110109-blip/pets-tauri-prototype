@@ -1,0 +1,426 @@
+#[path = "chat_cache.rs"]
+pub mod cache;
+use crate::{accounts::Accounts, action_assets, action_preferences, public_catalog::asset_id, roles::Roles};
+use reqwest::{Method,Url};
+use serde_json::{json,Value};
+use std::collections::BTreeSet;
+use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
+
+struct Plan { method: Method, path: String, body: Option<Value> }
+const CHAT: &str="/api/pets/chat";
+const FRIENDS: &str="/api/pets/friends";
+const REMINDERS: &str="/api/pets/quick-reminders";
+
+fn get(path:String)->Plan{Plan{method:Method::GET,path,body:None}}
+fn post(path:String,body:Value)->Plan{Plan{method:Method::POST,path,body:Some(body)}}
+pub fn group_id(value:&str)->Option<&str>{value.strip_prefix("pet-group:").filter(|id|asset_id(id))}
+fn pair(value:&str)->bool{value.split_once(':').is_some_and(|(first,second)|asset_id(first)&&asset_id(second))}
+pub fn conversation(value:&str)->bool{
+    group_id(value).is_some() || value.strip_prefix("pet-friends:").is_some_and(pair) ||
+        value.strip_suffix(":jingjing").is_some_and(asset_id)
+}
+fn client_id(value:&str)->bool{action_assets::id_ok(&value.to_ascii_lowercase())}
+fn plain(value:&str,max:usize)->bool{
+    !value.trim().is_empty() && value.encode_utf16().count()<=max && !value.chars().any(|ch|ch.is_ascii_control())
+}
+fn query(base:&str,params:&[(&str,Option<&str>)])->String{
+    let mut url=Url::parse(&format!("http://localhost{base}")).expect("static route");
+    if params.iter().any(|(_,value)|value.is_some()){
+        let mut pairs=url.query_pairs_mut();
+        for (key,value) in params {if let Some(value)=value {pairs.append_pair(key,value);}}
+    }
+    if let Some(query)=url.query(){format!("{}?{query}",url.path())}else{url.path().into()}
+}
+fn optional<'a>(payload:&'a Value,key:&str,valid:fn(&str)->bool)->Option<Option<&'a str>>{
+    match payload.get(key){
+        None|Some(Value::Null)=>Some(None),
+        Some(value)=>value.as_str().filter(|text|valid(text)).map(Some)
+    }
+}
+fn roster(value:&Value,max:usize)->Option<Vec<&str>>{
+    let rows=value.as_array().filter(|rows|!rows.is_empty()&&rows.len()<=max)?;
+    let mut seen=BTreeSet::new();
+    rows.iter().map(|item|item.as_str().filter(|id|asset_id(id)&&seen.insert(*id))).collect()
+}
+fn body(draft:&Value,owner:&str)->Option<Value>{
+    let uuid=draft["clientId"].as_str().filter(|text|client_id(text))?;
+    let conv=optional(draft,"conversationId",conversation)?;
+    let group=conv.is_some_and(|c|group_id(c).is_some());
+    let kind=draft["kind"].as_str()?;
+    if group && kind!="text"{return None;}
+    let mut out=json!({"clientId":uuid,"kind":kind});
+    if let Some(conv)=conv {out["conversationId"]=json!(conv);}
+    let text=draft.get("text").and_then(Value::as_str);
+    let any_reminder=draft.get("reminderId").is_some()||draft.get("reminderRole").is_some()||draft.get("preset").is_some();
+    match kind{
+        "text" if !any_reminder=>{
+            let text=text.filter(|value|!value.trim().is_empty()&&value.encode_utf16().count()<=500)?;
+            out["text"]=json!(text);
+            if let Some(mentions)=draft.get("mentionIds"){
+                if !group{return None;}
+                let ids=roster(mentions,5)?;
+                if ids.contains(&owner){return None;}
+                out["mentionIds"]=json!(ids);
+            }
+        },
+        "heart" if text.is_none()&&!any_reminder&&draft.get("mentionIds").is_none()=>{},
+        "knock" if conv.is_some()&&text.is_none()&&!any_reminder&&draft.get("mentionIds").is_none()=>{},
+        "reminder" if draft.get("mentionIds").is_none()=>{
+            match (draft.get("reminderId"),draft.get("reminderRole"),draft.get("preset")){
+                (None,None,Some(preset)) if text.is_none()=>{
+                    let preset=preset.as_str().filter(|id|crate::quick_settings::builtin(id))?;
+                    out["preset"]=json!(preset);
+                }
+                (None,None,None)=>{out["text"]=json!(text.filter(|text|plain(text,100))?);}
+                (Some(id),Some(role),None) if conv.is_some()=>{
+                    out["reminderId"]=json!(id.as_str().filter(|id|action_preferences::reminder_id(id))?);
+                    out["reminderRole"]=json!(role.as_str().filter(|id|action_assets::role_ok(id))?);
+                    out["text"]=json!(text.filter(|text|plain(text,100))?);
+                }
+                _=>return None
+            }
+        },
+        _=>return None
+    }
+    Some(out)
+}
+fn plan(op:&str,value:&Value,owner:&str)->Option<Plan>{
+    let conv=||optional(value,"conversationId",conversation);
+    let identifier=||value["id"].as_str().filter(|id|asset_id(id));
+    let answer=||value["action"].as_str().filter(|action|matches!(*action,"accept"|"reject"));
+    let group=||value["conversationId"].as_str().and_then(group_id);
+    let code=||value["code"].as_str().filter(|value|value.len()==16&&value.bytes().all(|byte|byte.is_ascii_hexdigit()));
+    Some(match op{
+        "directory"=>get(format!("{FRIENDS}?groups=1")),
+        "history"=>get(query(&format!("{CHAT}/messages"),&[
+            ("before",optional(value,"before",asset_id)?),("conversationId",conv()?)
+        ])),
+        "send"=>post(format!("{CHAT}/messages"),body(value,owner)?),
+        "read"=>{
+            let mut data=json!({"readThrough":identifier()?,"syncRead":true});
+            if let Some(conv)=conv()?{
+                data["conversationId"]=json!(conv);
+                if group_id(conv).is_some(){data["includeMentions"]=json!(true);}
+            }
+            post(format!("{CHAT}/ack"),data)
+        },
+        "confirm"=>{
+            let conv=conv()?.filter(|conv|group_id(conv).is_none())?;
+            post(format!("{CHAT}/reminder-confirmation"),json!({"id":identifier()?,"conversationId":conv}))
+        },
+        "roleReminders"=>{
+            let conv=conv()?.filter(|conv|group_id(conv).is_none())?;
+            get(query(REMINDERS,&[("roleActions",Some("1")),("conversationId",Some(conv))]))
+        },
+        "friendLookup"=>post(format!("{FRIENDS}/lookup"),json!({"code":code()?})),
+        "friendRequest"=>post(format!("{FRIENDS}/requests"),json!({"code":code()?})),
+        "friendRespond"=>post(format!("{FRIENDS}/requests/{}/respond",identifier()?),json!({"action":answer()?})),
+        "friendChange"=>{
+            let id=value["id"].as_str().filter(|id|pair(id))?;
+            let op=value["action"].as_str().filter(|op|matches!(*op,"remove"|"block"|"unblock"))?;
+            post(format!("{FRIENDS}/{id}/{op}"),json!({}))
+        },
+        "contactProfile"=>get(query(&format!("{FRIENDS}/profile"),&[
+            ("userId",Some(value["userId"].as_str().filter(|id|asset_id(id))?)),
+            ("conversationId",optional(value,"conversationId",|id|group_id(id).is_some())?)
+        ])),
+        "groupFriendRequest"=>post(format!("{FRIENDS}/requests"),json!({
+            "peerId":value["peerId"].as_str().filter(|id|asset_id(id))?,
+            "conversationId":value["conversationId"].as_str().filter(|id|group_id(id).is_some())?
+        })),
+        "groupCreate"=>post(format!("{CHAT}/groups"),json!({
+            "name":value["name"].as_str().map(str::trim).filter(|text|(1..=40).contains(&text.chars().count()))?,
+            "memberIds":roster(&value["memberIds"],19)?
+        })),
+        "groupAdd"=>post(format!("{CHAT}/groups/{}/members",group()?),json!({"memberIds":roster(&value["memberIds"],19)?})),
+        "groupLeave"=>post(format!("{CHAT}/groups/{}/leave",group()?),json!({})),
+        "groupInviteRespond"=>post(format!("{CHAT}/group-invitations/{}/respond",identifier()?),json!({"action":answer()?})),
+        "presence"=>{
+            let ids=roster(&value["userIds"],50)?;
+            let mut data=json!({"userIds":ids});
+            if let Some(conv)=optional(value,"conversationId",|id|group_id(id).is_some())?{data["conversationId"]=json!(conv);}
+            post("/api/pets/presence".into(),data)
+        },
+        _=>return None
+    })
+}
+
+pub(crate) fn avatars(accounts:&Accounts,data:&mut Value){
+    match data {
+        Value::Array(items)=>items.iter_mut().for_each(|item|avatars(accounts,item)),
+        Value::Object(values)=>{
+            if let Some(avatar)=values.get_mut("avatar"){
+                let canonical=avatar.as_str().and_then(|path|accounts.avatar_url(path));
+                *avatar=json!(canonical.unwrap_or_default());
+            }
+            for (key,value) in values {if key!="avatar"{avatars(accounts,value);}}
+        },
+        _=>{}
+    }
+}
+
+pub(crate) fn normalize_directory(accounts: &Accounts, owner: &str, data: &mut Value) -> bool {
+    if !data["friendships"].is_array() || !data["requests"].is_array() { return false; }
+    avatars(accounts, data);
+    data["selfId"] = json!(owner);
+    if !data["previews"].is_array() { data["previews"] = json!([]); }
+    if !data["conversations"].is_array() { data["conversations"] = json!([]); }
+    true
+}
+
+pub(crate) async fn wire(accounts:&Accounts,token:&str,owner:&str,op:&str,payload:Value)->Value{
+    let Some(plan)=plan(op,&payload,owner) else {return json!({"ok":false,"message":"无效的桌宠消息请求。"});};
+    match accounts.request(plan.method,&plan.path,Some(token),plan.body,None).await{
+        Ok(mut data)=>{
+            let valid= match op {
+                "directory"=>normalize_directory(accounts,owner,&mut data),
+                "history"=>data["more"].is_boolean()&&data["messages"].as_array().is_some_and(|rows|
+                    rows.len()<=150 && rows.iter().all(|row|row["id"].as_str().is_some_and(asset_id))),
+                "send"=>data["id"].as_str().is_some_and(asset_id),
+                "read"=>data["unread"].is_boolean() &&
+                    data.get("unreadCount").is_none_or(|count| count.as_u64().is_some_and(|value| (value > 0) == (data["unread"] == true))) &&
+                    data.get("mentionedUnread").is_none_or(Value::is_boolean),
+                "confirm"=>data["id"]==payload["id"]&&data["conversationId"]==payload["conversationId"]&&
+                    data["kind"]=="reminder"&&data["sender"]=="admin"&&data["confirmedAt"].is_string(),
+                "roleReminders"=>action_preferences::defaults_valid(&data["motions"])&&
+                    action_preferences::defaults_valid(&data["extensions"]),
+                _=>data.is_object(),
+            };
+            if !valid{return json!({"ok":false,"message":"桌宠聊天响应无效。"});}
+            if op!="directory" {avatars(accounts,&mut data);}
+            if op=="presence"{
+                let requested=roster(&payload["userIds"],50).unwrap_or_default();
+                let known:Vec<&str>=data["knownIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                    .filter(|id|requested.contains(id)).collect();
+                let online:Vec<&str>=data["onlineIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
+                    .filter(|id|known.contains(id)).collect();
+                return json!({"ok":true,"data":{"knownIds":known,"onlineIds":online}});
+            }
+            json!({"ok":true,"data":data})
+        },
+        Err(error)=>{
+            if op=="send" {
+                if let Some(retry)=error.retry_after{
+                    return json!({"ok":false,"message":format!("发送太快了，请等 {retry} 秒再试。"),"retryAfterSeconds":retry});
+                }
+            }
+            json!({"ok":false,"message":error.message,"status":error.status()})
+        }
+    }
+}
+
+fn authorization(window:&WebviewWindow)->Result<(String,String),String>{
+    if window.label()!="chat" {return Err("请从聊天窗口操作。".into());}
+    let accounts=window.state::<Accounts>();
+    let owner=accounts.role_identity().ok_or("请登录桌宠。")?.0;
+    let token=accounts.role_token(&owner).ok_or("请登录桌宠。")?;
+    Ok((owner,token))
+}
+
+#[derive(Default)]
+pub struct View(std::sync::Mutex<Option<&'static str>>);
+pub fn open(app:&AppHandle)->tauri::Result<()>{open_view(app,"directory")}
+fn open_view(app:&AppHandle,view:&'static str)->tauri::Result<()>{
+    *app.state::<View>().0.lock().unwrap()=Some(view);
+    if !app.state::<Accounts>().signed_in(){return crate::account_windows::open_account(app,None);}
+    if let Some(window)=app.get_webview_window("chat"){
+        crate::placement::show(app,&window)?;
+        return window.emit("prototype-chat-mode",view);
+    }
+    let window=WebviewWindowBuilder::new(app,"chat",WebviewUrl::App("ui/chat.html".into()))
+        .title("醒酒器 · 桌宠聊天").inner_size(424.,536.).visible(false).focused(false).decorations(false)
+        .transparent(true).shadow(false).skip_taskbar(true)
+        .on_navigation(|url|matches!((url.scheme(),url.host_str()),
+            ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost"))) &&
+            url.port().is_none() && url.username().is_empty() && url.password().is_none() && url.path()=="/ui/chat.html")
+        .build()?;
+    crate::placement::show(app,&window)
+}
+
+pub fn reset(app:&AppHandle){
+    app.state::<cache::Cache>().clear_memory();
+    crate::mcp_local::clear(app);
+    app.state::<crate::chat_sync::Snapshot>().retain_directory(None);
+    if let Some(window)=app.get_webview_window("timers"){let _=window.close();}
+    if let Some(window)=app.get_webview_window("chat"){let _=window.close();}
+}
+
+#[tauri::command]
+pub fn initial_chat_mode(window:WebviewWindow)->Option<String>{
+    if window.label()!="chat"{return None;}
+    Some(window.state::<View>().0.lock().unwrap().unwrap_or("directory").into())
+}
+enum HeartRoute<'a>{Legacy,Single(&'a str),Contacts,Picker}
+fn heart_route(directory:&Value)->HeartRoute<'_>{
+    if directory["legacy"]==true{return HeartRoute::Legacy;}
+    let only=directory["friendships"].as_array().into_iter().flatten().filter_map(|row| {
+        if row["status"]=="active"&&row["canSend"]==true{
+            row["conversationId"].as_str().filter(|id|conversation(id)&&group_id(id).is_none())
+        }else{None}
+    }).collect::<BTreeSet<_>>();
+    match only.len(){0=>HeartRoute::Contacts,1=>HeartRoute::Single(only.into_iter().next().unwrap()),_=>HeartRoute::Picker}
+}
+#[tauri::command]
+pub async fn send_desktop_heart(window:WebviewWindow,client:String)->Value{
+    let failed=|message:&str|json!({"ok":false,"message":message});
+    if window.label()!="pet"||!client_id(&client){return failed("无效的爱心请求。");}
+    let accounts=window.state::<Accounts>();
+    let Some(owner)=accounts.role_identity().map(|(owner,_)|owner)else{
+        let _=crate::account_windows::open_account(window.app_handle(),None);
+        return failed("请先登录桌宠账号。");
+    };
+    let Some(token)=accounts.role_token(&owner)else{return failed("请先登录桌宠账号。");};
+    let mut directory=match accounts.request(Method::GET,"/api/pets/friends?groups=1",Some(&token),None,None).await{
+        Ok(value) if value["friendships"].is_array()=>value,
+        Err(error) if matches!(error.status(),404|405)=>json!({"legacy":true}),
+        _ => {
+            let msg="暂时无法读取好友列表，请重试。";
+            crate::mcp_import::toast(window.app_handle(),msg,"warning");
+            return failed(msg);
+        }
+    };
+    if accounts.role_token(&owner).as_deref()!=Some(&token){return failed("账号已切换。");}
+    avatars(&accounts,&mut directory);
+    let mut outgoing=json!({"clientId":client,"kind":"heart"});
+    match heart_route(&directory){
+        HeartRoute::Contacts=>{let _=open_view(window.app_handle(),"contacts");return failed("请先添加好友。");},
+        HeartRoute::Picker=>{let _=open_view(window.app_handle(),"heart");return failed("请选择收件人。");},
+        HeartRoute::Single(id)=>outgoing["conversationId"]=json!(id),
+        HeartRoute::Legacy=>{}
+    }
+    let result=wire(&accounts,&token,&owner,"send",outgoing).await;
+    if accounts.role_token(&owner).as_deref()!=Some(&token){return failed("账号已切换。");}
+    let message=if result["ok"]==true{"已发送爱心。"}else{result["message"].as_str().unwrap_or("暂时无法确认爱心是否送达，请重试。")};
+    crate::mcp_import::toast(window.app_handle(),message,if result["ok"]==true{"success"}else{"warning"});
+    result
+}
+
+#[tauri::command]
+pub async fn open_pet_chat(window:WebviewWindow)->Result<(),String>{
+    if window.label()!="pet"{return Err("请从桌宠打开聊天。".into());}
+    open(window.app_handle()).map_err(|_|"无法打开聊天窗口。".into())
+}
+#[tauri::command]
+pub async fn chat_window(window:WebviewWindow,action:String)->Result<(),String>{
+    let (owner,_)=authorization(&window)?;
+    match action.as_str() {
+        "close"=>window.close().map_err(|_|"无法关闭聊天窗口。".into()),
+        "drag"=>window.start_dragging().map_err(|_|"无法拖动聊天窗口。".into()),
+        "actions"=>{
+            let role=window.state::<Accounts>().role_identity().and_then(|data|data.1);
+            let current=window.state::<Roles>().active(Some((&owner,role.as_deref())));
+            action_assets::open(window.app_handle(),current).map_err(|_|"无法打开动作库。".into())
+        },
+        _=>Err("聊天窗口操作无效。".into())
+    }
+}
+#[tauri::command]
+pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
+    let Ok((owner,token))=authorization(&window) else {return json!({"ok":false,"message":"请先登录桌宠。"});};
+    let snapshot=window.state::<crate::chat_sync::Snapshot>();
+    let cache=window.state::<cache::Cache>();
+    if op=="directoryCached" {
+        return snapshot.cached_directory(&token).or_else(||cache.directory(&owner))
+            .map_or_else(||json!({"ok":false}),|mut cached|{
+                cache.apply_previews(&owner,&mut cached);
+                json!({"ok":true,"data":cached})
+            });
+    }
+    let history_id=payload["conversationId"].as_str().map(str::to_owned);
+    if op=="historyCached" {
+        let Some(id)=optional(&payload,"conversationId",conversation) else{return json!({"ok":false});};
+        return cache.history(&owner,id).map_or_else(||json!({"ok":false}),|cached|json!({"ok":true,"data":cached}));
+    }
+    let is_initial_history=op=="history" && payload["before"].is_null();
+    let _read_gate=if op=="read" {
+        let gate=snapshot.unread_gate.lock().await;
+        if !window.is_focused().unwrap_or(false) || !window.is_visible().unwrap_or(false) {
+            return json!({"ok":false,"message":"聊天窗口未处于焦点。"});
+        }
+        if !authorization(&window).is_ok_and(|record|record.0==owner&&record.1==token) {
+            return json!({"ok":false,"message":"账号已切换。"});
+        }
+        Some(gate)
+    } else {None};
+    let read_id=if op=="read"{payload["conversationId"].as_str().map(str::to_owned)}else{None};
+    if op=="presence" && !window.is_visible().unwrap_or(false) {return json!({"ok":false});}
+    let accounts=window.state::<Accounts>();
+    let mut result=wire(&accounts,&token,&owner,&op,payload).await;
+    if !authorization(&window).is_ok_and(|record|record.0==owner&&record.1==token) {
+        return json!({"ok":false,"message":"账号已切换。"});
+    }
+    if result["ok"]==true {
+        if op=="directory" {
+            cache.remember_directory(&owner,&result["data"]);
+            snapshot.remember_directory(&token,&result["data"]);
+            snapshot.apply(&token,&mut result["data"]);
+            cache.apply_previews(&owner,&mut result["data"]);
+        }
+        if op=="read" {snapshot.note_read(window.app_handle(), &token, read_id.as_deref(), &result["data"]);}
+        if is_initial_history {cache.remember_history(&owner,history_id.as_deref(),&result["data"]);}
+        if matches!(op.as_str(),"send"|"confirm") {cache.remember_live(&owner,std::slice::from_ref(&result["data"]));}
+    } else if matches!(op.as_str(),"directory"|"history") && matches!(result["status"].as_u64(),Some(401|403|404)) {
+        cache.forbid(&owner, if matches!(result["status"].as_u64(),Some(401)) {None} else {history_id.as_deref()});
+        if op=="directory" {snapshot.retain_directory(None);}
+    }
+    result
+}
+#[tauri::command]
+pub async fn chat_avatar(window:WebviewWindow,url:String)->Option<String>{
+    let auth=authorization(&window).ok()?;
+    let accounts=window.state::<Accounts>();
+    let url=accounts.avatar_url(&url)?;
+    let cache=window.state::<cache::Cache>();
+    if let Some(image)=cache.avatar(&auth.0,&url) {
+        return authorization(&window).is_ok_and(|current|current==auth).then_some(image);
+    }
+    let bytes=accounts.avatar_bytes(&url).await?;
+    if !authorization(&window).is_ok_and(|current|current==auth){return None;}
+    cache.remember_avatar(&auth.0,&url,&bytes);
+    cache::avatar_src(&bytes)
+}
+
+#[cfg(test)]
+mod tests{
+    #[test]
+    fn desktop_heart_only_auto_sends_to_one_active_private_recipient(){
+        let conv="pet-friends:aaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let another="pet-friends:aaaaaaaaaaaaaaaaaaaaaaaa:cccccccccccccccccccccccc";
+        assert!(matches!(heart_route(&json!({"friendships":[]})),HeartRoute::Contacts));
+        let single=json!({"friendships":[{"status":"active","canSend":true,"conversationId":conv},
+            {"status":"blocked","canSend":true,"conversationId":another}]});
+        assert!(matches!(heart_route(&single),HeartRoute::Single(id) if id==conv));
+        assert!(matches!(heart_route(&json!({"friendships":[{"status":"active","canSend":true,"conversationId":conv},
+            {"status":"active","canSend":true,"conversationId":another}]})),HeartRoute::Picker));
+    }
+
+    use super::*;
+    #[test]
+    fn read_ack_requests_cross_device_sync_without_mixing_delivery() {
+        let owner = "aaaaaaaaaaaaaaaaaaaaaaaa";
+        let group = "pet-group:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let id = "cccccccccccccccccccccccc";
+        let request = plan("read", &json!({"id":id,"conversationId":group}), owner).unwrap();
+        assert_eq!(request.path, "/api/pets/chat/ack");
+        assert_eq!(request.body.unwrap(), json!({"conversationId":group,"readThrough":id,"syncRead":true,"includeMentions":true}));
+    }
+
+    #[test]
+    fn validates_chat_routes_and_only_forwards_hardened_message_fields(){
+        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";
+        let peer="bbbbbbbbbbbbbbbbbbbbbbbb";
+        let thread=format!("pet-group:{peer}");
+        let fixture=json!({"clientId":"aabbccdd-aabb-aabb-aabb-aabbccddeeff","conversationId":thread,
+            "kind":"text","text":"你好","mentionIds":[peer],"sender":"spoof"});
+        let send=plan("send",&fixture,owner).unwrap();
+        assert_eq!(send.path,"/api/pets/chat/messages");
+        assert_eq!(send.method,Method::POST);
+        assert!(send.body.unwrap().get("sender").is_none());
+        assert!(plan("send",&json!({"clientId":fixture["clientId"],"conversationId":thread,"kind":"heart"}),owner).is_none());
+        let mut draft=fixture.clone();
+        draft["mentionIds"]=json!([owner]);
+        assert!(plan("send",&draft,owner).is_none());
+        assert!(plan("history",&json!({"conversationId":"../account"}),owner).is_none());
+        assert!(plan("https://elsewhere.invalid",&json!({}),owner).is_none());
+    }
+}

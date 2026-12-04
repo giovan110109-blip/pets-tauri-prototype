@@ -1,0 +1,420 @@
+use crate::{accounts::Accounts, chat::{avatars, conversation, group_id}, public_catalog::asset_id};
+use reqwest::Method;
+use serde_json::{json, Value};
+use std::{collections::{BTreeMap, HashSet, VecDeque}, sync::Mutex, time::Duration};
+use tauri::{AppHandle, Emitter, Manager};
+const CHAT:&str="/api/pets/chat";
+const SEEN:usize=1024;
+const MAX_SAFE:u64=9_007_199_254_740_991;
+
+#[derive(Default)]
+struct Cursor{
+    after:Option<u64>,
+    seen:HashSet<String>,
+    order:VecDeque<String>,
+}
+struct Page<'a>{
+    received:&'a [Value],
+    delta:&'a [Value],
+    cursor:Option<u64>,
+    reset:bool,
+    more:bool,
+}
+fn rows(value:&Value, max:usize)->Option<&[Value]>{
+    let rows=value.as_array()?;
+    (rows.len()<=max && rows.iter().all(|row|row["id"].as_str().is_some_and(asset_id)&&
+        (row["conversationId"].is_null()||row["conversationId"].as_str().is_some_and(conversation)))).then_some(rows)
+}
+impl Cursor{
+    fn path(&self,multi:bool,groups:bool,sync:bool)->String{
+        if !multi {return format!("{CHAT}/poll");}
+        let mut path=format!("{CHAT}/poll?all=1");
+        if groups {path.push_str("&groups=1");}
+        if sync {
+            path.push_str("&sync=1");
+            if let Some(after)=self.after {path.push_str(&format!("&after={after}"));}
+        }
+        path
+    }
+    fn parse<'a>(&self,data:&'a Value,sync:bool)->Option<Page<'a>>{
+        let received=rows(&data["messages"],120)?;
+        data["unread"].as_bool()?;
+        data["serverTime"].as_f64().filter(|time|time.is_finite())?;
+        let mut page=Page{received,delta:&[],cursor:None,reset:false,more:data["more"]==true};
+        if sync && !data["sync"].is_null() {
+            let delta=&data["sync"];
+            page.reset=delta["reset"].as_bool()?;
+            page.more|=delta["more"].as_bool()?;
+            let cursor=delta["cursor"].as_u64().filter(|cursor|*cursor<=MAX_SAFE)?;
+            if !page.reset && self.after.is_some_and(|old|old>cursor){return None;}
+            page.cursor=Some(cursor);
+            page.delta=rows(&delta["messages"],30)?;
+        }
+        Some(page)
+    }
+    fn deliver(&mut self,page:&Page<'_>)->Vec<Value>{
+        let mut fresh=Vec::new();
+        for row in page.received.iter().chain(if page.reset { [].iter() } else { page.delta.iter() }) {
+            let id=row["id"].as_str().expect("validated id");
+            if self.seen.insert(id.into()){
+                self.order.push_back(id.into());
+                fresh.push(row.clone());
+                if self.order.len()>SEEN{
+                    if let Some(id)=self.order.pop_front(){self.seen.remove(&id);}
+                }
+            }
+        }
+        fresh
+    }
+}
+#[derive(Default)]
+pub struct Snapshot {
+    data: Mutex<Option<(String, Value, Value)>>,
+    directory: Mutex<Option<(String, Value)>>,
+    // A poll started before a read acknowledgement must publish before that read,
+    // rather than restoring an unread count after it has been cleared.
+    pub(crate) unread_gate: tokio::sync::Mutex<()>,
+    read_refresh: tokio::sync::Notify,
+}
+fn update_read(summaries: &mut Value, id: &str, read: &Value) -> Option<bool> {
+    let unread = read["unread"].as_bool()?;
+    let rows = summaries.as_array_mut()?;
+    let row = rows.iter_mut().find(|row| row["conversationId"] == id)?;
+    row["unread"] = json!(unread);
+    for key in ["unreadCount", "mentionedUnread"] {
+        if let Some(value) = read.get(key) {
+            row[key] = value.clone();
+        } else if !unread || key == "unreadCount" {
+            if let Some(record) = row.as_object_mut() { record.remove(key); }
+        }
+    }
+    Some(rows.iter().any(|row| row["unread"] == true))
+}
+impl Snapshot{
+    fn replace(&self,data:Option<(String,Value,Value)>){
+        if let Ok(mut snapshot)=self.data.lock(){*snapshot=data;}
+    }
+    pub fn note_read(&self, app: &AppHandle, token: &str, id: Option<&str>, read: &Value) {
+        if let Some(id) = id {
+            if let Ok(mut snapshot) = self.data.lock() {
+                if let Some((_, summaries, _)) = snapshot.as_mut().filter(|saved| saved.0 == token) {
+                    if let Some(any) = update_read(summaries, id, read) { unread(app, any); }
+                }
+            }
+        } else if let Some(unread_state) = read["unread"].as_bool() {
+            unread(app, unread_state);
+        }
+        // Reconcile promptly even when push is disconnected and there is no cached summary.
+        self.read_refresh.notify_one();
+    }
+    pub fn remember_directory(&self, token: &str, data: &Value) {
+        if let Ok(mut directory) = self.directory.lock() {
+            *directory = Some((token.to_owned(), data.clone()));
+        }
+    }
+    pub fn cached_directory(&self, token: &str) -> Option<Value> {
+        let mut cached = {
+            let entry = self.directory.lock().ok()?;
+            entry.as_ref().filter(|entry| entry.0 == token)?.1.clone()
+        };
+        self.apply(token, &mut cached);
+        Some(cached)
+    }
+    pub fn retain_directory(&self, token: Option<&str>) {
+        if let Ok(mut directory) = self.directory.lock() {
+            if directory.as_ref().is_some_and(|entry| Some(entry.0.as_str()) != token) {
+                *directory = None;
+            }
+        }
+    }
+    pub fn apply(&self,token:&str,directory:&mut Value){
+        if let Ok(snapshot)=self.data.lock(){
+            if let Some((scope,conversations,previews))=snapshot.as_ref().filter(|saved|saved.0==token){
+                let _=scope;
+                directory["conversations"]=conversations.clone();
+                if let Some(rows)=directory["previews"].as_array_mut(){
+                    rows.extend(previews.as_array().into_iter().flatten().cloned());
+                }
+            }
+        }
+    }
+}
+fn current(accounts:&Accounts,owner:&str,token:&str)->bool{
+    accounts.role_token(owner).as_deref()==Some(token)
+}
+fn unread(app:&AppHandle,value:bool){
+    if let Some(pet)=app.get_webview_window("pet"){let _=pet.emit("prototype-chat-unread",value);}
+}
+fn acknowledged<'a>(page:&Page<'a>)->BTreeMap<&'a str,Vec<&'a str>>{
+    let mut groups=BTreeMap::<_,Vec<_>>::new();
+    for row in page.received{
+        let ids=groups.entry(row["conversationId"].as_str().unwrap_or_default()).or_default();
+        let id=row["id"].as_str().expect("validated id");
+        if !ids.contains(&id){ids.push(id);}
+    }
+    groups
+}
+async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&mut Cursor,dir:&mut Option<Value>,effects:&mut crate::chat_effects::Effects,failed:bool)->Result<bool,()>{
+    let mut legacy=false;
+    let store=app.state::<Snapshot>();
+    if dir.is_none(){
+        match accounts.request(Method::GET,"/api/pets/friends?groups=1",Some(token),None,None).await{
+            Ok(mut data)=>{
+                if !current(accounts,owner,token)||!crate::chat::normalize_directory(accounts,owner,&mut data){return Err(());}
+                app.state::<crate::chat::cache::Cache>().remember_directory(owner,&data);
+                store.remember_directory(token,&data);
+                *dir=Some(data);
+            },
+            Err(error) if matches!(error.status(),404|405)=>{ legacy=true; },
+            _=>return Err(())
+        }
+    }
+    if !current(accounts,owner,token){return Err(());}
+    let flags=dir.as_ref();
+    let sync=flags.is_some_and(|d|d["pushVersion"]==1);
+    let groups=flags.is_some_and(|d|d["groups"].is_array());
+    let mentions=flags.is_some_and(|d|d["mentionsVersion"]==1);
+    let gate=store.unread_gate.lock().await;
+    if !current(accounts,owner,token){return Err(());}
+    let mut data=match accounts.request(Method::GET,&cursor.path(!legacy,groups,sync),Some(token),None,None).await{
+        Ok(data)=>data,
+        Err(error)=>{
+            if current(accounts,owner,token)&&matches!(error.status(),401|403){unread(app,false);*dir=None;}
+            return Err(())
+        }
+    };
+    if !current(accounts,owner,token){return Err(());}
+    avatars(accounts,&mut data);
+    let page=cursor.parse(&data,sync).ok_or(())?;
+    let rows=cursor.deliver(&page);
+    app.state::<crate::chat::cache::Cache>().remember_live(owner,&rows);
+    unread(app,data["unread"]==true);
+    if let Some(pet)=app.get_webview_window("pet"){
+        if page.reset{clear_effects(app);}
+        let incoming=effects.collect(&data,&rows,pet.is_visible().unwrap_or(false));
+        crate::bubble::ingest(app,token,&rows,&data,effects.floor());
+        if !incoming.is_empty(){let _=pet.emit("prototype-incoming",incoming);}
+    }
+    crate::visitor::signal(app,token,effects.floor(),page.reset||data["sync"]["social"]==true||rows.iter().any(|row|row["social"]=="visit"));
+    let summary=data["conversations"].as_array().filter(|items|
+        items.len()<=1000 && items.iter().all(|v|v["conversationId"].as_str().is_some_and(conversation)));
+    if let Some(summaries)=summary{
+        let mut previews=BTreeMap::new();
+        if let Ok(snapshot)=store.data.lock(){
+            if let Some((_,_,prior))=snapshot.as_ref().filter(|saved|saved.0==token && !page.reset){
+                for row in prior.as_array().into_iter().flatten(){
+                    if let Some(id)=row["conversationId"].as_str(){previews.insert(id.to_owned(),row.clone());}
+                }
+            }
+        }
+        for row in &rows {
+            let Some(id)=row["conversationId"].as_str().filter(|id|summaries.iter().any(|v|v["conversationId"]==*id)) else{continue;};
+            if previews.get(id).is_none_or(|prior|row["createdAt"].as_str()>=prior["createdAt"].as_str()){
+                previews.insert(id.into(),row.clone());
+            }
+        }
+        previews.retain(|id,_|summaries.iter().any(|v|v["conversationId"]==id.as_str()));
+        store.replace(Some((token.into(),json!(summaries),json!(previews.into_values().collect::<Vec<_>>()))));
+    }
+    if let Some(window)=app.get_webview_window("chat"){
+        if page.reset{let _=window.emit("prototype-chat-reset",());}
+        if page.reset||data["sync"]["social"]==true||rows.iter().any(|row|row["social"].is_string()){
+            let _=window.emit("prototype-social-changed",());
+        }
+        if data["sync"]["directory"]==true{let _=window.emit("prototype-chat-directory",());}
+        if !rows.is_empty(){let _=window.emit("prototype-chat-messages",rows);}
+        if let Some(summaries)=summary{
+            let _=window.emit("prototype-chat-conversations",json!([summaries,data["incomingRequests"]]));
+        }
+        if let Some(items)=rows_for_confirmations(&data){let _=window.emit("prototype-chat-confirmations",items);}
+    }
+    drop(gate);
+    if data["sync"]["directory"]==true||failed{*dir=None;}
+    for (conv,ids) in acknowledged(&page){
+        if !current(accounts,owner,token){return Err(());}
+        let mut body=json!({"received":ids});
+        if !conv.is_empty(){body["conversationId"]=json!(conv);}
+        if mentions&&group_id(conv).is_some(){body["includeMentions"]=json!(true);}
+        match accounts.request(Method::POST,&format!("{CHAT}/ack"),Some(token),Some(body),None).await{
+            Ok(_)=>{},
+            Err(error) if group_id(conv).is_some()&&error.status()==404=>{*dir=None;},
+            Err(_)=>return Err(()),
+        }
+    }
+    if !current(accounts,owner,token){return Err(());}
+    if page.cursor.is_some(){cursor.after=page.cursor;}
+    Ok(page.more)
+}
+fn rows_for_confirmations(data:&Value)->Option<&[Value]>{
+    rows(&data["recentConfirmations"],60)
+}
+fn clear_effects(app:&AppHandle){
+    crate::bubble::clear_chat(app);
+    crate::visitor::recover(app);
+    if let Some(pet)=app.get_webview_window("pet"){let _=pet.emit("prototype-effects-clear",());}
+}
+pub async fn run(app:AppHandle){
+    use crate::chat_push::{self,Signal};
+    use futures_util::future::{select, Either};
+    use tokio::sync::watch;
+    let mut push:Option<(tauri::async_runtime::JoinHandle<()>,watch::Receiver<Signal>)>=None;
+    let mut observed=Signal::default();
+    let mut last_cycle=std::time::SystemTime::now();
+    let accounts=app.state::<Accounts>();
+    let store=app.state::<Snapshot>();
+    let mut prior=None;
+    let mut cursor=Cursor::default();
+    let mut directory=None;
+    let mut effects=crate::chat_effects::Effects::default();
+    let mut failures=0_u32;
+    let mut due=tokio::time::Instant::now();
+    loop{
+        let now=std::time::SystemTime::now();
+        if now.duration_since(last_cycle).is_ok_and(|duration|duration>Duration::from_secs(20)){
+            effects.recover();
+            clear_effects(&app);
+            if let Some((job,_))=push.take(){job.abort();}
+            observed=Signal::default();
+            due=tokio::time::Instant::now();
+        }
+        last_cycle=now;
+        let auth=accounts.role_identity().and_then(|(owner,_)| accounts.role_token(&owner).map(|token|(owner,token)));
+        if prior!=auth{
+            if let Some((job,_))=push.take(){job.abort();}
+            observed=Signal::default();
+            unread(&app,false);
+            store.replace(None);
+            store.retain_directory(auth.as_ref().map(|(_, token)| token.as_str()));
+            if prior.is_some(){crate::bubble::clear(&app);}
+            prior=auth;
+            effects=crate::chat_effects::Effects::default();
+            effects.recover();
+            clear_effects(&app);
+            cursor=Cursor::default();
+            directory=None;
+            failures=0;
+            due=tokio::time::Instant::now();
+        }
+        if let Some((owner,token))=&prior{
+            if let Some((_,receiver))=&mut push{
+                if receiver.has_changed().unwrap_or(false){
+                    let signal=*receiver.borrow_and_update();
+                    if signal.transitions.wrapping_sub(observed.transitions)>u64::from(!observed.ready) {
+                        effects.recover();
+                        clear_effects(&app);
+                    }
+                    if signal.needs_pull(observed,cursor.after){
+                        // Keep at least one second between catch-ups, even if more than one device is active.
+                        due=due.min(tokio::time::Instant::now()+Duration::from_secs(1));
+                    }
+                    observed=signal;
+                }
+            }
+            if tokio::time::Instant::now()>=due {
+                let seconds=match poll(&app,&accounts,owner,token,&mut cursor,&mut directory,&mut effects,failures>0).await{
+                    Ok(more)=>{
+                        failures=0;
+                        let advertised=directory.as_ref().map(|data|data["pushVersion"]==1);
+                        if advertised==Some(false){
+                            if let Some((job,_))=push.take(){job.abort();}
+                            observed=Signal::default();
+                        }
+                        if advertised==Some(true)&&push.is_none(){
+                            if let Some(url)=chat_push::endpoint(accounts.public_http().1){
+                                let (sender,receiver)=watch::channel(Signal::default());
+                                push=Some((tauri::async_runtime::spawn(chat_push::run(url,token.clone(),sender)),receiver));
+                            }
+                        }
+                        if more {1} else if push.as_ref().is_some_and(|(_,receiver)|receiver.borrow().ready){300}
+                        else if advertised==Some(true)||push.is_some(){60}
+                        else if app.get_webview_window("chat").is_some(){10}else{30}
+                    },
+                    Err(())=>{
+                        effects.recover();
+                        clear_effects(&app);
+                        if directory.is_none(){
+                            if let Some((job,_))=push.take(){job.abort();}
+                            observed=Signal::default();
+                        }
+                        failures=(failures+1).min(3);15*2_u64.pow(failures)
+                    }
+                };
+                due=tokio::time::Instant::now()+Duration::from_secs(seconds);
+            }
+        }
+        // Keep the account-change check bounded without waiting for the next network poll.
+        let tick = tokio::time::sleep(Duration::from_secs(1));
+        let wake = select(Box::pin(tick), Box::pin(store.read_refresh.notified()));
+        if let Some((_, receiver)) = &mut push {
+            let signaled = match select(Box::pin(wake), Box::pin(receiver.changed())).await {
+                Either::Left((Either::Right(_), _)) => { due=due.min(tokio::time::Instant::now()); false },
+                Either::Right((Ok(()), _)) => true,
+                _ => false,
+            };
+            if signaled { receiver.mark_changed(); }
+        } else if matches!(wake.await, Either::Right(_)) {
+            due=due.min(tokio::time::Instant::now());
+        }
+    }
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn reading_one_conversation_does_not_clear_other_badges() {
+        let mut summaries = json!([
+            {"conversationId":"first","unread":true,"unreadCount":2,"mentionedUnread":true,"latestSeq":9},
+            {"conversationId":"second","unread":true,"unreadCount":1},
+        ]);
+        assert_eq!(update_read(&mut summaries,"first",&json!({"unread":false,"unreadCount":0,"mentionedUnread":false})),Some(true));
+        assert_eq!(summaries[0]["latestSeq"],9);
+        assert_eq!(summaries[0]["mentionedUnread"],false);
+        assert_eq!(summaries[1]["unreadCount"],1);
+        assert_eq!(update_read(&mut summaries,"second",&json!({"unread":false})),Some(false));
+        assert!(summaries[1].get("unreadCount").is_none());
+        assert_eq!(update_read(&mut summaries,"unknown",&json!({"unread":false})),None);
+    }
+
+    #[test]
+    fn cached_directory_is_scoped_to_the_active_session_and_can_be_cleared() {
+        let store = Snapshot::default();
+        let value = json!({"friendships":[{"peer":{"nickname":"缓存好友"}}],"requests":[],"previews":[]});
+        store.remember_directory("owner-token",&value);
+        assert_eq!(store.cached_directory("owner-token"),Some(value.clone()));
+        assert_eq!(store.cached_directory("new-token"),None);
+        store.replace(Some(("owner-token".into(),json!([{"conversationId":"first","unreadCount":0}]),json!([]))));
+        assert_eq!(store.cached_directory("owner-token").unwrap()["conversations"][0]["unreadCount"],0);
+        store.retain_directory(Some("owner-token"));
+        assert!(store.cached_directory("owner-token").is_some());
+        store.retain_directory(None);
+        assert!(store.cached_directory("owner-token").is_none());
+    }
+
+    fn row(id:&str)->Value{json!({"id":id,"conversationId":"pet-group:0123456789abcdef01234567"})}
+    #[test]
+    fn sync_merges_and_acknowledges_only_delivery_rows(){
+        let mut cursor=Cursor::default();
+        let body=json!({"unread":true,"serverTime":123,"messages":[row("000000000000000000000001")],
+            "sync":{"cursor":7,"reset":false,"more":true,"messages":[row("000000000000000000000001"),row("000000000000000000000002")]}});
+        let page=cursor.parse(&body,true).unwrap();
+        assert!(page.more);
+        assert_eq!(cursor.deliver(&page).len(),2);
+        assert_eq!(acknowledged(&page).into_values().next().unwrap(),["000000000000000000000001"]);
+        assert!(cursor.deliver(&page).is_empty());
+        cursor.after=page.cursor;
+        assert!(cursor.path(true,true,true).ends_with("sync=1&after=7"));
+        assert_eq!(cursor.path(false,false,false),"/api/pets/chat/poll");
+    }
+    #[test]
+    fn cursor_rejects_backwards_unless_reset_and_skips_reset_history(){
+        let mut cursor=Cursor{after:Some(99),..Cursor::default()};
+        let mut body=json!({"unread":false,"serverTime":123,"messages":[],
+            "sync":{"cursor":12,"reset":false,"more":false,"messages":[row("000000000000000000000001")]}});
+        assert!(cursor.parse(&body,true).is_none());
+        body["sync"]["reset"]=json!(true);
+        let page=cursor.parse(&body,true).unwrap();
+        assert!(cursor.deliver(&page).is_empty());
+        body["sync"]["cursor"]=json!(MAX_SAFE+1);
+        assert!(cursor.parse(&body,true).is_none());
+    }
+}

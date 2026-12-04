@@ -1,74 +1,17 @@
 {
-  "name": "glasses-pet",
-  "version": "0.1.7",
+  "name": "pets-tauri-experiment",
+  "version": "0.1.0",
   "private": true,
-  "description": "醒酒器桌宠与本地定时提醒",
-  "author": "Giovan",
-  "main": "build/main.js",
   "scripts": {
-    "build": "tsc && esbuild ui/chat-components.mjs --bundle --minify --format=iife --outfile=build/chat-controls.js",
-    "start": "npm run build && electron .",
-    "dist:win": "npm run build && electron-builder --win nsis --x64",
-    "dist:mac": "bash scripts/build-mac-release.sh"
+    "start": "node tauri-prototype/run.mjs dev",
+    "dev": "node tauri-prototype/run.mjs dev",
+    "check": "node tauri-prototype/run.mjs check",
+    "pack:mac": "node tauri-prototype/run.mjs mac",
+    "pack:win": "node tauri-prototype/run.mjs win"
   },
   "devDependencies": {
     "@awesome.me/webawesome": "3.15.0",
-    "@types/node": "22.19.7",
-    "electron": "45.5.0",
-    "electron-builder": "26.18.0",
-    "esbuild": "0.28.2",
-    "typescript": "5.9.3"
-  },
-  "build": {
-    "appId": "com.giovan.glasses-pet",
-    "productName": "醒酒器桌宠",
-    "asarUnpack": [
-      "node_modules/koffi/build/koffi/**/*.node",
-      "build/pet-watchdog.js",
-      "build/pets-mcp.js"
-    ],
-    "directories": {
-      "output": "dist"
-    },
-    "files": [
-      "build/**/*",
-      "assets/**/*",
-      "ui/**/*"
-    ],
-    "win": {
-      "electronLanguages": ["zh-CN", "zh-TW", "en-US"],
-      "files": [
-        "!node_modules/koffi/build/koffi/!(win32_${arch}){,/**/*}"
-      ],
-      "icon": "assets/brand/windows.ico",
-      "executableName": "GlassesPet",
-      "signExecutable": false
-    },
-    "publish": {
-      "provider": "generic",
-      "url": "https://serve.giovan.cn/updates/pets/windows/x64/",
-      "useMultipleRangeRequest": false
-    },
-    "nsis": {
-      "include": "installer/lifecycle.nsh",
-      "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
-      "oneClick": false,
-      "allowElevation": false,
-      "perMachine": false,
-      "deleteAppDataOnUninstall": false,
-      "shortcutName": "醒酒器桌宠",
-      "installerIcon": "assets/brand/windows.ico",
-      "uninstallerIcon": "assets/brand/windows.ico",
-      "installerHeader": "assets/brand/installer-header.bmp",
-      "installerSidebar": "assets/brand/installer-sidebar.bmp"
-    },
-    "mac": {
-      "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
-      "icon": "assets/icon.png"
-    }
-  },
-  "dependencies": {
-    "js-yaml": "4.3.2",
-    "koffi": "2.16.4"
+    "@tauri-apps/cli": "2.13.0",
+    "esbuild": "0.28.2"
   }
 }

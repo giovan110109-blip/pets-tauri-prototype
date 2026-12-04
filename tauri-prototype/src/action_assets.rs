@@ -1,0 +1,702 @@
+use crate::{accounts::{bounded,Accounts},public_catalog::{asset_id,fetch_media,Media,request},role_cache,roles::Roles};
+use base64::{engine::general_purpose::STANDARD,Engine};
+use reqwest::{Client,Url};
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Value};
+use sha2::{Digest,Sha256};
+use std::{fs,path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+use tauri_plugin_dialog::DialogExt;
+use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
+
+#[derive(Clone,Deserialize,Serialize)]
+#[serde(rename_all="camelCase")]
+pub(crate) struct PublicAction {
+    pub id:String,kind:String,pub role_id:String,pub name:String,pub frame_width:usize,pub frame_height:usize,
+    pub frame_count:usize,pub frame_ms:usize,pub version:Option<String>,
+}
+impl PublicAction {
+    fn valid(&self)->bool {
+        self.kind=="action" && asset_id(&self.id) &&
+        (role_ok(&self.role_id) || self.role_id=="unbound") &&
+        !self.name.is_empty() && self.name.encode_utf16().count()<=30 &&
+        (1..=512).contains(&self.frame_width) && (1..=512).contains(&self.frame_height) &&
+        (1..=60).contains(&self.frame_count) && (40..=1000).contains(&self.frame_ms) &&
+        self.version.as_ref().is_none_or(|v|v.len()==64 && role_cache::hex(v))
+    }
+    fn compatible(&self,role:&Value)->bool {
+        role["id"]==self.role_id &&
+        self.frame_width==role["cellWidth"].as_u64().unwrap_or(192) as usize &&
+        self.frame_height==role["cellHeight"].as_u64().unwrap_or(208) as usize
+    }
+}
+#[derive(Deserialize)]
+struct Catalogue {items:Vec<PublicAction>,next:Option<String>}
+#[derive(Deserialize)]
+struct Detail {#[serde(flatten)] action:PublicAction,files:Vec<Media>}
+#[derive(Deserialize)]
+struct Reply<T> {success:bool,data:T}
+
+pub(crate) fn role_ok(id:&str)->bool {
+    matches!(id,"chibi-glasses"|"jingjing"|"xingjiuqi") || role_cache::stored_id(id)
+}
+
+async fn query<T:serde::de::DeserializeOwned>(client:&Client,url:Url)->Result<T,String> {
+    let response=request(client,url).send().await.map_err(|_|"无法连接公开动作库。")?;
+    if !response.status().is_success(){return Err("公开动作不存在或不可用。".into());}
+    let bytes=bounded(response,256*1024).await.map_err(|err|err.message)?;
+    let reply:Reply<T>=serde_json::from_slice(&bytes).map_err(|_|"公开动作配置无效。")?;
+    if !reply.success {return Err("无法读取公开动作。".into());}
+    Ok(reply.data)
+}
+
+pub async fn reminder_name(client:&Client,origin:&Url,role:&str,asset:&str,width:usize,height:usize)->Option<Value>{
+    if !asset_id(asset){return None;}
+    let url=origin.join(&format!("/api/pets/assets/{asset}")).ok()?;
+    let response=request(client,url).send().await.ok()?;
+    if matches!(response.status().as_u16(),404|410){return Some(json!({"id":asset,"unavailable":true}));}
+    if !response.status().is_success(){return None;}
+    let bytes=bounded(response,256*1024).await.ok()?;
+    let response:Reply<Detail>=serde_json::from_slice(&bytes).ok()?;
+    if !response.success{return None;}
+    let action=response.data.action;
+    if !action.valid() || action.id!=asset{return None;}
+    if action.role_id!=role{return Some(json!({"id":asset,"unavailable":true}));}
+    Some(json!({"id":asset,"name":action.name,"downloadable":action.frame_width==width&&action.frame_height==height}))
+}
+
+fn local_id(asset:&str)->String {
+    let hex:String=Sha256::digest(format!("public-action:{asset}")).iter()
+        .map(|b|format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}",&hex[..8],&hex[8..12],&hex[12..16],&hex[16..20],&hex[20..32])
+}
+pub(crate) fn id_ok(id:&str)->bool {
+    id.len()==36 && id.bytes().enumerate().all(|(i,b)| if [8,13,18,23].contains(&i) {b==b'-'}
+        else {b.is_ascii_digit() || (b'a'..=b'f').contains(&b)})
+}
+#[derive(Clone,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+pub struct Saved {
+    id:String,role_id:String,name:String,frame_width:usize,frame_height:usize,frame_count:usize,
+    frame_ms:usize,public_asset_id:String,source_role_id:String,cache_version:Option<String>,
+    cache_bytes:usize,cache_downloaded:bool,
+}
+pub(crate) fn visual(row:&Saved,bytes:&[u8])->Value {
+    let mut result=serde_json::to_value(row).unwrap();
+    result["imageUrl"]=json!(format!("data:image/webp;base64,{}",STANDARD.encode(bytes)));
+    result
+}
+pub fn inspect(bytes:&[u8],width:usize,height:usize)->Result<usize,String> {
+    let (actual_width,actual_height)=crate::webp::dimensions(bytes).ok_or("不是有效的静态 WebP 或文件已损坏。")?;
+    if width==0 || height==0 || width>512 || height>512 || height!=actual_height || actual_width%width!=0 {
+        return Err("图集尺寸不匹配：每帧须和角色同尺寸，单行横排。".into());
+    }
+    let count=actual_width/width;
+    if count>60 || actual_width*actual_height>12*1024*1024 {return Err("图集超出 60 帧或像素总数限制。".into());}
+    let decoded=crate::role_reference::decode(bytes)?;
+    if !decoded.color().has_alpha(){return Err("图集没有 Alpha 透明通道。".into());}
+    Ok(count)
+}
+
+struct Draft {
+    id: String, role: String, token: String, bytes: Vec<u8>, created: Instant,
+    width: usize, height: usize, frames: usize,
+}
+pub struct Actions {
+    root:PathBuf,
+    _temp:Option<tempfile::TempDir>,
+    pub(crate) pending:tokio::sync::Mutex<()>,
+    target:Mutex<Option<String>>,
+    draft:Mutex<Option<Draft>>,
+    serial:AtomicU64,
+}
+impl Actions {
+    pub fn new(path:Option<PathBuf>)->Result<Self,String> {
+        let temp=if path.is_none(){Some(tempfile::tempdir().map_err(|_|"无法建立隔离动作目录。")?)}else{None};
+        let root=path.unwrap_or_else(||temp.as_ref().unwrap().path().join("actions"));
+        Ok(Self{root,_temp:temp,pending:tokio::sync::Mutex::new(()),target:Mutex::new(None),draft:Mutex::new(None),serial:AtomicU64::new(0)})
+    }
+    fn directory(&self,role:&str)->Result<PathBuf,String> {
+        if !role_ok(role){return Err("角色无效。".into());}
+        Ok(self.root.join(role))
+    }
+    pub(crate) fn target(&self)->Option<String> {
+        self.target.lock().unwrap_or_else(|p|p.into_inner()).clone()
+    }
+    fn set_target(&self,role:&str){
+        *self.target.lock().unwrap_or_else(|p|p.into_inner())=Some(role.to_owned());
+    }
+    fn claim_draft(&self,id:&str,role:&str,token:&str) -> Result<Draft,String> {
+        let mut draft=self.draft.lock().unwrap_or_else(|p|p.into_inner());
+        if !draft.as_ref().is_some_and(|d|d.id==id && d.role==role && d.token==token &&
+            d.created.elapsed()<=Duration::from_secs(3600)) {
+            return Err("预览已过期，请重新选择图集。".into());
+        }
+        Ok(draft.take().unwrap())
+    }
+    pub(crate) fn row(&self,role:&str,id:&str)->Result<Saved,String> {
+        if !id_ok(id){return Err("动作 ID 无效。".into());}
+        let base=self.directory(role)?;
+        let dir=base.join(id);
+        if [&self.root,&base,&dir].iter().any(|p|!fs::symlink_metadata(p).is_ok_and(|m|m.is_dir())){
+            return Err("找不到本机动作。".into());
+        }
+        let row:Saved=serde_json::from_slice(&role_cache::read_regular(&dir.join("action.json"),8192)?)
+            .map_err(|_|"动作配置损坏。")?;
+        if row.id!=id || row.role_id!=role || row.source_role_id!=role ||
+            !asset_id(&row.public_asset_id) || local_id(&row.public_asset_id)!=id ||
+            !(1..=60).contains(&row.frame_count) || !(40..=1000).contains(&row.frame_ms) ||
+            !(1..=role_cache::SHEET_LIMIT).contains(&row.cache_bytes) {
+            return Err("本机动作配置与角色不匹配。".into());
+        }
+        Ok(row)
+    }
+    fn list(&self,role:&str)->Vec<Saved> {
+        let Ok(dir)=self.directory(role) else {return Vec::new();};
+        let Ok(rows)=fs::read_dir(dir) else {return Vec::new();};
+        let mut rows:Vec<_>=rows.flatten().take(100).filter_map(|file|self.row(role,file.file_name().to_str()?).ok()).collect();
+        rows.sort_by(|a,b|a.name.cmp(&b.name));
+        rows
+    }
+    fn private_base(&self,owner:&str,role:&str)->Result<PathBuf,String>{
+        if !asset_id(owner)||!role_ok(role){return Err("无效的动作拥有者或角色。".into());}
+        Ok(self.root.join(".local").join(owner).join(role))
+    }
+    fn private_row(&self,owner:&str,role:&str,id:&str)->Result<Saved,String>{
+        if !id_ok(id){return Err("动作 ID 无效。".into());}
+        let base=self.private_base(owner,role)?;
+        let dir=base.join(id);
+        if dir.ancestors().take(5).any(|p|!fs::symlink_metadata(p).is_ok_and(|m|m.is_dir())){
+            return Err("本机动作不存在。".into());
+        }
+        let row:Saved=serde_json::from_slice(&role_cache::read_regular(&dir.join("action.json"),8192)?)
+            .map_err(|_|"本机动作损坏。")?;
+        if row.id!=id||row.role_id!=role||row.source_role_id!=role||!row.public_asset_id.is_empty()||
+            !(1..=60).contains(&row.frame_count)||!(1..=512).contains(&row.frame_width)||
+            !(1..=512).contains(&row.frame_height)||!(40..=1000).contains(&row.frame_ms){
+            return Err("本机动作配置无效。".into());
+        }
+        Ok(row)
+    }
+    fn private_list(&self,owner:&str,role:&str)->Vec<Saved>{
+        let Ok(base)=self.private_base(owner,role)else{return vec![];};
+        let Ok(entries)=fs::read_dir(base)else{return vec![];};
+        entries.flatten().take(100).filter_map(|entry|self.private_row(owner,role,entry.file_name().to_str()?).ok()).collect()
+    }
+    pub fn owned_row(&self,owner:&str,role:&str,id:&str)->Result<Saved,String>{
+        self.private_row(owner,role,id).or_else(|_|self.row(role,id))
+    }
+    pub fn owned_visual(&self,owner:&str,role:&str,id:&str)->Result<Value,String>{
+        if let Ok(row)=self.private_row(owner,role,id){
+            let bytes=role_cache::read_regular(&self.private_base(owner,role)?.join(id).join("sheet.webp"),role_cache::SHEET_LIMIT)?;
+            if row.cache_bytes!=bytes.len()||crate::webp::dimensions(&bytes)!=Some((row.frame_width*row.frame_count,row.frame_height)){
+                return Err("本机动作图集已损坏。".into());
+            }
+            return Ok(visual(&row,&bytes));
+        }
+        self.timer_visual(role,id)
+    }
+    pub fn install_private(&self,owner:&str,role:&str,id:&str,name:&str,ms:usize,width:usize,height:usize,frames:usize,
+        bytes:Vec<u8>,valid:impl Fn()->bool)->Result<Saved,String>{
+        let base=self.private_base(owner,role)?;
+        if !id_ok(id)||!valid()||!(40..=1000).contains(&ms)||!(1..=60).contains(&frames)||name.is_empty(){
+            return Err("导入请求已失效。".into());
+        }
+        let fail=|_|"无法保存本机动作。".to_owned();
+        let mut path=self.root.clone();
+        for part in ["", ".local",owner,role]{
+            if !part.is_empty(){path.push(part);}
+            if !path.exists(){if part.is_empty(){fs::create_dir_all(&path).map_err(fail)?;}else{fs::create_dir(&path).map_err(fail)?;}}
+            if !fs::symlink_metadata(&path).is_ok_and(|m|m.is_dir()){return Err("本机动作目录无效。".into());}
+        }
+        let dest=base.join(id);
+        if fs::symlink_metadata(&dest).is_ok()||self.private_list(owner,role).len()>=24{return Err("动作已存在或达到本地上限。".into());}
+        let row=Saved{id:id.into(),role_id:role.into(),source_role_id:role.into(),name:name.into(),
+            frame_ms:ms,frame_width:width,frame_height:height,frame_count:frames,public_asset_id:String::new(),
+            cache_version:None,cache_bytes:bytes.len(),cache_downloaded:false};
+        let temp=tempfile::Builder::new().prefix(".local-").tempdir_in(&base).map_err(fail)?;
+        fs::write(temp.path().join("sheet.webp"),bytes).map_err(fail)?;
+        fs::write(temp.path().join("action.json"),serde_json::to_vec(&row).map_err(|_|"本机动作数据无效。")?).map_err(fail)?;
+        if !valid(){return Err("导入请求已失效。".into());}
+        fs::rename(temp.path(),dest).map_err(fail)?;
+        Ok(row)
+    }
+    pub fn timer_choices(&self,owner:&str,role:&str,allowed:impl Fn(&str)->bool)->Vec<Value>{
+        self.list(role).into_iter().chain(self.private_list(owner,role)).filter(|row|allowed(&row.id)).map(|row|
+            json!({"id":row.id,"roleId":row.role_id,"name":row.name})).collect()
+    }
+    pub fn timer_visual(&self,role:&str,id:&str)->Result<Value,String>{
+        let row=self.row(role,id)?;
+        let bytes=self.read_sheet(&row)?;
+        Ok(visual(&row,&bytes))
+    }
+    pub(crate) fn read_sheet(&self,row:&Saved)->Result<Vec<u8>,String> {
+        let bytes=role_cache::read_regular(&self.directory(&row.role_id)?.join(&row.id).join("sheet.webp"),role_cache::SHEET_LIMIT)?;
+        let dims=crate::webp::dimensions(&bytes);
+        if row.frame_width.checked_mul(row.frame_count).map(|w|(w,row.frame_height))!=dims || bytes.len()!=row.cache_bytes {
+            return Err("缓存动作损坏，请重新下载。".into());
+        }
+        Ok(bytes)
+    }
+    fn install(&self,row:Saved,bytes:Vec<u8>)->Result<Saved,String> {
+        let dir=self.directory(&row.role_id)?;
+        let dest=dir.join(&row.id);
+        let error=|_|"无法保存本机动作。".to_owned();
+        fs::create_dir_all(&dir).map_err(error)?;
+        if [&self.root,&dir].iter().any(|p|!fs::symlink_metadata(p).is_ok_and(|m|m.is_dir())){
+            return Err("本机动作目录不可用。".into());
+        }
+        let present=fs::symlink_metadata(&dest).is_ok();
+        if present { self.row(&row.role_id,&row.id)?; }
+        else if self.list(&row.role_id).len()>=24 {return Err("每个角色最多缓存 24 个自定义动作。".into());}
+        let temp=tempfile::Builder::new().prefix(".action-").tempdir_in(&dir).map_err(error)?;
+        let ready=temp.path().join("ready");
+        let previous=temp.path().join("previous");
+        fs::create_dir(&ready).map_err(error)?;
+        fs::write(ready.join("sheet.webp"),bytes).map_err(error)?;
+        fs::write(ready.join("action.json"),serde_json::to_vec(&row).map_err(|_|"无法记录动作信息。")?).map_err(error)?;
+        if present {fs::rename(&dest,&previous).map_err(error)?;}
+        if fs::rename(&ready,&dest).is_err(){
+            if present && fs::rename(&previous,&dest).is_err(){let _=temp.keep();}
+            return Err("无法更新本机动作。".into());
+        }
+        Ok(row)
+    }
+}
+
+fn account(window:&WebviewWindow)->Result<(String,String),String>{
+    if window.label()!="actions" {return Err("请在动作库窗口操作。".into());}
+    let svc=window.state::<Accounts>();
+    let owner=svc.role_identity().ok_or("请先登录桌宠。")?.0;
+    let token=svc.role_token(&owner).ok_or("请先登录桌宠。")?;
+    Ok((owner,token))
+}
+pub(crate) fn target(window:&WebviewWindow,role:&str)->Result<(String,String),String>{
+    let auth=account(window)?;
+    if window.state::<Actions>().target().as_deref()!=Some(role){return Err("角色已切换，请重试。".into());}
+    Ok(auth)
+}
+
+pub fn open(app:&AppHandle,id:String)->tauri::Result<()> {
+    if !app.state::<Accounts>().signed_in() {return crate::account_windows::open_account(app,None);}
+    let selector=if role_ok(&id){id}else{"chibi-glasses".into()};
+    if let Some(window)=app.get_webview_window("actions") {
+        if app.state::<Actions>().target().as_deref()!=Some(&selector) {
+            let mut url=window.url()?;
+            url.set_query(Some(&format!("roleId={selector}")));
+            window.navigate(url)?;
+        }
+        return crate::placement::show(app,&window);
+    }
+    let path=format!("ui/local-actions.html?roleId={selector}");
+    let window=WebviewWindowBuilder::new(app,"actions",WebviewUrl::App(path.into()))
+        .title("动作库 · 醒酒器桌宠").inner_size(430.,554.).visible(false).focused(false).decorations(false)
+        .transparent(true).shadow(false).resizable(false).skip_taskbar(true)
+        .on_navigation(|url| matches!((url.scheme(),url.host_str()),
+            ("tauri",Some("localhost")) | ("http"|"https",Some("tauri.localhost"))) &&
+            url.port().is_none() && url.username().is_empty() && url.password().is_none() &&
+            url.path()=="/ui/local-actions.html").build()?;
+    crate::placement::show(app,&window)
+}
+
+#[tauri::command]
+pub async fn open_role_actions(window:WebviewWindow,id:String)->Result<(),String>{
+    if window.label()!="roles" || !window.state::<Accounts>().signed_in() {return Err("请在角色选择窗口操作。".into());}
+    window.state::<Roles>().visual(&id)?;
+    open(window.app_handle(),id).map_err(|_|"无法打开动作库。".into())
+}
+
+#[tauri::command]
+pub fn actions_roles(window:WebviewWindow)->Result<Vec<Value>,String>{
+    account(&window)?;
+    crate::roles::available_roles(window.app_handle())
+}
+#[tauri::command]
+pub fn actions_role(window:WebviewWindow,id:String)->Result<Value,String>{
+    account(&window)?;
+    let roles=window.state::<Roles>();
+    let actions=window.state::<Actions>();
+    let _guard=actions.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
+    let mut role=roles.visual(&id)?;
+    if let Some(obj)=role.as_object_mut(){obj.remove("assetUrls");}
+    actions.set_target(&id);
+    Ok(role)
+}
+#[tauri::command]
+pub fn actions_motion_asset(window:WebviewWindow,role_id:String,motion:String)->Result<Option<String>,String>{
+    target(&window,&role_id)?;
+    if crate::roles::builtin(&role_id).is_some() {return Ok(None);}
+    let detail=window.state::<Roles>().visual(&role_id)?;
+    let Some(sheet)=detail["motions"][motion]["sheet"].as_str() else {return Ok(None);};
+    Ok(detail["assetUrls"][sheet].as_str().map(str::to_owned))
+}
+#[tauri::command]
+pub fn actions_list(window:WebviewWindow,role_id:String)->Result<Vec<Saved>,String>{
+    let (owner,_)=target(&window,&role_id)?;
+    let actions=window.state::<Actions>();
+    Ok(actions.list(&role_id).into_iter().chain(actions.private_list(&owner,&role_id)).collect())
+}
+#[tauri::command]
+pub fn actions_load(window:WebviewWindow,role_id:String,id:String)->Result<Value,String>{
+    let (owner,_)=target(&window,&role_id)?;
+    window.state::<Actions>().owned_visual(&owner,&role_id,&id)
+}
+#[tauri::command]
+pub async fn actions_public(window:WebviewWindow,before:Option<String>)->Result<Value,String>{
+    let roles=window.state::<Roles>();
+    let actions=window.state::<Actions>();
+    let id=actions.target().ok_or("请先选择角色。")?;
+    let (owner,token)=target(&window,&id)?;
+    let active=roles.visual(&id)?;
+    if before.as_ref().is_some_and(|cursor|!asset_id(cursor)){return Err("列表页码无效。".into());}
+    let accounts=window.state::<Accounts>();
+    let (client,origin)=accounts.public_http();
+    let mut url=origin.join("/api/pets/assets").map_err(|_|"动作库地址无效。")?;
+    url.query_pairs_mut().append_pair("kind","action");
+    if let Some(start)=before.as_ref() {url.query_pairs_mut().append_pair("before",start);}
+    let page: Catalogue=query(client,url).await?;
+    if page.items.len()>24 || !page.items.iter().all(PublicAction::valid) ||
+        page.next.as_ref().is_some_and(|n|!asset_id(n)||Some(n)==before.as_ref()){
+        return Err("公开动作列表无效。".into());
+    }
+    if !target(&window,&id).is_ok_and(|record|record==(owner,token)){return Err("账号或角色已切换。".into());}
+    let items:Vec<Value>=page.items.into_iter().map(|item|{
+        let matched=item.compatible(&active);
+        let cached=actions.row(&id,&local_id(&item.id)).ok();
+        let mut value=serde_json::to_value(&item).unwrap();
+        value["compatible"]=json!(matched);
+        if item.role_id!=id {value["incompatibility"]=json!(if item.role_id=="unbound"{"未绑定角色"}else{"其他角色"});}
+        value["cacheState"]=json!(match cached {
+            Some(ref row) if item.version.is_some() && item.version!=row.cache_version=>"outdated",
+            Some(_)=>"offline",
+            None=>"missing",
+        });
+        if let Some(row)=cached {
+            value["cachedId"]=json!(row.id);
+            value["cacheBytes"]=json!(row.cache_bytes);
+            value["cacheRemovable"]=json!(row.cache_downloaded);
+        }
+        value
+    }).collect();
+    Ok(json!({"items":items,"next":page.next}))
+}
+#[tauri::command]
+pub async fn stage_action(window:WebviewWindow,role_id:String)->Result<Option<Value>,String>{
+    let (_,token)=target(&window,&role_id)?;
+    let library=window.state::<Actions>();
+    let _guard=library.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
+    let role=window.state::<Roles>().visual(&role_id)?;
+    let width=role["cellWidth"].as_u64().unwrap_or(192) as usize;
+    let height=role["cellHeight"].as_u64().unwrap_or(208) as usize;
+    let (send,receive)=tokio::sync::oneshot::channel();
+    window.dialog().file().set_parent(&window).set_title("选择横向 WebP 动作图集")
+        .add_filter("WebP 图集",&["webp"]).pick_file(move|file|{let _=send.send(file);});
+    let Some(file)=receive.await.map_err(|_|"无法选择动作图集。")? else {return Ok(None);};
+    let path=file.into_path().map_err(|_|"无法读取动作图集。")?;
+    if !path.extension().and_then(|ext|ext.to_str()).is_some_and(|ext|ext.eq_ignore_ascii_case("webp")){
+        return Err("请选择 .webp 格式的图集。".into());
+    }
+    let (bytes,frames)=tauri::async_runtime::spawn_blocking(move||{
+        let bytes=role_cache::read_regular(&path,role_cache::SHEET_LIMIT)?;
+        let frames=inspect(&bytes,width,height)?;
+        Ok::<_,String>((bytes,frames))
+    }).await.map_err(|_|"图集校验失败。")??;
+    if !target(&window,&role_id).is_ok_and(|record|record.1==token){return Ok(None);}
+    let id=library.serial.fetch_add(1,Ordering::Relaxed).to_string();
+    let display=json!({"draftId":id,"roleId":role_id,"frameWidth":width,"frameHeight":height,
+        "frameCount":frames,"frameMs":90,"imageUrl":format!("data:image/webp;base64,{}",STANDARD.encode(&bytes))});
+    *library.draft.lock().unwrap_or_else(|p|p.into_inner())=
+        Some(Draft{id,role:role_id,token,bytes,created:Instant::now(),width,height,frames});
+    Ok(Some(display))
+}
+
+async fn publish_action(client:&Client,origin:&Url,token:&str,draft:&Draft,name:&str,frame_ms:usize,
+    current:impl Fn()->bool)->Result<Detail,String>{
+    let url=origin.join("/api/pets/assets?kind=action").map_err(|_|"动作库地址无效。")?;
+    let seed:Catalogue=query(client,url).await?;
+    if seed.items.len()>24 || !seed.items.iter().all(PublicAction::valid){
+        return Err("公开动作库不可用，未上传动作。".into());
+    }
+    if !current(){return Err("账号或角色已切换，未上传。".into());}
+    let metadata=json!({"kind":"action","roleId":draft.role,"name":name,"frameWidth":draft.width,
+        "frameHeight":draft.height,"frameCount":draft.frames,"frameMs":frame_ms});
+    let part=reqwest::multipart::Part::bytes(draft.bytes.clone()).file_name("sheet.webp")
+        .mime_str("image/webp").map_err(|_|"图片格式不正确。")?;
+    let form=reqwest::multipart::Form::new().text("metadata",metadata.to_string()).part("file",part);
+    let url=origin.join("/api/upload").map_err(|_|"公开动作库地址无效。")?;
+    let time=SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    let response=client.post(url).bearer_auth(token).header("x-pets-public-asset","1")
+        .header("x-request-timestamp",time.to_string()).header("cache-control","no-store")
+        .timeout(Duration::from_secs(90)).multipart(form).send().await
+        .map_err(|_|"上传未确认，请先在公开动作库查看。")?;
+    if !response.status().is_success(){return Err("公开动作失败，请稍后重试。".into());}
+    let bytes=bounded(response,256*1024).await.map_err(|err|err.message)?;
+    let parsed:Reply<Detail>=serde_json::from_slice(&bytes).map_err(|_|"公开动作返回结果无效。")?;
+    if !parsed.success {return Err("公开动作失败，请稍后重试。".into());}
+    Ok(parsed.data)
+}
+
+#[tauri::command]
+pub async fn save_action(window:WebviewWindow,role_id:String,draft_id:String,name:String,frame_ms:usize)->Result<Value,String>{
+    let name=name.trim();
+    if name.is_empty() || name.encode_utf16().count()>24 || name.chars().any(char::is_control) ||
+       !(40..=1000).contains(&frame_ms) {return Err("请输入 1–24 个字符的名称和 40–1000 毫秒的帧间隔。".into());}
+    let (owner,token)=target(&window,&role_id)?;
+    let library=window.state::<Actions>();
+    let _guard=library.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
+    let draft=library.claim_draft(&draft_id,&role_id,&token)?;
+    let accounts=window.state::<Accounts>();
+    let (client,origin)=accounts.public_http();
+    let current=||window.app_handle().get_webview_window("actions").is_some() &&
+        target(&window,&role_id).is_ok_and(|record|record.0==owner && record.1==token);
+    let detail=match publish_action(client,origin,&token,&draft,name,frame_ms,current).await {
+        Ok(detail)=>detail,
+        Err(error)=>{
+            if current(){*library.draft.lock().unwrap_or_else(|p|p.into_inner())=Some(draft);}
+            return Err(error);
+        }
+    };
+    let saved=async {
+        let Detail{action,mut files}=detail;
+        if !action.valid() || action.role_id!=role_id || action.frame_width!=draft.width ||
+            action.frame_height!=draft.height || action.frame_count!=draft.frames || files.len()!=1 ||
+            files[0].name!="sheet.webp" || files[0].bytes==0 || files[0].bytes>role_cache::SHEET_LIMIT ||
+            files[0].sha256.len()!=64 || !role_cache::hex(&files[0].sha256) || !current() {return None;}
+        let file=files.pop()?;
+        let bytes=fetch_media(client,origin,&action.id,&file,Some(draft.bytes)).await.ok()?;
+        if !current() || inspect(&bytes,action.frame_width,action.frame_height).ok()!=Some(action.frame_count){return None;}
+        let row=Saved{id:local_id(&action.id),role_id:role_id.clone(),source_role_id:role_id.clone(),name:action.name,
+            frame_width:action.frame_width,frame_height:action.frame_height,frame_count:action.frame_count,
+            frame_ms:action.frame_ms,public_asset_id:action.id,cache_version:action.version,cache_bytes:bytes.len(),cache_downloaded:false};
+        library.install(row,bytes).ok()
+    }.await;
+    match saved {
+        Some(row)=>{
+            let _=window.emit("prototype-actions-changed",&role_id);
+            crate::desktop_menu::refresh(window.app_handle());
+            serde_json::to_value(row).map_err(|_|"保存动作结果失败。".into())
+        },
+        None=>Ok(json!({"publicCacheIncomplete":true})),
+    }
+}
+
+pub async fn photo_choices(client:&Client,origin:&Url,library:&Actions,owner:&str,selected:&Value)->Vec<Value>{
+    let Some(role)=selected["id"].as_str()else{return vec![];};
+    let mut result=std::collections::BTreeMap::new();
+    let mut before=None::<String>;
+    let mut visited=std::collections::BTreeSet::new();
+    for _ in 0..8{
+        let Ok(mut url)=origin.join("/api/pets/assets")else{break;};
+        url.query_pairs_mut().append_pair("kind","action");
+        if let Some(id)=before.as_ref(){url.query_pairs_mut().append_pair("before",id);}
+        let Ok(page)=query::<Catalogue>(client,url).await else{
+            // When offline, valid previously downloaded actions are still available for preview.
+            for row in library.list(role){
+                let id=format!("public:{}",row.public_asset_id);
+                result.entry(id.clone()).or_insert_with(||json!({"id":id,"name":row.name,"source":"public"}));
+            }
+            break;
+        };
+        for item in page.items.iter().take(24).filter(|item|item.valid()&&item.compatible(selected)){
+            let id=format!("public:{}",item.id);
+            result.insert(id.clone(),json!({"id":id,"name":item.name,"source":"public"}));
+        }
+        before=page.next.filter(|id|asset_id(id)&&visited.insert(id.clone()));
+        if before.is_none(){break;}
+    }
+    for local in library.private_list(owner,role){
+        result.insert(local.id.clone(),json!({"id":local.id,"name":local.name,"source":"local"}));
+    }
+    result.into_values().collect()
+}
+
+pub(crate) const ROLE_MOTIONS:&[&str]=&["idle","runRight","runLeft","wave","jump","think","lookAround","typing","lunch","end-of-day","water","stretch","look-away","missYou","loveYou","hug","cheer","shy"];
+// Reuse the same validated catalogue sheet and local cache identity as the action-library downloader.
+pub(crate) fn offline_public_photo(library:&Actions,role:&str,id:&str)->Result<Value,String>{
+    if !asset_id(id){return Err("动作编号无效。".into());}
+    library.timer_visual(role,&local_id(id))
+}
+pub(crate) async fn catalogue_page(client:&Client,origin:&Url,selected:&Value,before:Option<&str>)->Result<(Vec<PublicAction>,Option<String>),String>{
+    let mut url=origin.join("/api/pets/assets").map_err(|_|"动作库地址无效。")?;
+    url.query_pairs_mut().append_pair("kind","action");
+    if let Some(id)=before{url.query_pairs_mut().append_pair("before",id);}
+    let page:Catalogue=query(client,url).await?;
+    if page.items.len()>24||!page.items.iter().all(PublicAction::valid)||
+        page.next.as_ref().is_some_and(|id|!asset_id(id)||Some(id.as_str())==before){return Err("公开动作列表无效。".into());}
+    Ok((page.items.into_iter().filter(|row|row.compatible(selected)).collect(),page.next))
+}
+impl Actions{
+    pub(crate) fn desktop_menu(&self, owner:&str, role:&str, equipped:&[crate::action_preferences::LocalUse])->Vec<(String,String)> {
+        // As in the old desktop menu, a downloaded public cache isn't itself a menu item.
+        self.private_list(owner,role).into_iter().chain(self.list(role))
+            .filter(|row|row.public_asset_id.is_empty()||equipped.iter().any(|entry|entry.id==row.id))
+            .take(80).map(|row|(row.id,row.name)).collect()
+    }
+    pub(crate) fn cached_pool(&self,owner:&str,role:&str)->Vec<(String,Option<String>)>{
+        self.private_list(owner,role).into_iter().chain(self.list(role)).map(|row|{
+            (row.id,(!row.public_asset_id.is_empty()).then_some(row.public_asset_id))
+        }).collect()
+    }
+    pub(crate) fn warm_root(&self)->PathBuf{self.root.join(".background")}
+}
+pub async fn notice_asset(client:&Client,origin:&Url,library:&Actions,selected:&Value,id:&str)->Result<Value,String>{
+    let (row,bytes,_)=fetch_for_play(client,origin,library,selected,id,None).await?;
+    let mut data=visual(&row,&bytes);data["official"]=json!(true);
+    Ok(data)
+}
+pub(crate) async fn fetch_for_play(client:&Client,origin:&Url,library:&Actions,selected:&Value,id:&str,
+    prior:Option<Vec<u8>>)->Result<(Saved,Vec<u8>,String),String>{
+    if !asset_id(id){return Err("无效的动作编号。".into());}
+    let url=origin.join(&format!("/api/pets/assets/{id}")).map_err(|_|"动作地址无效。")?;
+    let Detail{action,mut files}=query::<Detail>(client,url).await?;
+    if !action.valid()||action.id!=id||!action.compatible(selected)||files.len()!=1||
+        files[0].name!="sheet.webp"||files[0].bytes==0||files[0].bytes>role_cache::SHEET_LIMIT||
+        files[0].sha256.len()!=64||!role_cache::hex(&files[0].sha256){return Err("动作与当前角色不匹配。".into());}
+    let media=files.pop().unwrap();
+    let bytes=fetch_media(client,origin,id,&media,prior.or_else(||library.row(&action.role_id,&local_id(id)).ok()
+        .and_then(|row|library.read_sheet(&row).ok()))).await?;
+    let (width,height,expected)=(action.frame_width,action.frame_height,action.frame_count);
+    let bytes=tauri::async_runtime::spawn_blocking(move||{
+        if inspect(&bytes,width,height)?!=expected{return Err("动作帧数不匹配。".to_owned());}
+        Ok(bytes)
+    }).await.map_err(|_|"动作无法验证。")??;
+    let row=Saved{id:local_id(id),role_id:action.role_id.clone(),source_role_id:action.role_id,name:action.name,
+        frame_width:width,frame_height:height,frame_count:expected,frame_ms:action.frame_ms,
+        public_asset_id:id.into(),cache_version:action.version,cache_bytes:bytes.len(),cache_downloaded:false};
+    Ok((row,bytes,media.sha256))
+}
+
+#[tauri::command]
+pub async fn install_action(window:WebviewWindow,id:String)->Result<Saved,String>{
+    if !asset_id(&id) {return Err("动作 ID 无效。".into());}
+    let library=window.state::<Actions>();
+    let _guard=library.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
+    let role=library.target().ok_or("请先选择角色。")?;
+    let (owner,token)=target(&window,&role)?;
+    let selected=window.state::<Roles>().visual(&role)?;
+    let accounts=window.state::<Accounts>();
+    let (client,origin)=accounts.public_http();
+    let url=origin.join(&format!("/api/pets/assets/{id}")).map_err(|_|"动作地址无效。")?;
+    let Detail{action,mut files}=query::<Detail>(client,url).await?;
+    if !action.valid() || action.id!=id || !action.compatible(&selected) || files.len()!=1 ||
+        files[0].name!="sheet.webp" || files[0].bytes==0 || files[0].bytes>role_cache::SHEET_LIMIT ||
+        files[0].sha256.len()!=64 || !role_cache::hex(&files[0].sha256) {
+        return Err("该动作不属于当前角色或帧规格不兼容。".into());
+    }
+    let media=files.pop().unwrap();
+    let cached=library.row(&role,&local_id(&id)).ok();
+    let bytes=fetch_media(client,origin,&id,&media,cached.as_ref().and_then(|row|library.read_sheet(row).ok())).await?;
+    let expected=action.frame_count;
+    let (width,height)=(action.frame_width,action.frame_height);
+    let bytes=tauri::async_runtime::spawn_blocking(move||{
+        if inspect(&bytes,width,height)?!=expected{return Err("公开动作帧数不匹配。".into());}
+        Ok::<_,String>(bytes)
+    }).await.map_err(|_|"无法验证动作图集。")??;
+    if !target(&window,&role).is_ok_and(|record|record==(owner,token)){return Err("账号或角色已切换，未保存。".into());}
+    let row=Saved{id:local_id(&id), role_id:role.clone(), name:action.name, public_asset_id:id,source_role_id:role,
+        frame_width:width,frame_height:height,frame_count:expected,frame_ms:action.frame_ms, cache_version:action.version,
+        cache_bytes:bytes.len(),cache_downloaded:cached.is_none_or(|r|r.cache_downloaded)};
+    let saved=library.install(row,bytes)?;
+    crate::desktop_menu::refresh(window.app_handle());
+    Ok(saved)
+}
+#[tauri::command]
+pub fn clear_action(window:WebviewWindow,id:String,bytes:usize)->Result<Value,String>{
+    if !asset_id(&id){return Err("动作 ID 无效。".into());}
+    let library=window.state::<Actions>();
+    let _guard=library.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
+    let role=library.target().ok_or("请先选择角色。")?;
+    target(&window,&role)?;
+    let row=library.row(&role,&local_id(&id))?;
+    if !row.cache_downloaded || row.cache_bytes!=bytes{return Err("该动作不是可清理的下载缓存。".into());}
+    let dir=library.directory(&role)?;
+    let tmp=tempfile::Builder::new().prefix(".remove-action-").tempdir_in(&dir).map_err(|_|"清理动作失败。")?;
+    fs::rename(dir.join(&row.id),tmp.path().join("asset")).map_err(|_|"清理动作失败。")?;
+    crate::desktop_menu::refresh(window.app_handle());
+    Ok(json!({"ok":true,"localId":row.id,"cleanupPending":false}))
+}
+
+#[tauri::command]
+pub fn try_action(window:WebviewWindow,role_id:String,id:String)->Result<(),String>{
+    let (owner,_)=target(&window,&role_id)?;
+    let accounts=window.state::<Accounts>();
+    let roles=window.state::<Roles>();
+    let identity=accounts.role_identity().filter(|auth|auth.0==owner).ok_or("请登录桌宠。")?;
+    let active=roles.active(Some((&owner,identity.1.as_deref())));
+    let pet=window.app_handle().get_webview_window("pet").ok_or("请先显示桌宠。")?;
+    if active!=role_id || !pet.is_visible().unwrap_or(false){return Err("请先在桌面启用并显示这个角色。".into());}
+    if let Some(motion)=id.strip_prefix("motion-") {
+        let allowed=["water","stretch","lunch","look-away","end-of-day"];
+        if !allowed.contains(&motion) || (role_id!="chibi-glasses" && roles.visual(&role_id)?["motions"][motion].is_null()){
+            return Err("这个角色没有该动作素材。".into());
+        }
+        return pet.emit("prototype-motion",motion).map_err(|_|"无法试播动作。".into());
+    }
+    let library=window.state::<Actions>();
+    pet.emit("prototype-play-action",library.owned_visual(&owner,&role_id,&id)?)
+        .map_err(|_|"无法试播动作。".into())
+}
+
+#[tauri::command]
+pub fn close_actions(window:WebviewWindow)->Result<(),String>{
+    if window.label()!="actions"{return Err("请在动作库窗口操作。".into());}
+    window.close().map_err(|_|"无法关闭窗口。".into())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn action_publication_stops_at_failed_catalog_probe() {
+        use std::{io::{Read,Write},net::TcpListener,thread};
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin=Url::parse(&format!("http://{}",listener.local_addr().unwrap())).unwrap();
+        let worker=thread::spawn(move||{
+            let (mut socket,_)=listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+            let mut header=vec![];
+            let mut chunk=[0;512];
+            while !header.ends_with(b"\r\n\r\n") {
+                let size=socket.read(&mut chunk).unwrap();
+                assert!(size>0);
+                header.extend_from_slice(&chunk[..size]);
+            }
+            let text=String::from_utf8(header).unwrap();
+            assert!(text.starts_with("GET /api/pets/assets?kind=action HTTP/1.1"));
+            assert!(!text.to_ascii_lowercase().contains("authorization:"));
+            socket.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        tauri::async_runtime::block_on(async{
+            let client=Client::builder().no_proxy().build().unwrap();
+            let draft=Draft{id:"one".into(),role:"jingjing".into(),token:"fixture".into(),
+                bytes:vec![1,2,3],created:Instant::now(),width:192,height:208,frames:1};
+            let result=publish_action(&client,&origin,"fixture",&draft,"测试",90,||true).await;
+            assert!(result.is_err());
+        });
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn validates_transparent_strips_and_caches_by_role_and_id() {
+        use image::{codecs::webp::WebPEncoder, ExtendedColorType};
+        let mut alpha=Vec::new();
+        let mut opaque=Vec::new();
+        let rgba:Vec<u8>=(0..64).flat_map(|i|[90,120,50,if i%2==0 {0}else{255}]).collect();
+        WebPEncoder::new_lossless(&mut alpha).encode(&rgba,16,4,ExtendedColorType::Rgba8).unwrap();
+        WebPEncoder::new_lossless(&mut opaque).encode(&[50;192],16,4,ExtendedColorType::Rgb8).unwrap();
+        assert_eq!(inspect(&alpha,4,4).unwrap(),4);
+        assert!(inspect(&alpha,4,2).is_err());
+        assert!(inspect(&opaque,4,4).is_err());
+        let asset="aaaaaaaaaaaaaaaaaaaaaaaa";
+        let id=local_id(asset);
+        assert!(id_ok(&id));
+        let library=Actions::new(None).unwrap();
+        let saved=Saved{id:id.clone(),role_id:"jingjing".into(),name:"动作".into(),frame_width:4,frame_height:4,
+            frame_count:4,frame_ms:90,public_asset_id:asset.into(),source_role_id:"jingjing".into(),
+            cache_version:None,cache_bytes:alpha.len(),cache_downloaded:true};
+        library.install(saved,alpha.clone()).unwrap();
+        let same=library.row("jingjing",&id).unwrap();
+        assert_eq!(library.read_sheet(&same).unwrap(),alpha);
+        assert!(library.row("xingjiuqi",&id).is_err());
+        assert!(library.row("jingjing","../../invalid").is_err());
+    }
+}

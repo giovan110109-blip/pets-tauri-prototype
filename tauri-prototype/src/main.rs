@@ -1,0 +1,163 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod accounts;
+mod account_windows;
+mod roles;
+mod public_catalog;
+mod role_cache;
+mod role_reference;
+mod role_import;
+mod action_assets;
+mod action_preferences;
+mod chat;
+mod chat_sync;
+mod chat_push;
+mod chat_effects;
+mod bubble;
+mod official_notice;
+mod timers;
+mod social;
+mod visitor;
+mod mcp_codec;
+mod mcp_local;
+mod mcp_import;
+mod lifecycle;
+mod updates;
+mod legacy;
+mod ambient;
+mod quick_settings;
+mod webp;
+mod desktop_menu;
+mod placement;
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+mod typing_activity;
+#[cfg(target_os = "windows")]
+mod windows_typing;
+
+use tauri::{Manager, WebviewWindow};
+
+#[tauri::command]
+fn drag_pet(window: WebviewWindow) -> Result<(), String> {
+    if window.label()!="pet"{return Err("请从桌宠窗口拖动。".into());}
+    legacy::user_drag(window.app_handle());
+    window.start_dragging().map_err(|err| err.to_string())
+}
+
+fn main() {
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--pets-mcp-stdio")){
+        mcp_local::stdio();
+        return;
+    }
+    let lifecycle=lifecycle::Plan::current();
+    if let Some(code)=lifecycle.as_ref().and_then(lifecycle::supervise){std::process::exit(code);}
+    let _instance=if let Some(plan)=&lifecycle{
+        match plan.lock_ui(){Ok(Some(file))=>Some(file),Ok(None)=>return,Err(_)=>None}
+    }else{None};
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .invoke_handler(tauri::generate_handler![drag_pet,desktop_menu::pet_context_menu,ambient::ambient_ids,ambient::ambient_visual, account_windows::account_window,
+            account_windows::account_login, account_windows::account_register, account_windows::profile_get,
+            account_windows::profile_update, roles::current_role, roles::list_roles,
+            roles::preview_role, roles::select_role, roles::role_picker_window,
+            public_catalog::public_roles, public_catalog::public_role_thumbnail,
+            public_catalog::install_public_role, roles::remove_cached_role,
+            role_reference::download_role_reference, role_reference::download_role_skill,
+            role_import::stage_role_import,role_import::confirm_role_import,role_reference::download_action_skill,
+            action_assets::open_role_actions,action_assets::actions_roles,action_assets::actions_role,
+            action_assets::actions_motion_asset,action_assets::actions_list,action_assets::actions_load,
+            action_assets::actions_public,action_assets::install_action,action_assets::clear_action,action_assets::try_action,
+            action_assets::close_actions,action_assets::stage_action,action_assets::save_action,
+            action_preferences::action_assembly,action_preferences::save_local_assembly,
+            action_preferences::save_friend_settings,action_preferences::reminder_action_names,
+            chat::open_pet_chat,chat::chat_window,chat::chat_request,chat::initial_chat_mode,chat::send_desktop_heart,chat::chat_avatar,
+            bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,visitor::visitor_control,
+            quick_settings::quick_reminders,quick_settings::save_quick_reminders,mcp_local::mcp_control,mcp_import::mcp_confirm,mcp_import::desktop_toast,updates::update_reply])
+        .setup(move |app| {
+            let accounts = accounts::Accounts::new(std::env::var("PETS_TAURI_API_ORIGIN").ok())
+                .map_err(|failure| std::io::Error::other(failure.message))?;
+            let role_path = if accounts.is_isolated() { None }
+                else { Some(app.path().app_data_dir()?.join("role-selections.json")) };
+            let quick_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("chat-quick-reminders"));
+            app.manage(quick_settings::QuickSettings::new(quick_path));
+            let assembly_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("local-action-assemblies"));
+            app.manage(action_preferences::LocalPreferences::new(assembly_path));
+            let action_path = role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("action-cache"));
+            let position_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("pet-position.json"));
+            app.manage(legacy::Migration::new(position_path));
+            let mcp_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("mcp-prefs"));
+            let role_path_for_timers=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("personal-reminders"));
+            app.manage(roles::Roles::new(role_path).map_err(std::io::Error::other)?);
+            app.manage(action_assets::Actions::new(action_path).map_err(std::io::Error::other)?);
+            app.manage(accounts);
+            app.manage(mcp_local::Mcp::new(mcp_path));
+            app.manage(mcp_import::Confirm::default());
+            app.manage(mcp_import::Toast::default());
+            app.manage(updates::Update::default());
+            tauri::async_runtime::spawn(mcp_local::watch(app.handle().clone()));
+            app.manage(chat_sync::Snapshot::default());
+            let chat_cache_path=role_path_for_timers.as_ref().and_then(|p|p.parent()).map(|p|p.join("chat-cache-v1"));
+            app.manage(chat::cache::Cache::new(chat_cache_path));
+            app.manage(ambient::Warm::default());
+            tauri::async_runtime::spawn(ambient::run(app.handle().clone()));
+            app.manage(chat::View::default());
+            app.manage(bubble::Bubbles::default());
+            app.manage(social::Photo::default());
+            app.manage(visitor::Visitor::default());
+            tauri::async_runtime::spawn(visitor::run(app.handle().clone()));
+            let timers_path=role_path_for_timers;
+            app.manage(timers::Timers::new(timers_path));
+            tauri::async_runtime::spawn(timers::run(app.handle().clone()));
+            tauri::async_runtime::spawn(bubble::run(app.handle().clone()));
+            app.manage(account_windows::Requests::default());
+            app.manage(role_import::Imports::default());
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let window = app.get_webview_window("pet").expect("prototype window");
+            legacy::restore(&window);
+            desktop_menu::setup(app, &window, lifecycle.clone())?;
+            let restoring = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                restoring.state::<accounts::Accounts>().restore().await;
+                roles::refresh(&restoring);
+                chat_sync::run(restoring).await;
+            });
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("launching Tauri desktop prototype");
+}
+
+#[cfg(target_os = "macos")]
+mod mac_typing {
+    use crate::typing_activity::TypingActivity;
+    use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
+    use tauri::{Emitter, Runtime, WebviewWindow};
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceCounterForEventType(state: i32, event: u32) -> u32;
+    }
+
+    pub fn start<R: Runtime>(window: WebviewWindow<R>, enabled: Arc<AtomicBool>) {
+        thread::spawn(move || {
+            let mut previous = None::<u32>;
+            let mut activity = TypingActivity::default();
+            loop {
+                let on = enabled.load(Ordering::Relaxed);
+                let delta = if on {
+                    // The system exposes a single cumulative counter, not keys or text.
+                    let count = unsafe { CGEventSourceCounterForEventType(1, 10) };
+                    previous.replace(count).and_then(|old| count.checked_sub(old)).unwrap_or(0)
+                } else {
+                    previous = None;
+                    0
+                };
+                if let Some(next) = activity.update(Instant::now(), on, delta as usize) {
+                    if window.emit("prototype-typing", next).is_err() { break; }
+                }
+                thread::sleep(Duration::from_millis(150));
+            }
+        });
+    }
+}

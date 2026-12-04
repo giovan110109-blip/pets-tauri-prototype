@@ -107,6 +107,7 @@ let loading = false
 let lastRead
 let readInFlight
 let readFrame = 0
+const cachedOnly = new Set()
 
 function showError(message = '') {
   petFeedback.callout(error, message)
@@ -132,12 +133,15 @@ function paintAvatar(avatar, initial, url) {
     avatarSources.set(url, source)
   }
   void source.then((cached) => {
-    if (avatarVersions.get(avatar) !== version) return
+    if (avatarVersions.get(avatar) !== version || !cached) {
+      if (!cached && avatarSources.get(url) === source) avatarSources.delete(url)
+      return
+    }
     const image = document.createElement('img')
     image.alt = ''
     image.referrerPolicy = 'no-referrer'
     image.addEventListener('error', () => image.remove(), { once: true })
-    image.src = cached || url
+    image.src = cached
     avatar.append(image)
   })
 }
@@ -370,7 +374,7 @@ async function markRead() {
   const viewport = conversation.getBoundingClientRect()
   let latest
   for (const { message, row } of messages.values()) {
-    if (message.sender !== 'admin' || (lastRead && compareMessages(message, lastRead) <= 0) || (latest && compareMessages(message, latest) <= 0)) continue
+    if (message.sender !== 'admin' || cachedOnly.has(message.id) || (lastRead && compareMessages(message, lastRead) <= 0) || (latest && compareMessages(message, latest) <= 0)) continue
     const bounds = row.getBoundingClientRect()
     const visible = Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top)
     if (bounds.height > 0 && visible >= Math.min(bounds.height, 24)) latest = message
@@ -424,9 +428,31 @@ async function loadHistory(before, passive = false, fresh = false) {
     showError()
   }
   try {
+    if (!before && !passive && !fresh && typeof window.pet.cachedChatHistory === 'function') {
+      const cached = await window.pet.cachedChatHistory(selected?.conversationId).catch(() => undefined)
+      if (scope !== selection) return
+      if (cached?.ok && cached.data.messages.length) {
+        participants = cached.data.participants
+        if (participants) renderIdentity()
+        for (const row of cached.data.messages) {
+          if (!messages.has(row.id)) cachedOnly.add(row.id)
+        }
+        addMessages(cached.data.messages, 'end')
+        historyBefore = cached.data.more ? cached.data.messages[0]?.id : undefined
+        previous.hidden = !historyBefore
+      }
+    }
     const result = await window.pet.chatHistory(before, selected?.conversationId, fresh)
     if (scope !== selection) return
     if (!result.ok) {
+      if ([401, 403, 404].includes(result.status) && cachedOnly.size) {
+        for (const id of cachedOnly) {
+          messages.get(id)?.row.remove()
+          messages.delete(id)
+        }
+        cachedOnly.clear()
+        for (const divider of timeline.querySelectorAll('.date-divider')) divider.remove()
+      }
       if (!passive) {
         reload.hidden = Boolean(before)
         showError(result.message)
@@ -453,6 +479,7 @@ async function loadHistory(before, passive = false, fresh = false) {
       historyBefore = more ? rows[0]?.id : undefined
       previous.hidden = !historyBefore
     }
+    for (const row of rows) cachedOnly.delete(row.id)
     addMessages(rows, before ? 'earlier' : passive && !snapshotGap ? 'sync' : 'end')
     void markRead()
     if (stale && !fresh) {
@@ -774,6 +801,7 @@ function switchConversation(entry, force = false) {
   participants = undefined
   timeline.replaceChildren()
   messages.clear()
+  cachedOnly.clear()
   historyBefore = undefined
   previous.hidden = true
   reload.hidden = true
@@ -1617,6 +1645,7 @@ window.pet.onChatMessages((items) => {
       return
     }
   }
+  for (const row of rows) cachedOnly.delete(row.id)
   addMessages(rows, undefined, true)
   void markRead()
 })

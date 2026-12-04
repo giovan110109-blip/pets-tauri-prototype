@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict'
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+
+const here = (file) => fileURLToPath(new URL(file, import.meta.url))
+const require = createRequire(import.meta.url)
+const { buildSync } = require('esbuild')
+const presets = JSON.parse(readFileSync(here('../ui/quick-reminder-defaults.json'), 'utf8'))
+// dist is exclusively generated for this Tauri app; don't carry stale files into a bundle.
+rmSync(here('dist'), { recursive: true, force: true })
+for (const dir of ['dist/ui', 'dist/assets/brand', 'dist/build']) mkdirSync(here(dir), { recursive: true })
+for (const file of ['pet.css', 'pet.js', 'pet-motion-data.js', 'theme.css', 'feedback.css',
+  'bubble.css', 'bubble.js', 'personal-reminders.css', 'personal-reminders.js','mcp-settings.css','mcp-settings.js','feedback-window.js','update-prompt.js','update-prompt.css', 'account.css', 'account.js', 'profile.css', 'profile.js', 'role-picker.js', 'role-picker.css', 'local-actions.js', 'local-actions.css',
+  'local-actions-preview.js', 'local-actions-community.js', 'local-actions-reminders.js', 'pet-select.css', 'pet-select-chevron.svg', 'chat.css', 'chat.js', 'chat-presence.css', 'chat-presence.js',
+  'chat-mentions.js', 'pet-social.css', 'pet-social.js', 'pet-social-art.js', 'pet-visitor.css','pet-visitor.js']) {
+  copyFileSync(here('../ui/' + file), here('dist/ui/' + file))
+}
+for (const file of ['spritesheet.webp', 'reminder-sprites.webp', 'reaction-sprites.webp', 'typing-sprites.webp',
+  'icon.png', 'brand/homepage-logo-compact.png']) {
+  copyFileSync(here('../assets/' + file), here('dist/assets/' + file))
+}
+cpSync(here('../assets/social-v1'), here('dist/assets/social-v1'), { recursive:true })
+for (const role of ['jingjing', 'xingjiuqi']) cpSync(here('../assets/roles/' + role), here('dist/assets/roles/' + role), { recursive: true })
+writeFileSync(here('dist/build/quick-defaults.json'), JSON.stringify(presets.map(
+  ([id,title,text]) => ({ id,title,text,enabled:true })
+)))
+buildSync({
+  entryPoints: [here('../ui/chat-components.mjs')],
+  outfile: here('dist/build/chat-controls.js'),
+  bundle: true, minify: true, format: 'iife',
+})
+for (const [name, bridge] of Object.entries({ pet: 'pet-prototype-bridge.js', account: 'account-bridge.js', profile: 'account-bridge.js', 'role-picker': 'role-picker-bridge.js', 'local-actions':'action-library-bridge.js', chat:'chat-bridge.js', bubble:'bubble-bridge.js', 'personal-reminders':'timers-bridge.js','pet-visitor':'visitor-bridge.js','mcp-settings':'mcp-bridge.js','feedback-window':'mcp-confirm-bridge.js','update-prompt':'update-bridge.js' })) {
+  const html = readFileSync(here('../ui/' + name + '.html'), 'utf8')
+  const marker = name === 'chat' ? '<script src="../build/chat-controls.js" defer></script>'
+    : name === 'pet-visitor' ? '<script defer src="pet-visitor.js"></script>'
+    : name === 'local-actions' ? '<script defer src="local-actions.js"></script>'
+    : '<script src="' + name + '.js" defer></script>'
+  assert.equal(html.split(marker).length, 2)
+  // Tauri's CSP, not the Electron-only meta tag, controls renderer IPC.
+  const page = html.replace(/  <meta http-equiv="Content-Security-Policy"[^>]*>\r?\n/, '')
+    .replace(marker, '<script src="' + bridge + '" defer></script>\n  ' + marker)
+  assert.ok(!page.includes('Content-Security-Policy'))
+  writeFileSync(here('dist/ui/' + name + '.html'), page)
+  copyFileSync(here(bridge), here('dist/ui/' + bridge))
+}

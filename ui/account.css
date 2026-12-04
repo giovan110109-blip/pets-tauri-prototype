@@ -12,15 +12,7 @@
 html, body { height: 100%; overflow: hidden; }
 body { margin: 0; background: linear-gradient(155deg,#fff1d8 0%,var(--cream) 47%,#fffaf4 100%); }
 main { width: 100%; max-width: 420px; height: 100%; margin-inline: auto; display: flex; flex-direction: column; }
-.brand {
-  display: flex; align-items: center; gap: 4px; min-height: 54px; flex: none;
-  margin-inline: 22px; border-bottom: 1px solid #eed5bb;
-}
-.brand-drag {
-  flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center;
-  -webkit-app-region: drag; app-region: drag;
-}
-.brand img { display: block; width: 128px; max-width: 100%; height: auto; pointer-events: none; }
+
 .account-content { padding: 12px 22px 16px; }
 h1 { margin: 0 0 13px; font-size: 20px; line-height: 1.2; font-weight: 720; }
 p { margin: 0; }

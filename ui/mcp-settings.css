@@ -1,6 +1,6 @@
 body { margin: 0; height: 100vh; }
 .pet-window { height: 100%; }
-.pet-titlebar { background: #fbede5; padding-inline: 16px; }
+.pet-titlebar { background: #fbede5; }
 .pet-window-body { padding: 16px 20px; }
 .setting { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 16px;
   min-height:68px; border-radius:var(--pet-radius-card); background:#fbefe7; cursor:pointer; }

@@ -1,0 +1,1 @@
+{"pet-prototype":{"identifier":"pet-prototype","description":"","local":true,"windows":["pet","account","profile","roles","actions","chat","bubble","timers","visitor","mcp-settings","mcp-confirm","update-prompt","desktop-feedback"],"permissions":["core:event:allow-listen","core:event:allow-unlisten"]}}

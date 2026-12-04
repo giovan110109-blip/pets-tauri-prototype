@@ -1,36 +1,7 @@
-# pets
+# Giovan Pets · Tauri experiment
 
-#### Description
-{**When you're done, you can delete the content in this README and update the file with details for others getting started with your repository**}
+From the repository root: `npm ci` once, then `npm start`. Use `npm run check` for a compile-only check.
 
-#### Software Architecture
-Software architecture description
+On macOS, run `npm run pack:mac` for a DMG. On the configured Mac build machine or a Windows machine with the MSVC and WebView2 prerequisites, run `npm run pack:win` for an x64 NSIS installer. These commands do not upload installers or update the production app.
 
-#### Installation
-
-1.  xxxx
-2.  xxxx
-3.  xxxx
-
-#### Instructions
-
-1.  xxxx
-2.  xxxx
-3.  xxxx
-
-#### Contribution
-
-1.  Fork the repository
-2.  Create Feat_xxx branch
-3.  Commit your code
-4.  Create Pull Request
-
-
-#### Gitee Feature
-
-1.  You can use Readme\_XXX.md to support different languages, such as Readme\_en.md, Readme\_zh.md
-2.  Gitee blog [blog.gitee.com](https://blog.gitee.com)
-3.  Explore open source project [https://gitee.com/explore](https://gitee.com/explore)
-4.  The most valuable open source project [GVP](https://gitee.com/gvp)
-5.  The manual of Gitee [https://gitee.com/help](https://gitee.com/help)
-6.  The most popular members  [https://gitee.com/gitee-stars/](https://gitee.com/gitee-stars/)
+See [local setup](tauri-prototype/README.md) and [feature parity](tauri-prototype/feature-parity.md).

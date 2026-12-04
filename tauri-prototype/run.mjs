@@ -1,0 +1,71 @@
+import { spawnSync } from 'node:child_process'
+import { existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { delimiter, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const root = fileURLToPath(new URL('.', import.meta.url))
+const require = createRequire(import.meta.url)
+const env = { ...process.env }
+const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo'
+const mode = process.argv[2]
+const plan = process.argv.includes('--plan')
+if (!['dev','check','win','mac'].includes(mode)) throw Error('用 npm start、npm run check、npm run pack:mac 或 npm run pack:win。')
+const packaging = ['mac','win'].includes(mode)
+const localCargo = join(root, '.toolchain', 'cargo')
+const localRustup = join(root, '.toolchain', 'rustup')
+const cargoBin = join(localCargo, 'bin')
+const local = process.platform === 'darwin' && existsSync(join(cargoBin, cargo)) && existsSync(localRustup)
+if (local) {
+  env.CARGO_HOME = localCargo
+  env.RUSTUP_HOME = localRustup
+  env.PATH = cargoBin + delimiter + (env.PATH ?? '')
+}
+const flags = ['--locked']
+if (local) flags.push('--offline', '--config', 'source.crates-io.replace-with="rsproxy"',
+  '--config', 'source.rsproxy.registry="sparse+https://rsproxy.cn/index/"')
+function run(file, args) {
+  if (plan) { console.log([file, ...args].join(' ')); return }
+  const child = spawnSync(file, args, { cwd: root, env, stdio: 'inherit' })
+  if (child.error) throw child.error
+  if (child.status !== 0) process.exit(child.status ?? 1)
+}
+if (!plan) {
+  try { require.resolve('esbuild') } catch { throw Error('缺少依赖。请回到项目根目录执行 npm ci。') }
+}
+if (packaging && !plan && mode === 'mac' && process.platform !== 'darwin') throw Error('Mac DMG 请在 macOS 上打包。')
+const crossRoot = join(root, '.toolchain', 'windows-gnu')
+const crossWin = mode === 'win' && process.platform === 'darwin'
+const winCompiler = 'x86_64-w64-mingw32'
+if (crossWin) {
+  const tools = join(crossRoot, 'tool', 'bin')
+  const nsis = join(crossRoot, 'nsis', 'bin')
+  if (!plan && (!existsSync(join(tools, winCompiler + '-clang')) || !existsSync(join(nsis, 'makensis')))) {
+    throw Error('这台 Mac 没有配置 Windows 交叉工具。请在无敌巨兽或已配置 MSVC 的 Windows 上打包。')
+  }
+  Object.assign(env, {
+    PATH: [tools, nsis, env.PATH ?? ''].join(delimiter),
+    NSIS_PATH: nsis,
+    NSISDIR: join(crossRoot, 'nsis', 'share', 'nsis'),
+    CARGO_TARGET_DIR: join(root, 'target'),
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: winCompiler + '-clang',
+    CC_x86_64_pc_windows_gnu: winCompiler + '-clang',
+    AR_x86_64_pc_windows_gnu: winCompiler + '-ar',
+    RC_x86_64_pc_windows_gnu: winCompiler + '-windres',
+    CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? '6',
+  })
+} else if (packaging && !plan && mode === 'win' && process.platform !== 'win32') {
+  throw Error('Windows EXE 请在已配置 MSVC 的 Windows 或无敌巨兽上打包。')
+}
+if (packaging && !plan && env.PETS_TAURI_API_ORIGIN) throw Error('请取消 PETS_TAURI_API_ORIGIN 后再打测试包。')
+run(process.execPath, [join(root, 'prepare-frontend.mjs')])
+if (!packaging) {
+  run(cargo, [mode === 'dev' ? 'run' : 'check', ...flags])
+} else {
+  const cli = plan ? '@tauri-apps/cli/tauri.js' : require.resolve('@tauri-apps/cli/tauri.js')
+  const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
+  const target = mode === 'mac' ? arch + '-apple-darwin' : crossWin ? 'x86_64-pc-windows-gnu' : 'x86_64-pc-windows-msvc'
+  const options = crossWin ? ['--config', '{"bundle":{"useLocalToolsDir":true}}'] : []
+  run(process.execPath, [cli, 'build', '--target', target, '--bundles',
+    mode === 'mac' ? 'dmg' : 'nsis', ...options, '--', ...flags])
+}

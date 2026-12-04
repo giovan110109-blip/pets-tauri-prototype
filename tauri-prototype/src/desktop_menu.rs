@@ -1,0 +1,302 @@
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use tauri::{
+    image::Image,
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
+    tray::TrayIconBuilder,
+    App, AppHandle, Emitter, Manager, WebviewWindow,
+};
+use tauri_plugin_opener::OpenerExt;
+
+use crate::{
+    account_windows,
+    accounts::Accounts,
+    action_assets::{self, Actions},
+    chat, legacy,
+    lifecycle::Plan,
+    mcp_import, mcp_local,
+    roles::{self, Roles},
+    timers, updates,
+};
+
+const TRAY: &str = "pets-tauri-test";
+struct Settings {
+    lifecycle: Option<Plan>,
+    extras: bool,
+    typing: Arc<AtomicBool>,
+    typing_menu: CheckMenuItem<tauri::Wry>,
+    passthrough: AtomicBool,
+}
+fn active(app: &AppHandle) -> (Option<String>, String) {
+    let account = app.state::<Accounts>().role_identity();
+    let id = app.state::<Roles>().active(
+        account
+            .as_ref()
+            .map(|(id, role)| (id.as_str(), role.as_deref())),
+    );
+    (account.map(|(id, _)| id), id)
+}
+
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let config = app.state::<Settings>();
+    let visible = app
+        .get_webview_window("pet")
+        .is_some_and(|pet| pet.is_visible().unwrap_or(false));
+    let (owner, role) = active(app);
+    let name = app
+        .state::<Roles>()
+        .visual(&role)
+        .ok()
+        .and_then(|v| v["displayName"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "桌宠".into());
+    let item = |id: &str, label: &str| MenuItem::with_id(app, id, label, true, None::<&str>);
+    let root = Menu::new(app)?;
+    root.append(&item(
+        "toggle",
+        &format!("{}{name}", if visible { "隐藏" } else { "显示" }),
+    )?)?;
+    if let Some(owner) = owner.as_deref() {
+        root.append(&item("chat", "桌宠聊天")?)?;
+        root.append(&item("roles", "角色选择…")?)?;
+        let actions = Submenu::new(app, "动作", true)?;
+        let equipped = app
+            .state::<crate::action_preferences::LocalPreferences>()
+            .read(owner, &role)
+            .unwrap_or_default();
+        for (id, name) in app.state::<Actions>().desktop_menu(owner, &role, &equipped) {
+            actions.append(&item(&format!("pet-action/{owner}/{role}/{id}"), &name)?)?;
+        }
+        actions.append(&item("actions", "打开动作库…")?)?;
+        root.append(&actions)?;
+    }
+    root.append(&PredefinedMenuItem::separator(app)?)?;
+    if let Some(name) = app.state::<Accounts>().menu_name() {
+        let accounts = Submenu::with_items(
+            app,
+            format!("账号 · {name}"),
+            true,
+            &[
+                &item("profile", "个人资料…")?,
+                &item("account", "切换账号…")?,
+                &item("copy-old", "迁移旧版数据…")?,
+                &item("logout", "退出登录")?,
+            ],
+        )?;
+        root.append(&accounts)?;
+        root.append(&item("timers", "我的定时提醒…")?)?;
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        root.append(&item("mcp-settings", "本机 MCP…")?)?;
+    } else {
+        root.append(&item("account", "登录桌宠账号…")?)?;
+    }
+    let login = config
+        .lifecycle
+        .as_ref()
+        .and_then(|plan| plan.login_enabled().ok());
+    let login = CheckMenuItem::with_id(
+        app,
+        "login-start",
+        "开机自启",
+        login.is_some(),
+        login == Some(true),
+        None::<&str>,
+    )?;
+    let recover = CheckMenuItem::with_id(
+        app,
+        "recover",
+        "崩溃后自动恢复",
+        config.lifecycle.is_some(),
+        config.lifecycle.as_ref().is_some_and(Plan::enabled),
+        None::<&str>,
+    )?;
+    root.append(&Submenu::with_items(
+        app,
+        "启动与恢复",
+        true,
+        &[&login, &recover, &config.typing_menu],
+    )?)?;
+    if updates::available() { root.append(&item("check-update", "检查更新…")?)?; }
+    if config.extras {
+        let passthrough = CheckMenuItem::with_id(
+            app,
+            "passthrough",
+            "点击穿透",
+            true,
+            config.passthrough.load(Ordering::Relaxed),
+            None::<&str>,
+        )?;
+        root.append(&Submenu::with_items(
+            app,
+            "实验工具",
+            true,
+            &[
+                &passthrough,
+                &item("reveal-update", "打开安装包所在文件夹")?,
+            ],
+        )?)?;
+    }
+    root.append(&item("about", "关于醒酒器")?)?;
+    root.append(&item("quit", "退出")?)?;
+    Ok(root)
+}
+
+pub fn refresh(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id(TRAY) {
+        if let Ok(current) = menu(app) {
+            let _ = tray.set_menu(Some(current));
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn pet_context_menu(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "pet" || !window.is_visible().unwrap_or(false) {
+        return Err("请从桌宠打开菜单。".into());
+    }
+    let current = menu(window.app_handle()).map_err(|e| e.to_string())?;
+    window.popup_menu(&current).map_err(|e| e.to_string())
+}
+
+async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
+    let Some(window) = app.get_webview_window("pet") else {
+        return Ok(());
+    };
+    let settings = app.state::<Settings>();
+    match id.as_str() {
+        "toggle" => {
+            let show = !window.is_visible()?;
+            if show {
+                window.show()?;
+            } else {
+                window.hide()?;
+            }
+            window.emit("prototype-visible", show)?;
+            refresh(&app);
+        }
+        "account" => account_windows::open_account(&app, None)?,
+        "profile" => account_windows::open_profile(&app)?,
+        "chat" => chat::open(&app)?,
+        "roles" => roles::open(&app)?,
+        "actions" => action_assets::open(&app, active(&app).1)?,
+        "timers" => timers::open(&app)?,
+        "mcp-settings" => mcp_local::open(&app)?,
+        "logout" => {
+            if let Some(profile) = app.get_webview_window("profile") {
+                let _ = profile.close();
+            }
+            if let Some(account) = app.get_webview_window("account") {
+                let _ = account.close();
+            }
+            chat::reset(&app);
+            app.state::<Accounts>().logout().await;
+            roles::refresh(&app);
+        }
+        "login-start" => {
+            if let Some(plan) = &settings.lifecycle {
+                if let Ok(old) = plan.login_enabled() {
+                    if let Err(error) = plan.login_set(!old) {
+                        eprintln!("prototype login: {error}");
+                    }
+                }
+            }
+            refresh(&app);
+        }
+        "recover" => {
+            if let Some(plan) = &settings.lifecycle {
+                if let Err(error) = plan.set(!plan.enabled()) {
+                    eprintln!("prototype recovery: {error}");
+                }
+            }
+            refresh(&app);
+        }
+        "typing" => {
+            let next = !settings.typing.load(Ordering::Relaxed);
+            settings.typing_menu.set_checked(next)?;
+            settings.typing.store(next, Ordering::Relaxed);
+        }
+        "passthrough" if settings.extras => {
+            let next = !settings.passthrough.load(Ordering::Relaxed);
+            window.set_ignore_cursor_events(next)?;
+            settings.passthrough.store(next, Ordering::Relaxed);
+            refresh(&app);
+        }
+        "copy-old" if app.state::<Accounts>().signed_in() => {
+            tauri::async_runtime::spawn(legacy::open(app.clone()));
+        }
+        "reveal-update" if settings.extras => updates::reveal(&app),
+        "check-update" if updates::available() => {
+            tauri::async_runtime::spawn(updates::run(app.clone()));
+        }
+        "about" => {
+            if app
+                .opener()
+                .open_url("https://www.giovan.cn", None::<&str>)
+                .is_err()
+            {
+                mcp_import::toast(&app, "无法打开默认浏览器。", "warning");
+            }
+        }
+        "quit" => {
+            mcp_local::clear(&app);
+            app.exit(0);
+        }
+        _ => {
+            let parts = id.split('/').collect::<Vec<_>>();
+            if let ["pet-action", owner, role, action] = parts.as_slice() {
+                let (current, current_role) = active(&app);
+                if current.as_deref() == Some(*owner)
+                    && current_role == *role
+                    && window.is_visible().unwrap_or(false)
+                {
+                    match app.state::<Actions>().owned_visual(owner, role, action) {
+                        Ok(visual) => window.emit("prototype-play-action", visual)?,
+                        Err(error) => mcp_import::toast(&app, &error, "warning"),
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn setup(app: &App, window: &WebviewWindow, lifecycle: Option<Plan>) -> tauri::Result<()> {
+    let typing = Arc::new(AtomicBool::new(false));
+    let typing_menu = CheckMenuItem::with_id(
+        app,
+        "typing",
+        "检测打字活动（仅次数）",
+        true,
+        false,
+        None::<&str>,
+    )?;
+    let extras = cfg!(debug_assertions) && std::env::var("PETS_TAURI_EXPERIMENT_TOOLS").ok().as_deref() == Some("1");
+    app.manage(Settings {
+        lifecycle,
+        extras,
+        typing: typing.clone(),
+        typing_menu: typing_menu.clone(),
+        passthrough: AtomicBool::new(false),
+    });
+    #[cfg(target_os = "macos")]
+    crate::mac_typing::start(window.clone(), typing);
+    #[cfg(target_os = "windows")]
+    crate::windows_typing::start(window.clone(), typing, typing_menu);
+    TrayIconBuilder::with_id(TRAY)
+        .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .tooltip("醒酒器桌宠")
+        .menu(&menu(app.handle())?)
+        .show_menu_on_left_click(true)
+        .on_menu_event(|app, event| {
+            let app = app.clone();
+            let id = event.id().as_ref().to_owned();
+            tauri::async_runtime::spawn(async move {
+                if let Err(err) = dispatch(app, id).await {
+                    eprintln!("prototype menu: {err}");
+                }
+            });
+        })
+        .build(app)?;
+    Ok(())
+}

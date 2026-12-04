@@ -10,7 +10,7 @@ function placeToasts() {
   const visible = toastStack.matches(':popover-open')
   if (visible) toastStack.hidePopover()
   // Keep the same toast items and their original deadlines across modal transitions.
-  if (toastStack.isConnected) layer.moveBefore(toastStack, null)
+  if (toastStack.isConnected && typeof layer.moveBefore === 'function') layer.moveBefore(toastStack, null)
   else layer.append(toastStack)
   if (visible) toastStack.showPopover()
 }
@@ -89,7 +89,7 @@ function toast(message, variant = 'success') {
   if (!message) return
   if (!toastStack) {
     toastStack = document.createElement('wa-toast')
-    toastStack.placement = 'bottom-center'
+    toastStack.placement = 'top-center'
     toastStack.className = 'pet-toast'
   }
   placeToasts()

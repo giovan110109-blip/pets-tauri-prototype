@@ -19,12 +19,6 @@ body { display: flow-root; margin: 0; height: 100vh; overflow: hidden; backgroun
   border: 1px solid #e3cdbb; border-radius: 19px; background: var(--paper);
   box-shadow: 0 2px 5px #42241630;
 }
-header {
-  display: flex; align-items: center; gap: 8px; min-height: 47px; padding: 6px 11px 6px 12px;
-  border-bottom: 1px solid var(--line); -webkit-app-region: drag; app-region: drag;
-}
-.brand { width: 26px; height: 26px; border-radius: 8px; }
-h1 { flex: 1; margin: 0; font-size: 15px; }
 h2 { margin: 0 0 8px; font-size: 13px; }
 main { padding: 16px; }
 svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
