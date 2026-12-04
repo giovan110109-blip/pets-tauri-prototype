@@ -10,6 +10,10 @@ const selectedActions = document.querySelector('#selected-actions')
 const cloud = document.querySelector('#cloud-roles')
 const cloudNote = document.querySelector('#cloud-note')
 const cloudMore = document.querySelector('#cloud-more')
+const removeDialog = document.querySelector('#remove-dialog')
+const removeNote = document.querySelector('#remove-note')
+const removeCancel = document.querySelector('#remove-cancel')
+let removeTarget
 // 只取滚动区域附近的预览，不为展示列表下载角色图集。
 const cloudPreviews = new IntersectionObserver((entries) => {
   for (const { target, isIntersecting } of entries) {
@@ -46,7 +50,7 @@ function setBusy(next) {
   importButton.disabled = next
   selectedActions.disabled = next
   list.setAttribute('aria-busy', String(next))
-  for (const button of [...list.querySelectorAll('button'), ...cloud.querySelectorAll('button')]) button.disabled = next || button.dataset.cached === 'true'
+  for (const button of [...list.querySelectorAll('button'), ...cloud.querySelectorAll('button')]) button.disabled = next || button.dataset.cached === 'true' || button.dataset.locked === 'true'
 }
 
 function referenceButton(source, id, name) {
@@ -71,6 +75,61 @@ function referenceButton(source, id, name) {
   return button
 }
 
+function removeButton(role) {
+  const button = document.createElement('button')
+  button.type = 'button'
+  button.className = 'remove-button'
+  button.textContent = '移除'
+  button.dataset.locked = String(role.selected)
+  button.disabled = busy || role.selected
+  button.title = role.selected ? '正在使用，请先切换角色' : '从本机移除'
+  button.setAttribute('aria-label', '从本机移除「' + role.displayName + '」')
+  button.addEventListener('click', () => {
+    if (busy || role.selected || removeDialog.open) return
+    removeTarget = { role, button }
+    removeNote.textContent = '将移除「' + role.displayName + '」在这台电脑上的角色素材，不会删除线上角色或独立导入的动作。' +
+      (role.publicCache ? '如果该角色仍在线，可从公开角色库重新下载。' : '以后想用，请先确认你保留了原始角色包。')
+    removeDialog.showModal()
+    removeCancel.focus()
+  })
+  return button
+}
+removeCancel.addEventListener('click', () => removeDialog.close())
+removeDialog.addEventListener('close', () => {
+  const target = removeTarget
+  removeTarget = undefined
+  if (target?.button.isConnected) target.button.focus({preventScroll:true})
+})
+document.querySelector('#remove-confirm').addEventListener('click', async () => {
+  const target = removeTarget
+  if (busy || !target || !removeDialog.open) return
+  const {role,button} = target
+  const fallback = button.closest('li')?.nextElementSibling?.querySelector('[data-role-id]')?.dataset.roleId ?? selectedRoleId
+  removeTarget = undefined
+  removeDialog.close()
+  setBusy(true)
+  say('正在移除本机角色…','pending')
+  let removed = false
+  try {
+    const result = await window.pet.removeLocalRole(role.id)
+    removed = true
+    await render()
+    say(result?.cleanupPending ? '角色已移除，但部分本机文件暂未清理。' : '已从本机移除「' + role.displayName + '」。',
+      result?.cleanupPending ? 'info' : 'success')
+  } catch (error) {
+    if (removed) {
+      currentRoles.delete(role.id)
+      button.closest('li')?.remove()
+      for (const item of cloud.querySelectorAll('button[data-install-role]')) markCached(item)
+    }
+    say(removed ? '角色已移除，列表暂未能刷新。' : String(error.message ?? error).replace(expectedErrors, ''),removed?'success':'error')
+  } finally {
+    setBusy(false)
+    if (!removed && button.isConnected) button.focus({preventScroll:true})
+    else if (fallback && currentRoles.has(fallback)) focusRole(fallback)
+    else importButton.focus({preventScroll:true})
+  }
+})
 async function preview(canvas, id, currentGeneration, isSelected) {
   try {
     const visual = await window.pet.previewRole(id)
@@ -133,9 +192,13 @@ async function render() {
     const badge = document.createElement('span')
     badge.className = 'badge'
     const retrySync = role.selected && roleSyncRetry === role.id
-    badge.textContent = retrySync ? '点此重试同步' : role.selected ? '当前使用' : role.imported ? '本地导入' : '内置角色'
+    badge.textContent = retrySync ? '点此重试同步' : role.selected ? '当前使用' : role.publicCache ? '公开缓存' : role.imported ? '本地导入' : '内置角色'
     button.append(canvas, name, badge)
-    li.append(button, referenceButton('local', role.id, role.displayName))
+    const operations = document.createElement('div')
+    operations.className = 'role-card-actions'
+    operations.append(referenceButton('local', role.id, role.displayName))
+    if (role.imported && window.pet.removeLocalRole) operations.append(removeButton(role))
+    li.append(button, operations)
     button.addEventListener('click', async () => {
       if (busy || (role.selected && !retrySync)) return
       setBusy(true)
@@ -284,7 +347,13 @@ document.querySelector('#download-role-skill').addEventListener('click', async (
 })
 document.querySelector('#close').addEventListener('click', () => window.pet.closeRolePicker())
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') window.pet.closeRolePicker()
+  if (event.key !== 'Escape') return
+  if (removeDialog.open) {
+    event.preventDefault()
+    removeDialog.close()
+    return
+  }
+  window.pet.closeRolePicker()
 })
 render().catch((error) => say(String(error.message ?? error).replace(expectedErrors, ''), 'error'))
 

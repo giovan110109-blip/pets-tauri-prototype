@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('pet', {
   onCurrentRoleChanged(callback: () => void) { ipcRenderer.on('pet:role-current-changed', () => callback()) },
   previewRole(id: string) { return ipcRenderer.invoke('pet:roles-preview', id) },
   selectRole(id: string) { return ipcRenderer.invoke('pet:roles-select', id) },
+  removeLocalRole(id: string) { return ipcRenderer.invoke('pet:roles-remove-local', id) },
   importRole() { return ipcRenderer.invoke('pet:roles-import') },
   onRoleImportProgress(callback: (stage: 'validating' | 'publishing' | 'caching') => void) {
     ipcRenderer.on('pet:roles-import-progress', (_event, stage) => callback(stage))

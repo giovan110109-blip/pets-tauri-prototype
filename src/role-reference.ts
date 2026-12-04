@@ -45,7 +45,7 @@ export function roleReferenceName(name: string, { width, height }: ReferenceFram
 }
 
 type RenderScript = (code: string) => Promise<unknown>
-export async function encodeRoleReference(frame: ReferenceFrame, sheet: Buffer, render: RenderScript): Promise<Buffer> {
+export async function encodeRoleReference(frame: ReferenceFrame, sheet: Buffer, render: RenderScript, normalize = false): Promise<Buffer> {
   if (!sheet.length || sheet.length > MAX_SHEET) throw new Error('角色待机图集不可用。')
   const { width: imageWidth, height: imageHeight } = readWebpDimensions(sheet)
   const { x, y, width, height } = frame
@@ -70,13 +70,23 @@ export async function encodeRoleReference(frame: ReferenceFrame, sheet: Buffer, 
       visible ||= pixels[i] !== 0
     }
     if (!visible || !transparent) return null
-    return canvas.toDataURL('image/png')
+    if (!${normalize}) return canvas.toDataURL('image/png')
+    let l = canvas.width, t = canvas.height, r = 0, b = 0
+    for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+      if (!pixels[(y * canvas.width + x) * 4 + 3]) continue
+      l = Math.min(l, x); t = Math.min(t, y); r = Math.max(r, x); b = Math.max(b, y)
+    }
+    const w = r - l + 1, h = b - t + 1, scale = Math.min(176 / w, 200 / h)
+    const frame = document.createElement('canvas')
+    frame.width = 192; frame.height = 208
+    frame.getContext('2d').drawImage(canvas, l, t, w, h, (192 - w * scale) / 2, 203 - h * scale, w * scale, h * scale)
+    return frame.toDataURL('image/png')
   })()`)
   if (typeof encoded !== 'string' || !encoded.startsWith(PNG_PREFIX) || encoded.length > 2_000_000) {
     throw new Error('待机帧为空或没有透明背景，无法生成参考图。')
   }
   const png = Buffer.from(encoded.slice(PNG_PREFIX.length), 'base64')
   if (png.length < 33 || png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' ||
-      png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== height) throw new Error('未能导出原尺寸 PNG。')
+      png.readUInt32BE(16) !== (normalize ? 192 : width) || png.readUInt32BE(20) !== (normalize ? 208 : height)) throw new Error('未能导出原尺寸 PNG。')
   return png
 }

@@ -24,11 +24,12 @@
       <section id="service" data-status="loading">
         <p id="status" role="status"><span id="indicator" aria-hidden="true"></span><span id="status-text">正在读取设置…</span></p>
         <div id="setup" hidden>
-          <button type="button" id="copy" class="pet-button" data-tone="primary">
+          <button type="button" id="connect" class="pet-button" data-tone="primary">
             <svg class="pet-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 6V5a1 1 0 0 0-1-1H6a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>
-            复制 Codex 接入命令
+            <span id="connect-label">接入 Codex</span>
           </button>
-          <p>粘贴到终端执行一次，然后新开 Codex 会话。</p>
+          <p id="setup-note">注册到本机 Codex，重开会话后使用。</p>
+          <button type="button" id="copy" class="pet-button" hidden>复制手动接入命令</button>
         </div>
         <p id="feedback" role="status"></p>
       </section>

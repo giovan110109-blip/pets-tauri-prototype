@@ -28,7 +28,7 @@ import { fetchPetPresence, presenceScope } from './pet-presence'
 import { createLocalAssemblies, isRoleReminderId, localActionId, roleAssemblyKey, validateRolePreferenceItems } from './role-action-assembly'
 import { createQuickReminderPrefs, isPersonalReminderText } from './quick-reminder-prefs'
 import { createPublicAssets, publicActionLocalId } from './public-assets'
-import { codexMcpCommand, mcpRoot, readMcpAction, startDesktopMcp } from './pets-mcp'
+import type { startDesktopMcp } from './pets-mcp'
 
 const root = join(__dirname, '..')
 const BUBBLE_MIN_HEIGHT = 133
@@ -98,6 +98,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   app.setAppUserModelId('com.giovan.glasses-pet')
 
   // Keep the workbench available for opted-in development only.
+  const mcpSupported = process.platform === 'darwin' || process.platform === 'win32'
   const aiStudioEnabled = !app.isPackaged && process.env.PETS_ENABLE_AI_STUDIO === '1'
   const dataDir = app.getPath('userData')
   const stateFile = join(dataDir, 'state.json')
@@ -275,6 +276,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let bubbleLoaded = false
   let quitting = false
   let mcpSettings: BrowserWindow | undefined
+  let codexRegistration: AbortController | undefined
   let desktopMcp: ReturnType<typeof startDesktopMcp> | undefined
   let mcpOwner: string | undefined
   let mcpStatus: 'off' | 'starting' | 'ready' | 'error' = 'off'
@@ -410,6 +412,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
 
   function showVisit(item: SocialRecord, phase: 'enter' | 'leave') {
     if (quitting || visitorWindow || !pet.isVisible() || drag || typing || active) return false
+    if (!socialRole(item.roleId) && !(item.roleId === 'local-custom' &&
+        item.roleFrame?.startsWith('data:image/webp;base64,') && item.roleFrame.length <= 240_023)) return false
     const pos = pet.getBounds()
     const area = screen.getDisplayMatching(pos).workArea
     const targetX = Math.round(pos.x + pos.width / 2 - area.x)
@@ -424,7 +428,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.once('did-finish-load', () => {
       if (visitorWindow !== window || !pet.isVisible() || quitting) { if (visitorWindow === window) closeVisitor(); return }
-      window.webContents.send('pet:social-visit', { id: item.id, roleId: socialRole(item.roleId), phase, targetX, targetY })
+      window.webContents.send('pet:social-visit', { id: item.id, roleId: item.roleId, roleFrame: item.roleFrame, phase, targetX, targetY })
       window.showInactive()
     })
     window.on('closed', () => {
@@ -457,7 +461,13 @@ function start(origin: string, lifecycle: PetLifecycle) {
         if (item.type !== 'visit' || item.mine || !isChatMessageId(item.id) || state.chatActions?.includes(item.id)) continue
         recordChatAction(item.id)
         // 不积压访客动画；看过或忙时跳过的访客都可从卡片手动播放。
-        if (chatActionTimeLeft(item.createdAt, Date.now()) > 0) showVisit(item, 'enter')
+        if (chatActionTimeLeft(item.createdAt, Date.now()) <= 0) continue
+        if (item.roleId !== 'local-custom') { showVisit(item, 'enter'); continue }
+        if (!isPrivateConversation(item.conversationId)) continue
+        const detail = await chat.socialRecord(item.conversationId, item.id)
+        if (token !== session.getToken()) return
+        if (detail.ok && detail.data.id === item.id && detail.data.type === 'visit' &&
+            detail.data.canReplay && chatActionTimeLeft(item.createdAt, Date.now()) > 0) showVisit(detail.data, 'enter')
       }
     })().finally(() => { if (socialPoll === run) socialPoll = undefined })
     socialPoll = run
@@ -1150,6 +1160,15 @@ function start(origin: string, lifecycle: PetLifecycle) {
   ipcMain.on('pet:roles-close', (event) => { if (fromWindow(event, rolePicker)) rolePicker?.close() })
   ipcMain.handle('pet:roles-list', (event) =>
     fromWindow(event, rolePicker) ? roles.list(session.getAccount(), rolePainted ? role.id : '') : [])
+  ipcMain.handle('pet:roles-remove-local', (event, id: unknown) => {
+    const account = session.getAccount()
+    if (quitting || !fromWindow(event, rolePicker) || !account || !session.getToken() || typeof id !== 'string')
+      throw new Error('请重新登录并打开角色选择。')
+    if (roleOperation || roleCheck || roleReferenceBusy || aiStudioBusy || aiStudioSaving)
+      throw new Error('请等当前角色操作完成再试。')
+    if (actionsTarget?.id === id) throw new Error('请关闭该角色的动作库后再移除。')
+    return roles.removeLocal(id,[role.id,roles.current(account).id])
+  })
   ipcMain.handle('pet:roles-preview', (event, id: unknown) => {
     if (!fromWindow(event, rolePicker) || typeof id !== 'string') throw new Error('无效的角色预览请求')
     return roles.candidate(id)
@@ -2013,56 +2032,86 @@ function start(origin: string, lifecycle: PetLifecycle) {
     fromWindow(event, chatWindow) && isPrivateConversation(conversationId) && isChatMessageId(id)
       ? chat.socialRecord(conversationId, id) : invalidChatRequest)
   ipcMain.handle('pet:social-send-visit', async (event, conversationId: unknown, clientId: unknown) => {
-    if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isSocialClientId(clientId)) return invalidChatRequest
-    const token = session.getToken()
-    const receipt = await chat.socialVisit(conversationId, clientId, socialRole(role.id))
+    const token = session.getToken(), visual = role
+    if (!fromWindow(event, chatWindow) || !token || !rolePainted ||
+        !isPrivateConversation(conversationId) || !isSocialClientId(clientId)) return invalidChatRequest
+    const builtin = socialRole(visual.id)
+    let frame: string | undefined
+    if (!builtin) {
+      const capability = await chat.socialCapabilities()
+      if (!capability.ok || capability.data.visitVersion !== 2) {
+        return { ok: false, message: '服务端还不支持自定义桌宠串门，没有发送；不会换成默认角色。' }
+      }
+      try {
+        const reference = roleReferenceFrame(visual)
+        const bytes = await localRoleReferenceSheet(root, visual, reference)
+        const png = await withAiCanvas((run) => encodeRoleReference(reference, bytes, run, true))
+        frame = 'data:image/png;base64,' + png.toString('base64')
+        if (!isPhotoRoleFrame(frame)) throw new Error()
+      } catch {
+        return { ok: false, message: '当前角色的串门素材无法读取，没有发送。' }
+      }
+    }
+    if (token !== session.getToken() || visual !== role || !fromWindow(event, chatWindow)) {
+      return { ok: false, message: '角色或账号已切换，请重新确认送花。' }
+    }
+    const receipt = await chat.socialVisit(conversationId, clientId, builtin ?? 'local-custom', frame)
     if (receipt.ok && token === session.getToken() && isChatMessageId(receipt.data.id) && !state.chatActions?.includes(receipt.data.id)) {
       recordChatAction(receipt.data.id)
-      showVisit(receipt.data, 'leave')
+      const detail = builtin ? receipt : await chat.socialRecord(conversationId, receipt.data.id)
+      if (detail.ok && token === session.getToken() && detail.data.canReplay) showVisit(detail.data, 'leave')
     }
     return receipt
   })
-  const isShareableRole = (id: string) => id === 'xingjiuqi' || id === 'chibi-glasses' || id === 'jingjing'
   let photoPreview: { id: string; visual: RoleVisual; token: string; pose: string } | undefined
-  ipcMain.handle('pet:social-photo-preview', (event, pose: unknown) => {
-    const token = session.getToken()
-    if (!fromWindow(event, chatWindow) || !token || !rolePainted || !isSocialPose(pose)) return invalidChatRequest
-    const visual = role
+  ipcMain.handle('pet:social-photo-preview', async (event, pose: unknown) => {
+    const token = session.getToken(), visual = role, owner = chatWindow
+    if (!fromWindow(event, owner) || !token || !rolePainted || typeof pose !== 'string') return invalidChatRequest
+    const legacy = visual.id === DEFAULT_ROLE.id && !visual.motions
+    const motions = ROLE_MOTIONS.filter((key) => legacy || visual.motions?.[key])
+    const stillCurrent = () => visual === role && token === session.getToken() && owner === chatWindow && fromWindow(event, owner)
     const id = crypto.randomUUID()
-    const basic = { ok: true, id, name: visual.displayName, roleId: visual.id, pose }
-    if (isShareableRole(visual.id)) {
-      photoPreview = { id, visual, token, pose }
-      return basic
+    // Reserve the newest preview before awaits so an older slow read cannot replace it.
+    const preview = { id, visual, token, pose }
+    photoPreview = preview
+    let extra: LocalActionVisual | undefined
+    try {
+      if (pose.startsWith('extra:') && /^extra:[a-f0-9-]{36}$/.test(pose)) extra = await loadRoleAction(visual.id, pose.slice(6))
+      const extras = await roleActionsList(visual.id).catch(() => [])
+      if (!stillCurrent() || photoPreview !== preview) return { ok: false, message: '角色已变化，请刷新预览。' }
+      const basic = { ok: true, id, name: visual.displayName, roleId: visual.id, pose, motions, extras: extras.map(({ id, name }) => ({ id, name })) }
+      if (extra) return { ...basic, sheet: extra.imageUrl, width: extra.frameWidth, height: extra.frameHeight,
+        row: 0, column: Math.floor(extra.frameCount / 2) }
+      if (legacy && motions.includes(pose)) return { ...basic, legacy: true }
+      const motion = motions.includes(pose) ? visual.motions?.[pose] : undefined
+      const index = pose === 'idle' ? 0 : Math.floor((motion?.frames.length ?? 0) / 2)
+      const sheet = motion && (visual.assetUrls?.[motion.sheet] ??
+        (socialRole(visual.id) ? '../assets/roles/' + visual.id + '/' + motion.sheet : undefined))
+      if (!motion || !sheet || !visual.cellWidth || !visual.cellHeight) throw new Error()
+      return { ...basic, sheet, width: visual.cellWidth, height: visual.cellHeight, row: motion.row,
+        column: motion.frames[index], effect: visual.effects ? motion.effectFrames?.[index] : undefined }
+    } catch {
+      return { ok: false, message: '当前角色的这个动作无法读取，请刷新或换个动作。' }
     }
-    const motion = visual.motions?.[pose]
-    if (!motion) return { ok: false, message: '当前角色没有这个表情，请选其他表情或待机。' }
-    const sheet = visual.assetUrls?.[motion.sheet]
-    if (!sheet || !visual.cellWidth || !visual.cellHeight) {
-      return { ok: false, message: '当前角色素材还没准备好，请稍后重试。' }
-    }
-    photoPreview = { id, visual, token, pose }
-    return { ...basic, sheet, width: visual.cellWidth, height: visual.cellHeight, row: motion.row,
-      column: motion.frames[pose === 'idle' ? 0 : Math.floor(motion.frames.length / 2)],
-      poses: ['idle', 'cheer', 'loveYou', 'shy'].filter((key) => visual.motions?.[key]) }
   })
-  const confirmedPhotoRole = (id: unknown, pose: unknown, frame: unknown) => {
+  const confirmedPhotoPose = (id: unknown, pose: unknown, frame: unknown) => {
     if (!photoPreview || id !== photoPreview.id || photoPreview.visual !== role ||
-        photoPreview.token !== session.getToken() || pose !== photoPreview.pose) return
-    if (isShareableRole(role.id)) return frame === undefined ? role.id : undefined
-    if (isPhotoRoleFrame(frame)) return 'local-custom'
+        photoPreview.token !== session.getToken() || pose !== photoPreview.pose || !isPhotoRoleFrame(frame)) return
+    // Keep compatibility with existing photo-v2 readers: the snapshot, not the legacy pose key, is authoritative.
+    return isSocialPose(pose) ? pose : 'idle'
   }
   const stalePhoto = { ok: false, message: '角色或预览已经变化，请重新预览再确认。' } as const
   ipcMain.handle('pet:social-invite-photo', (event, conversationId: unknown, clientId: unknown, pose: unknown, previewId: unknown, frame: unknown) => {
-    if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isSocialClientId(clientId) || !isSocialPose(pose)) return invalidChatRequest
-    const roleId = confirmedPhotoRole(previewId, pose, frame)
-    return roleId ? chat.socialPhotoInvite(conversationId, clientId, roleId, pose, isPhotoRoleFrame(frame) ? frame : undefined) : stalePhoto
+    if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isSocialClientId(clientId)) return invalidChatRequest
+    const wirePose = confirmedPhotoPose(previewId, pose, frame)
+    return wirePose && isPhotoRoleFrame(frame) ? chat.socialPhotoInvite(conversationId, clientId, 'local-custom', wirePose, frame) : stalePhoto
   })
   ipcMain.handle('pet:social-photo-respond', (event, conversationId: unknown, id: unknown, action: unknown, pose: unknown, previewId: unknown, frame: unknown) => {
     if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isChatMessageId(id)) return invalidChatRequest
     if (action === 'reject' || action === 'cancel') return chat.socialPhotoRespond(conversationId, id, action)
-    if (action !== 'accept' || !isSocialPose(pose)) return invalidChatRequest
-    const roleId = confirmedPhotoRole(previewId, pose, frame)
-    return roleId ? chat.socialPhotoRespond(conversationId, id, action, roleId, pose, isPhotoRoleFrame(frame) ? frame : undefined) : stalePhoto
+    if (action !== 'accept') return invalidChatRequest
+    const wirePose = confirmedPhotoPose(previewId, pose, frame)
+    return wirePose && isPhotoRoleFrame(frame) ? chat.socialPhotoRespond(conversationId, id, action, 'local-custom', wirePose, frame) : stalePhoto
   })
   ipcMain.handle('pet:social-play-visit', async (event, conversationId: unknown, id: unknown) => {
     if (!fromWindow(event, chatWindow) || !isPrivateConversation(conversationId) || !isChatMessageId(id)) return invalidChatRequest
@@ -2070,8 +2119,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
     const receipt = await chat.socialRecord(conversationId, id)
     if (!receipt.ok) return receipt
     if (token !== session.getToken() || receipt.data.type !== 'visit' || receipt.data.canReplay !== true) return invalidChatRequest
+    if (!socialRole(receipt.data.roleId) && !receipt.data.roleFrame) {
+      return { ok: false, message: '这次串门的角色素材暂不可用，不会换成默认角色。' }
+    }
     return showVisit(receipt.data, receipt.data.mine ? 'leave' : 'enter')
-      ? { ok: true } : { ok: false, message: '桌宠正在忙，请稍后再看。' }
+      ? { ok: true } : { ok: false, message: '桌宠正在忙或角色素材不可用，请稍后再看。' }
   })
   ipcMain.handle('pet:social-save-photo', async (event, conversationId: unknown, id: unknown, content: unknown) => {
     const owner = chatWindow
@@ -2256,7 +2308,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
         { label: '退出登录', click: () => { accountWindow?.close(); session.logout() } },
       ] } : { label: '登录桌宠账号…', click: openAccount },
       ...(account ? [{ label: '我的定时提醒…', click: openPersonalReminders }] : []),
-      ...(account && process.platform === 'darwin' ? [{ label: '本机 MCP…', click: openMcpSettings }] : []),
+      ...(account && mcpSupported ? [{ label: '本机 MCP…', click: openMcpSettings }] : []),
       ...lifecycle.menuItems(() => syncPetVisibility(pet.isVisible())),
       ...(updateMenu ? [updateMenu] : []),
       { label: '关于醒酒器', click: () => {
@@ -2409,7 +2461,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return state.mcpEnabled ?? (!app.isPackaged && process.env.PETS_ENABLE_MCP === '1')
   }
   function mcpView() {
-    return { enabled:mcpDesired(), status:mcpStatus }
+    return { enabled:mcpDesired(), status:mcpStatus, shell:process.platform === 'win32' ? 'PowerShell' : '终端' }
   }
   function publishMcpView() {
     if (mcpSettings && !mcpSettings.isDestroyed() && !mcpSettings.webContents.isDestroyed())
@@ -2417,16 +2469,19 @@ function start(origin: string, lifecycle: PetLifecycle) {
   }
   function syncDesktopMcp() {
     const owner = accountId === session.getAccount()?.id && session.getToken() ? accountId : undefined
-    if (!quitting && process.platform === 'darwin' && owner && mcpDesired() && mcpOwner === owner && desktopMcp) return
+    if (!quitting && mcpSupported && owner && mcpDesired() && mcpOwner === owner && desktopMcp) return
+    codexRegistration?.abort()
     const previous = desktopMcp
     desktopMcp = undefined
     mcpOwner = undefined
     previous?.close()
     mcpStatus = 'off'
-    if (quitting || process.platform !== 'darwin' || !owner || !mcpDesired()) { publishMcpView(); return }
+    if (quitting || !mcpSupported || !owner || !mcpDesired()) { publishMcpView(); return }
     mcpOwner = owner
     mcpStatus = 'starting'
     try {
+      // Treat MCP as optional: a damaged adapter must never block desktop startup.
+      const { mcpRoot, readMcpAction, startDesktopMcp } = require('./pets-mcp') as typeof import('./pets-mcp')
       const directory = mcpRoot()
       const started = startDesktopMcp(async (name, args, signal) => {
         const account = session.getAccount(), token = session.getToken()
@@ -2499,7 +2554,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     publishMcpView()
   }
   function openMcpSettings() {
-    if (quitting || process.platform !== 'darwin' || !session.getAccount()) return
+    if (quitting || !mcpSupported || !session.getAccount()) return
     if (mcpSettings && !mcpSettings.isDestroyed()) { mcpSettings.focus(); return }
     const area = screen.getDisplayMatching(pet.getBounds()).workArea
     const width = Math.min(420, area.width), height = Math.min(336, area.height)
@@ -2529,11 +2584,28 @@ function start(origin: string, lifecycle: PetLifecycle) {
     syncDesktopMcp()
     return mcpView()
   })
+  function mcpAdapter() {
+    // asarUnpack retains the app.asar-relative module entry as well as a real CLI file.
+    return app.isPackaged
+      ? join(process.resourcesPath,'app.asar.unpacked','build','pets-mcp.js')
+      : join(__dirname,'pets-mcp.js')
+  }
+  ipcMain.handle('pet:mcp-connect',async event => {
+    requireMcpSettings(event)
+    if (mcpStatus !== 'ready' || codexRegistration) return 'failed'
+    const controller = new AbortController()
+    codexRegistration = controller
+    try {
+      const { registerCodexMcp } = require('./codex-mcp-registration') as typeof import('./codex-mcp-registration')
+      return await registerCodexMcp({executable:process.execPath,adapter:mcpAdapter(),platform:process.platform},controller.signal)
+    } catch { return 'failed' }
+    finally { if (codexRegistration === controller) codexRegistration = undefined }
+  })
   ipcMain.handle('pet:mcp-copy',event => {
     requireMcpSettings(event)
     if (mcpStatus !== 'ready') throw new Error('请先启用 MCP，等服务就绪。')
-    const adapter = app.isPackaged ? join(process.resourcesPath,'mcp','pets-mcp.js') : join(__dirname,'pets-mcp.js')
-    clipboard.writeText(codexMcpCommand(process.execPath,adapter))
+    const { codexMcpCommand } = require('./pets-mcp') as typeof import('./pets-mcp')
+    clipboard.writeText(codexMcpCommand(process.execPath,mcpAdapter(),process.platform))
   })
   ipcMain.on('pet:mcp-close', event => { if (fromWindow(event,mcpSettings)) mcpSettings?.close() })
   syncDesktopMcp()

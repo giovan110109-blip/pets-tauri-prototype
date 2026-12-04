@@ -1,12 +1,12 @@
-# 本机桌宠 MCP：macOS 安装版与开发版
+# 本机桌宠 MCP：Windows / macOS
 
-MCP 只给已有角色做**单个动作**提供配套工具，不负责生图。默认关闭，不开网络端口，不使用 API Key，也不会导入、上传或公开作品。设置只保存在本机，并按桌宠账号分开；关闭开关、退出登录或退出桌宠后，立即断开服务。
+MCP 提供角色查询、参考图导出和动作校验，不导入、上传或公开角色与动作。MCP 默认关闭，使用本机通信，不需要 API Key。设置按桌宠账号分开；关闭开关、退出登录或退出桌宠后，立即断开服务。
 
 ## 正式安装版怎么接入
 
-1. 安装带本功能的 macOS 版本并登录桌宠。在托盘点 **本机 MCP…**，开启开关。
-2. 看到「服务已就绪」后点 **复制 Codex 接入命令**。把命令粘贴到终端执行一次（终端须可以运行 Codex CLI 的 `codex` 命令），再新开一个 Codex 会话。正式包自带适配器，不需要源码，也不用另装 Node 来运行适配器。
-3. 在 Codex 里问：「用 giovan-pets 列出我的桌宠，告诉我当前角色和帧尺寸。」「服务已就绪」只表示桌宠已在等连接，成功列出角色才算实际接通。若之后移动了桌宠 App 的位置，用 `codex mcp remove giovan-pets` 移除原来入口，再复制和执行一次新命令。
+1. 安装带本功能的 Windows 或 macOS 版本并登录桌宠。在桌宠右键菜单或托盘点 **本机 MCP…**，开启开关。
+2. 等状态显示「服务已就绪」，点 **接入 Codex**。桌宠会调用本机 Codex CLI 注册并回读结果，不需要开终端。如果客户端提示找不到 Codex CLI，使用「复制手动接入命令」作为备用：Windows 粘贴到 PowerShell，Mac 粘贴到终端。已有不同的同名配置不会自动覆盖。
+3. 在 Codex 里问：「用 giovan-pets 列出我的桌宠，告诉我当前角色和帧尺寸。」「服务已就绪」只表示桌宠已在等连接，成功列出角色才算实际接通。若之后移动了桌宠 App 的位置，用 `codex mcp remove giovan-pets` 移除原来入口，再点一次「接入 Codex」。
 
 源码开发版用普通 `npm start` 启动后，也能走同样的界面流程。仅用于临时开发时，还可用 `PETS_ENABLE_MCP=1 npm start`，该环境变量在正式包无效，且不覆盖已手动保存的设置。
 
@@ -14,7 +14,6 @@ MCP 只给已有角色做**单个动作**提供配套工具，不负责生图。
 
 - `pets_list_roles`：列出本机安装且可用的角色、单帧尺寸与选中标记。工具不会返回账号信息。
 - `pets_get_role_reference`：默认只给规格；带 `exportPng: true` 才打开本机 PNG 保存选择器。没确认就不写入，不会把图片或路径返回给 Codex。使用 Skill 或外部模型时，再由你主动把导出的图交给它。
-- `pets_validate_action`：把做好的横向静态 WebP 复制到 `/tmp/giovan-pets-mcp-$(id -u)/inbox/`，用英文、数字、短横线或下划线命名，例如 `milk-tea.webp`。请求只传文件名、角色 ID（可省略，默认取当前角色）、帧间隔（可省略，默认 90ms）。校验尺寸、单行、帧数、Alpha、实际解码、空帧及每帧是否有透明背景。格式通过不代表动作和角色画得对。
-- 在工作中建议明确指定角色 ID，避免你切换角色后按错规格验收。首版不提供 MCP 打开桌宠预览或私有导入，不要用「上传并公开」代替本地预览/导入。
+- `pets_validate_action`：把做好的横向静态 WebP 复制到收件箱（Mac：`/tmp/giovan-pets-mcp-$(id -u)/inbox/`；Windows：用户目录下的 `AppData/Local/GiovanPets-MCP/inbox/`），用英文、数字、短横线或下划线命名，例如 `milk-tea.webp`。请求只传文件名、角色 ID（可省略，默认取当前角色）、帧间隔（可省略，默认 90ms）。校验尺寸、单行、帧数、Alpha、实际解码、空帧及每帧是否有透明背景。格式通过不代表动作和角色画得对。
 
-本期只支持 macOS。Windows 安装包不包含 MCP 设置或适配器。协议采用 [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)，桌宠与适配器之间走当前系统账号专用的 Unix Socket，退出或注销后不再提供角色数据。
+Windows 0.2.10 不包含本机 MCP 菜单。协议采用 [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)，桌宠与适配器之间在 Mac 用 Unix Socket，在 Windows 用本机命名管道；两者均无 TCP 监听，退出或注销后不再提供角色数据。

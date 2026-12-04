@@ -111,7 +111,7 @@
     if (resetScroll) body.scrollTop = 0
     if (s.view === 'visit') {
       const card = el('section', 'pet-social-card')
-      const p = el('p', '', '送一朵花给「' + friend(s) + '」。对方当时不在线，也能稍后从聊天里查看。')
+      const p = el('p', '', '送一朵花给「' + friend(s) + '」。会用你当前的桌宠。若为自定义角色，只给这位好友分享一个角色画面，不会公开素材。对方离线也能稍后查看。')
       const actions = el('div', 'pet-social-actions')
       actions.append(button('返回', () => back(s)), button('确认送花', () => {
         const pending = pendingKey(s, 'visit', '')
@@ -134,14 +134,10 @@
       }
       const img = el('img', 'pet-social-pose')
       img.hidden = true
-      const label = el('label', 'pet-social-picker', '当前桌宠的表情')
-      const select = el('select', 'pet-social-select')
-      for (const [id, text] of Object.entries(art.poses)) {
-        const option = el('option', '', text)
-        option.value = id
-        select.append(option)
-      }
-      select.value = s.pose
+      const label = el('label', 'pet-social-picker', '当前桌宠的动作')
+      const select = el('select', 'pet-social-select pet-select')
+      select.append(new Option('待机', 'idle'))
+      select.disabled = true
       const actions = el('div', 'pet-social-actions')
       let preview
       let sequence = 0
@@ -157,7 +153,7 @@
       }, true)
       async function previewPose() {
         const n = ++sequence
-        const pose = select.value
+        const pose = select.value || 'idle'
         s.pose = pose
         preview = undefined
         confirm.disabled = true
@@ -167,14 +163,25 @@
         try {
           const next = await pet.socialPhotoPreview(pose)
           if (!next?.ok) throw new Error(next?.message || '无法读取当前桌宠')
-          const frame = next.sheet ? await art.capture(next) : undefined
-          const image = frame || art.source(next.roleId, pose)
-          await art.load(image)
+          const frame = await art.capture(next.legacy ? art.legacyPose(pose) : next)
+          await art.load(frame)
           if (active !== s || n !== sequence || !card.isConnected) return
-          for (const option of select.options) option.disabled = !!next.poses && !next.poses.includes(option.value)
+          if (select.dataset.roleId !== next.roleId || pose === 'idle') {
+            const options = next.motions.map((key) => new Option(art.actionNames[key] || key, key))
+            if (next.extras.length) {
+              const group = el('optgroup')
+              group.label = '导入动作'
+              group.append(...next.extras.map(({ id, name }) => new Option(name, 'extra:' + id)))
+              options.push(group)
+            }
+            select.replaceChildren(...options)
+            select.dataset.roleId = next.roleId
+            select.value = pose
+          }
+          select.disabled = false
           preview = { ...next, frame }
           img.alt = next.name + '的动作预览'
-          img.src = image
+          img.src = frame
           img.hidden = false
           confirm.disabled = false
           setNote(s, '')
@@ -189,7 +196,7 @@
         select.value = 'idle'
         void previewPose()
       }), confirm)
-      card.append(img, label, el('p', '', '使用你当前的桌宠。若为自定义角色，只分享这张表情图给这次合照的好友。'), actions)
+      card.append(img, label, el('p', '', '使用你当前的桌宠，可选角色自带或已导入的动作。预览这一帧就是拍下来的画面，只分享给本次合照的好友。'), actions)
       void previewPose()
       content.append(card)
       return

@@ -4,6 +4,18 @@
 globalThis.petSocialArt = (() => {
   const roles = Object.freeze({ 'chibi-glasses': '阿强', jingjing: '婧婧', xingjiuqi: '醒酒器' })
   const poses = Object.freeze({ idle: '待机', cheer: '开心', loveYou: '比心', shy: '害羞' })
+  const actionNames = Object.freeze({ ...poses, runRight: '向右跑', runLeft: '向左跑', wave: '挥手',
+    jump: '跳一跳', think: '思考', lookAround: '四处看看', typing: '打字', lunch: '吃饭',
+    'end-of-day': '下班', water: '喝水', stretch: '伸展', 'look-away': '休息眼睛', missYou: '想你', hug: '拥抱' })
+  function legacyPose(pose) {
+    const data = globalThis.petMotionData
+    const [sheet, motion] = pose === 'typing' ? ['typing-sprites.webp', data.typingMotion]
+      : [['reminder-sprites.webp', data.reminderMotions[pose]], ['reaction-sprites.webp', data.reactionMotions[pose]],
+        ['spritesheet.webp', data.motions[pose]]].find(([, entry]) => entry) || []
+    if (!motion) throw new Error('角色没有这个动作')
+    return { sheet: '../assets/' + sheet, width: 192, height: 208, row: motion.row,
+      column: motion.frames[pose === 'idle' ? 0 : Math.floor(motion.frames.length / 2)] }
+  }
   const hasRole = (id) => Object.hasOwn(roles, id)
   const hasPose = (pose) => Object.hasOwn(poses, pose)
   const source = (role, pose) => hasRole(role) && hasPose(pose)
@@ -25,7 +37,7 @@ globalThis.petSocialArt = (() => {
       img.src = url
     })
   }
-  async function capture({ sheet, width, height, row, column }) {
+  async function capture({ sheet, width, height, row, column, effect, roleId }) {
     const img = await load(sheet)
     if ((column + 1) * width > img.naturalWidth || (row + 1) * height > img.naturalHeight) {
       throw new Error('角色素材超出图集范围')
@@ -35,6 +47,10 @@ globalThis.petSocialArt = (() => {
     cell.height = height
     const ctx = cell.getContext('2d', { willReadFrequently: true })
     ctx.drawImage(img, column * width, row * height, width, height, 0, 0, width, height)
+    if (Number.isInteger(effect) && effect >= 0 && hasRole(roleId)) {
+      const overlay = await load('../assets/roles/' + roleId + '/effects.svg')
+      ctx.drawImage(overlay, effect * width, 0, width, height, 0, 0, width, height)
+    }
     const { data } = ctx.getImageData(0, 0, width, height)
     let left = width, top = height, right = -1, bottom = -1
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -146,5 +162,5 @@ globalThis.petSocialArt = (() => {
     lettering(ctx, date, 756, 649, 2, 16)
     return canvas
   }
-  return { roles, poses, hasRole, hasPose, source, load, capture, flower, compose }
+  return { roles, poses, actionNames, legacyPose, hasRole, hasPose, source, load, capture, flower, compose }
 })()

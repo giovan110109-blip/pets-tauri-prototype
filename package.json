@@ -24,7 +24,8 @@
     "productName": "醒酒器桌宠",
     "asarUnpack": [
       "node_modules/koffi/build/koffi/**/*.node",
-      "build/pet-watchdog.js"
+      "build/pet-watchdog.js",
+      "build/pets-mcp.js"
     ],
     "directories": {
       "output": "dist"
@@ -63,8 +64,7 @@
     },
     "mac": {
       "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
-      "icon": "assets/icon.png",
-      "extraResources": [{ "from": "build/pets-mcp.js", "to": "mcp/pets-mcp.js" }]
+      "icon": "assets/icon.png"
     }
   },
   "dependencies": {

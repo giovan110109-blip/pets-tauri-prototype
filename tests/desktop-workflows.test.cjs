@@ -7,7 +7,8 @@ const vm = require('node:vm')
 const ts = require('typescript')
 const test = require('node:test')
 
-test('desktop menu drives role picker and home hearts enforce zero, one and many recipient modes', async (t) => {
+for (const platform of ['darwin','win32']) {
+test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pets-workflow-'))
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   const root = path.join(__dirname, '..')
@@ -88,6 +89,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     isFocused() { return true }
     getBounds() { return this.bounds }
     setPosition(x, y) { this.bounds = { ...this.bounds, x, y } }
+    hookWindowMessage() {}
     setSize() {} setAlwaysOnTop() {} setVisibleOnAllWorkspaces() {} focus() {} moveTop() {}
     show() { this.showInactive() }
     showInactive() { this.visible = true; this.emit('show') }
@@ -95,8 +97,8 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     destroy() { this.emit('closed') }
     close() { this.destroy() }
   }
-  class Tray {
-    constructor() { tray = this }
+  class Tray extends EventEmitter {
+    constructor() { super(); tray = this }
     setToolTip() {} setImage() {}
     setContextMenu(menu) { this.menu = menu }
   }
@@ -147,15 +149,16 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   let actionPublications=0, friendPreferenceWrites=0
   const alienId = '8'.repeat(24)
   const alien = {id:alienId,roleId:'jingjing',kind:'action',name:'上厕所',frameWidth:192,frameHeight:208,frameCount:8,frameMs:90}
-  let mcpCall, mcpStarts=0, mcpStops=0, mcpClipboard
+  let mcpCall, mcpStarts=0, mcpStops=0, mcpClipboard, codexTargets=[]
   const substitutes = {
     electron,
     './pets-mcp': {
       mcpRoot: () => dir,
       startDesktopMcp: call => { mcpStarts++; mcpCall = call; return { ready: Promise.resolve(), close() { mcpStops++ } } },
-      codexMcpCommand: (_executable, adapter) => 'fixture-command ' + adapter,
+      codexMcpCommand: (_executable, adapter, target) => 'fixture-command ' + target + ' ' + adapter,
       readMcpAction: async () => Buffer.alloc(0),
     },
+    './codex-mcp-registration': { registerCodexMcp: async (target,signal) => { codexTargets.push({target,signal}); return 'registered' } },
     './public-assets': {
       publicActionLocalId: id => id===alienId ? '95f7ba03-fc47-4507-b3c4-79649224cbed' : '86c0bc36-b614-4ee3-98e4-a6fa493ad701',
       createPublicAssets: () => ({
@@ -197,7 +200,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     modules.set(name, module)
     vm.runInNewContext(s, {
       module, exports: module.exports, require: requireLocal, __dirname: path.join(root, 'src'),
-      process: { ...process, env: { PETS_ENABLE_AI_STUDIO: '1' }, platform: 'darwin' }, URL, Buffer, AbortController, AbortSignal, crypto: require('node:crypto'),
+      process: { ...process, env: { PETS_ENABLE_AI_STUDIO: '1' }, platform }, URL, Buffer, AbortController, AbortSignal, crypto: require('node:crypto'),
       setTimeout: (fn, ms) => ms === 1600 ? (finishIncomingAction = fn) : setTimeout(fn, ms),
       clearTimeout: (id) => { if (typeof id === 'function') finishIncomingAction = undefined; else clearTimeout(id) },
       setInterval: () => 0, clearInterval, console,
@@ -216,13 +219,21 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   const settingsGet=handlers.get('pet:mcp-get'), settingsSet=handlers.get('pet:mcp-set'), settingsCopy=handlers.get('pet:mcp-copy')
   const settingsEvent=settingsMcp.event()
   assert.equal(settingsGet(settingsEvent).status,'off')
+  assert.equal(settingsGet(settingsEvent).shell,platform==='win32'?'PowerShell':'终端')
   assert.throws(()=>settingsSet(windows[0].event(),true), /重新登录/)
   assert.throws(()=>settingsCopy(settingsEvent), /先启用/)
   assert.equal(settingsSet(settingsEvent,true).status,'starting')
   await wait()
   assert.equal(settingsGet(settingsEvent).status,'ready')
+  const settingsConnect=handlers.get('pet:mcp-connect')
+  await assert.rejects(settingsConnect(windows[0].event()),/重新登录/)
+  assert.equal(await settingsConnect(settingsEvent),'registered')
+  assert.equal(codexTargets.length,1)
+  assert.equal(codexTargets[0].target.platform,platform)
+  assert.match(codexTargets[0].target.adapter,/pets-mcp\.js$/)
   settingsCopy(settingsEvent)
   assert.match(mcpClipboard,/fixture-command .*pets-mcp\.js$/)
+  assert.ok(mcpClipboard.startsWith('fixture-command '+platform+' '))
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'state.json'))).accounts[aid].mcpEnabled,true)
   const oldMcp=mcpCall
   assert.equal(settingsSet(settingsEvent,false).status,'off')
@@ -262,6 +273,24 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   assert.equal(rendered.at(-1), 'xingjiuqi')
   assert.equal(handlers.get('pet:roles-list')(chooser.event()).find((entry) => entry.selected).id, 'xingjiuqi')
   assert.ok(tray.menu.some((item) => item.label === '隐藏醒酒器'))
+  const removeLocalRole=handlers.get('pet:roles-remove-local')
+  assert.throws(()=>removeLocalRole(windows[0].event(),'jingjing'),/重新登录/)
+  assert.throws(()=>removeLocalRole(chooser.event(),'xingjiuqi'),/正在使用|内置角色/)
+  assert.throws(()=>removeLocalRole(chooser.event(),'jingjing'),/内置角色/)
+  const testRoleSource=path.join(dir,'fixture-removable-role')
+  fs.cpSync(path.join(root,'assets','roles','jingjing'),testRoleSource,{recursive:true})
+  const testRoleFile=path.join(testRoleSource,'pet.json')
+  const testRole=JSON.parse(fs.readFileSync(testRoleFile))
+  testRole.id='fixture-removable-role'
+  fs.writeFileSync(testRoleFile,JSON.stringify(testRole))
+  const {RoleLibrary}=requireLocal('./role-library')
+  await new RoleLibrary(dir,root).importFolder(testRoleSource,async()=>true)
+  assert.ok(handlers.get('pet:roles-list')(chooser.event()).some(r=>r.id===testRole.id))
+  const reportedBeforeRemoval=roleReports.length
+  assert.equal(removeLocalRole(chooser.event(),testRole.id).cleanupPending,false)
+  assert.ok(!handlers.get('pet:roles-list')(chooser.event()).some(r=>r.id===testRole.id))
+  assert.ok(fs.existsSync(testRoleFile),'original import source is not removed')
+  assert.equal(roleReports.length,reportedBeforeRemoval,'removing a local role never sends a cloud update')
   const pet = windows.find((w) => w.name === 'pet.html')
   listeners.emit('pet:chat-open', pet.event())
   await wait()
@@ -656,3 +685,4 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   app.emit('before-quit')
 
 })
+}

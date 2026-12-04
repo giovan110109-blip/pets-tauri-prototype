@@ -596,14 +596,14 @@ export function createPetChat(options: {
       }
       return reply
     },
-    socialCapabilities: () => result(() => api<{ version: number; photoVersion?: number }>('/capabilities', undefined, undefined, '/social')),
+    socialCapabilities: () => result(() => api<{ version: number; photoVersion?: number; visitVersion?: number }>('/capabilities', undefined, undefined, '/social')),
     socialList: (conversationId: string, before?: string) => result(() => api<{ items: SocialRecord[]; more: boolean; canInteract?: boolean }>(
       '?' + new URLSearchParams({ conversationId, ...(before ? { before } : {}) }), undefined, undefined, '/social')),
     socialRecord: (conversationId: string, id: string) => result(() => api<SocialRecord>(
       '/record?' + new URLSearchParams({ conversationId, id }), undefined, undefined, '/social')),
     socialRecent: () => result(() => api<{ items: SocialRecord[] }>('/recent', undefined, undefined, '/social')),
-    socialVisit: (conversationId: string, clientId: string, roleId: string) =>
-      result(() => api<SocialRecord>('/visit', { conversationId, clientId, roleId }, undefined, '/social')),
+    socialVisit: (conversationId: string, clientId: string, roleId: string, frame?: string) =>
+      result(() => api<SocialRecord>('/visit', { conversationId, clientId, roleId, ...(frame && { frame, visitVersion: 2 }) }, undefined, '/social')),
     socialPhotoInvite: (conversationId: string, clientId: string, roleId: string, pose: SocialPose, frame?: string) =>
       result(() => api<SocialRecord>('/photo', { conversationId, clientId, roleId, pose, frame, photoVersion: 2 }, undefined, '/social')),
     socialPhotoRespond: (conversationId: string, id: string, action: 'accept' | 'reject' | 'cancel', roleId?: string, pose?: SocialPose, frame?: string) =>

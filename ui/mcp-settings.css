@@ -24,7 +24,8 @@ body { margin: 0; height: 100vh; }
 #service[data-status="ready"] #indicator { background:#5e9d46; }
 #service[data-status="error"] #status { color:var(--pet-danger); }
 #setup { border-top:1px solid var(--pet-line); padding:12px 0 0; }
-#setup button { width:100%; min-height:40px; }
+#connect { width:100%; min-height:40px; }
+#copy { margin-top:5px; color:var(--pet-accent); min-height:30px; }
 #setup p { margin:8px 0 0; font-size:12px; }
 #feedback { margin:5px 0 0; font-size:12px; color:var(--pet-success); }
 #feedback[data-error="true"] { color:var(--pet-danger); }

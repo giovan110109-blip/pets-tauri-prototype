@@ -80,7 +80,19 @@ button:disabled { cursor: default; }
 ul { margin: 9px 0 0; padding: 0; list-style: none; }
 #roles { display: grid; gap: 7px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 #roles li { min-width: 0; display: grid; grid-template-rows: 1fr auto; }
-#roles .reference-button { margin-top: 3px; justify-self: center; }
+#roles .role-card-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; min-width: 0; margin-top: 3px; }
+#roles .role-card-actions button { font-size: 11px; padding: 4px 6px; min-height: 26px; }
+.remove-button { border-color: transparent; background: transparent; color: var(--muted); }
+.remove-button:hover:not(:disabled) { color: var(--error); border-color: transparent; background: var(--soft); }
+.remove-button:disabled { opacity: .55; }
+#remove-dialog { width: min(330px, calc(100vw - 32px)); max-height: calc(100vh - 32px); border: 1px solid var(--frame);
+  background: var(--paper); color: inherit; border-radius: 16px; padding: 16px; box-shadow: 0 16px 35px #32201640; }
+#remove-dialog::backdrop { background: #23171264; }
+#remove-title { font-size: 15px; }
+#remove-note { color: var(--muted); margin: 8px 0 16px; overflow-wrap: anywhere; }
+.remove-dialog-actions { display:flex; flex-wrap:wrap; gap:8px; justify-content:flex-end; }
+.remove-dialog-actions button { min-height:34px; }
+#remove-confirm { background: var(--error); color: var(--paper); border-color: transparent; font-weight: 650; }
 #roles .role-choice { padding: 6px; display: grid; width: 100%; height: 100%; justify-items: center; align-content: start; gap: 2px; min-width: 0; border-radius: 11px; text-align: center; }
 button[aria-pressed="true"] { border-color: var(--active-edge); background: var(--soft); }
 #roles canvas { width: 58px; height: 58px; }

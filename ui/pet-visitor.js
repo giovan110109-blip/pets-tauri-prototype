@@ -23,15 +23,19 @@
     const px = clamp(event.targetX, width / 2, 85, width - 85)
     const py = clamp(event.targetY, height - 28, 125, height - 15)
     const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    const id = art.hasRole(event.roleId) ? event.roleId : 'xingjiuqi'
+    const id = event.roleId
+    const snapshot = id === 'local-custom' && event.roleFrame?.startsWith('data:image/webp;base64,')
+      ? await art.load(event.roleFrame).catch(() => null) : null
+    if (token !== active) return
+    if (!art.hasRole(id) && !snapshot) { window.pet.finishSocialVisit(); return }
     const leaving = event.phase === 'leave'
     const direction = px < width / 2 ? -1 : 1
     const edge = direction < 0 ? -90 : width + 90
-    const img = reduced ? null : await art.load('../assets/social-v1/' + id + '-run.webp').catch(() => null)
-    const idle = img ? await art.load(art.source(id, 'idle')).catch(() => null) : null
+    const img = reduced || snapshot ? null : await art.load('../assets/social-v1/' + id + '-run.webp').catch(() => null)
+    const idle = snapshot || await art.load(art.source(id, 'idle')).catch(() => null)
     if (token !== active) return
     const start = performance.now()
-    const duration = !img ? 1280 : leaving ? 1550 : 3000
+    const duration = reduced || (!img && !idle) ? 1280 : leaving ? 1550 : 3000
     function draw(now) {
       if (token !== active) return
       const elapsed = now - start
@@ -40,7 +44,7 @@
         window.pet.finishSocialVisit()
         return
       }
-      if (!img) {
+      if (reduced || (!img && !idle)) {
         ctx.globalAlpha = Math.min(1, elapsed / 180, (duration - elapsed) / 250)
         art.flower(ctx, px, py - 46, 58)
       } else {
@@ -54,7 +58,7 @@
           x = px + (edge - px) * Math.min(1, fraction)
         }
         const heading = inbound ? -direction : direction
-        if (running || !idle) {
+        if (img && (running || !idle)) {
           const column = Math.floor(elapsed / 75) % 8
           ctx.drawImage(img, column * 192, heading > 0 ? 0 : 208, 192, 208, x - 67, py - 146, 134, 146)
         } else {

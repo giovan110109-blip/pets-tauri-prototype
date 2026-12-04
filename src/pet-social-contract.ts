@@ -10,7 +10,7 @@ export type SocialRecord = {
 export const isSocialPose = (value: unknown): value is SocialPose =>
   typeof value === 'string' && ['idle', 'cheer', 'loveYou', 'shy'].includes(value)
 export function socialRole(value?: string) {
-  return value === 'chibi-glasses' || value === 'jingjing' ? value : 'xingjiuqi'
+  return value === 'chibi-glasses' || value === 'jingjing' || value === 'xingjiuqi' ? value : undefined
 }
 export function isPhotoRoleFrame(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > 240_022 ||

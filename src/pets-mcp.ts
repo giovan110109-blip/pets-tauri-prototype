@@ -1,8 +1,9 @@
-import { constants, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { lstat, open } from 'node:fs/promises'
 import { createConnection, createServer, type Socket } from 'node:net'
-import { randomBytes } from 'node:crypto'
-import { join } from 'node:path'
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { homedir } from 'node:os'
+import { join, win32 } from 'node:path'
 
 const VERSION = '2025-11-25'
 const SUPPORTED = new Set([VERSION, '2025-06-18', '2025-03-26', '2024-11-05'])
@@ -36,29 +37,68 @@ export function parseMcpTool(name: unknown, value: unknown) {
   return { name, args }
 }
 
+const unixPrivate = (info: {uid: number; mode: number}) => process.platform === 'win32' ||
+  (info.uid === process.getuid?.() && (info.mode & 0o077) === 0)
+const SAFE_OPEN = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+const ENDPOINT_NAME = /^desktop-[a-f0-9]{20}\.sock$/
+const ENDPOINT_TOKEN = /^[a-f0-9]{64}$/
+
 function privateDir(path: string, create = false) {
   if (create) { try { mkdirSync(path, { mode: 0o700 }) } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e } }
   const info = lstatSync(path)
-  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077)) throw new Error('MCP 本机目录权限不安全。')
+  if (!info.isDirectory() || !unixPrivate(info)) throw new Error('MCP 本机目录权限不安全。')
   return path
 }
+export function windowsMcpRoot(profile: string) {
+  // The current Windows profile provides the filesystem ACL and is not a shared temp or network folder.
+  if (!/^[a-z]:\\$/i.test(win32.parse(profile).root)) throw new Error('MCP 需要 Windows 本机用户目录。')
+  return win32.join(profile, 'AppData', 'Local', 'GiovanPets-MCP')
+}
 export function mcpRoot() {
-  if (!process.getuid) throw new Error('当前版本只支持 macOS 本机 MCP。')
+  if (process.platform === 'win32') {
+    const home = homedir()
+    const directory = windowsMcpRoot(home)
+    // Do not follow a junction out of the standard private local profile.
+    for (const ancestor of [home, win32.dirname(directory), win32.dirname(win32.dirname(directory))]) {
+      if (!lstatSync(ancestor).isDirectory()) throw new Error('MCP 本机目录权限不安全。')
+    }
+    return directory
+  }
+  if (!process.getuid) throw new Error('此系统不支持本机 MCP。')
   return '/tmp/giovan-pets-mcp-' + process.getuid()
 }
 export function mcpInbox(directory = mcpRoot()) {
   return privateDir(join(privateDir(directory), 'inbox'))
+}
+export function mcpEndpointPath(directory: string, name: string, platform = process.platform) {
+  if (typeof name !== 'string' || !ENDPOINT_NAME.test(name)) throw new Error('MCP 本机连接信息无效。')
+  return platform === 'win32' ? '\\\\.\\pipe\\giovan-pets-' + name.slice(0, -5) : join(directory, name)
+}
+function readEndpoint(endpoint: string) {
+  const before = lstatSync(endpoint)
+  if (!before.isFile() || !unixPrivate(before) || before.size > 1024 || before.nlink !== 1) throw new Error()
+  const fd = openSync(endpoint, SAFE_OPEN)
+  try {
+    const info = fstatSync(fd)
+    if (!info.isFile() || !unixPrivate(info) || info.dev !== before.dev || info.ino !== before.ino || info.size !== before.size || info.nlink !== 1) throw new Error()
+    const buffer = Buffer.alloc(info.size)
+    if (readSync(fd, buffer, 0, buffer.length, 0) !== buffer.length) throw new Error()
+    const out: unknown = JSON.parse(buffer.toString('utf8'))
+    if (!record(out) || typeof out.socketName !== 'string' || !ENDPOINT_NAME.test(out.socketName) ||
+        typeof out.token !== 'string' || !ENDPOINT_TOKEN.test(out.token)) throw new Error()
+    return {socketName:out.socketName,token:out.token}
+  } finally { closeSync(fd) }
 }
 export async function readMcpAction(directory: string, file: string) {
   if (!ACTION_FILE.test(file)) throw new Error('动作文件名无效。')
   try {
     const path = join(mcpInbox(directory), file)
     const before = await lstat(path)
-    if (!before.isFile() || before.size > LIMIT) throw new Error()
-    const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    if (!before.isFile() || before.size > LIMIT || before.nlink !== 1) throw new Error()
+    const handle = await open(path, SAFE_OPEN)
     try {
       const stat = await handle.stat()
-      if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size) throw new Error()
+      if (!stat.isFile() || stat.dev !== before.dev || stat.ino !== before.ino || stat.size !== before.size || stat.nlink !== 1) throw new Error()
       const data = Buffer.alloc(stat.size)
       for (let offset = 0; offset < data.length;) {
         const { bytesRead } = await handle.read(data, offset, data.length - offset, offset)
@@ -72,8 +112,10 @@ export async function readMcpAction(directory: string, file: string) {
   } catch { throw new Error('无法读取图集：请将普通 .webp 文件复制到 MCP 收件箱，大小须不超过 8 MB。') }
 }
 
-export function codexMcpCommand(executable: string, adapter: string) {
-  const quote = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'"
+export function codexMcpCommand(executable: string, adapter: string, platform = process.platform) {
+  const quotePowerShell = (value: string) => "'" + value.replace(/'/g, "''") + "'"
+  const quotePosix = (value: string) => "'" + value.replace(/'/g, "'\\''") + "'"
+  const quote = platform === 'win32' ? quotePowerShell : quotePosix
   return 'codex mcp add giovan-pets --env ELECTRON_RUN_AS_NODE=1 -- ' + quote(executable) + ' ' + quote(adapter)
 }
 
@@ -83,14 +125,14 @@ export function startDesktopMcp(call: DesktopMcpTools, directory = mcpRoot()) {
   const endpoint = join(directory, 'endpoint.json')
   const token = randomBytes(32).toString('hex')
   const socketName = 'desktop-' + randomBytes(10).toString('hex') + '.sock'
-  const socketPath = join(directory, socketName)
+  const socketPath = mcpEndpointPath(directory, socketName)
   const sockets = new Set<Socket>()
   const server = createServer(socket => {
     if (sockets.size >= 8) { socket.destroy(); return }
     sockets.add(socket)
     const abort = new AbortController()
     let data = '', handled = false
-    socket.setEncoding('utf8').setTimeout(130_000, () => socket.destroy())
+    socket.setEncoding('utf8').setTimeout(5_000, () => socket.destroy())
     socket.on('error', () => socket.destroy())
     socket.on('close', () => { sockets.delete(socket); abort.abort() })
     socket.on('data', (chunk: string) => {
@@ -103,7 +145,9 @@ export function startDesktopMcp(call: DesktopMcpTools, directory = mcpRoot()) {
       void (async () => {
         try {
           const request = JSON.parse(data.slice(0, eol))
-          if (request.token !== token) throw new Error('MCP 本机连接未获授权。')
+          if (typeof request?.token !== 'string' || !ENDPOINT_TOKEN.test(request.token) ||
+              !timingSafeEqual(Buffer.from(request.token,'hex'),Buffer.from(token,'hex'))) throw new Error('MCP 本机连接未获授权。')
+          socket.setTimeout(130_000)
           const { name, args } = parseMcpTool(request.name, request.args)
           const result = await call(name, args, abort.signal)
           if (!socket.destroyed) socket.end(JSON.stringify({ result }) + '\n')
@@ -115,13 +159,13 @@ export function startDesktopMcp(call: DesktopMcpTools, directory = mcpRoot()) {
   })
   const eraseEndpoint = () => {
     try {
-      if (JSON.parse(readFileSync(endpoint, 'utf8')).token === token) rmSync(endpoint, { force: true })
+      if (readEndpoint(endpoint).token === token) rmSync(endpoint, { force: true })
     } catch { /* stale endpoint */ }
   }
   let stopped = false
   const ready = new Promise<void>((resolve, reject) => {
     server.once('error', reject)
-    server.listen(socketPath, () => {
+    server.listen({path:socketPath, readableAll:false, writableAll:false}, () => {
       try {
         if (stopped) { server.close(); reject(new Error('MCP 已关闭。')); return }
         const candidate = endpoint + '-' + token.slice(0, 12)
@@ -146,18 +190,15 @@ async function desktopCall(name: string, args: Args, signal: AbortSignal, direct
   let socketName: string, token: string
   try {
     const endpoint = join(privateDir(directory), 'endpoint.json')
-    const stat = lstatSync(endpoint)
-    if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) || stat.size > 1024) throw new Error()
-    ;({socketName, token} = JSON.parse(readFileSync(endpoint, 'utf8')))
-    if (!/^desktop-[a-f0-9]{20}\.sock$/.test(socketName) || !/^[a-f0-9]{64}$/.test(token)) throw new Error()
+    ;({socketName, token} = readEndpoint(endpoint))
   } catch { throw new Error('本机桌宠 MCP 未连接。请登录桌宠，在托盘里打开「本机 MCP」并启用。') }
   return new Promise((resolve, reject) => {
-    const socket = createConnection(join(directory, socketName))
+    const socket = createConnection(mcpEndpointPath(directory, socketName))
     const cancel = () => socket.destroy(new Error('操作已取消。'))
     let data = ''
     socket.setEncoding('utf8').setTimeout(125_000, () => socket.destroy(new Error('桌宠 MCP 等待超时。')))
     socket.on('connect', () => socket.write(JSON.stringify({token, name, args}) + '\n'))
-    socket.on('error', (e: NodeJS.ErrnoException) => reject(['ENOENT','ECONNREFUSED'].includes(e.code ?? '') ? new Error('本机桌宠未启动或 MCP 未启用。') : e))
+    socket.on('error', (e: NodeJS.ErrnoException) => reject(['ENOENT','ECONNREFUSED','EPIPE','ECONNRESET'].includes(e.code ?? '') ? new Error('本机桌宠未启动或 MCP 未启用。') : e))
     socket.on('close', () => { signal.removeEventListener('abort', cancel); reject(new Error('桌宠 MCP 连接已关闭。')) })
     socket.on('data', (chunk: string) => {
       data += chunk

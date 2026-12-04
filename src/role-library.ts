@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { BUILTIN_ROLE_IDS, DEFAULT_ROLE, ROLE_ID, SHEET_NAME, parseRole, resolveAccountRole, resolveRole, type RoleVisual } from './roles'
 type Account = { id: string; roleId?: string | null }
-type ListedRole = { id: string; displayName: string; imported: boolean; selected: boolean }
+type ListedRole = { id: string; displayName: string; imported: boolean; selected: boolean; publicCache?: boolean }
 const MIB = 1024 * 1024
 const MAX_SHEET = 8 * MIB
 const MAX_ROLE = 16 * MIB
@@ -126,8 +126,11 @@ export class RoleLibrary {
       if (!ROLE_ID.test(id) || BUILTIN_ROLE_IDS.includes(id)) continue
       // The registered role's preview/selection performs full image validation.
       try {
-        const role = parseRole(JSON.parse(readRegular(join(this.dir,id,'pet.json'),64*1024).toString('utf8')),true)
-        if (role.id === id) result.push({ id, displayName:role.displayName, imported:true,selected:id === selected })
+        const folder = join(this.dir,id)
+        if (!lstatSync(folder).isDirectory()) continue
+        const role = parseRole(JSON.parse(readRegular(join(folder,'pet.json'),64*1024).toString('utf8')),true)
+        if (role.id === id) result.push({ id, displayName:role.displayName, imported:true, selected:id === selected,
+          publicCache: /^public-[a-f0-9]{32}$/.test(id) })
       } catch { /* invalid imported metadata */ }
     }
     return result
@@ -147,7 +150,10 @@ export class RoleLibrary {
   select(id: string, account?: Account, verified?: RoleVisual): RoleVisual {
     const role = verified?.id === id ? verified : this.candidate(id)
     const key = this.key(account)
-    const next = { ...this.selections, [key]: id }
+    this.saveSelections({ ...this.selections, [key]: id })
+    return role
+  }
+  private saveSelections(next: Record<string,string>) {
     const tmp = join(this.userData,'.role-selections-' + randomUUID())
     try {
       mkdirSync(this.userData,{recursive:true})
@@ -155,8 +161,38 @@ export class RoleLibrary {
       renameSync(tmp,this.prefs)
       this.selections = next
     } finally { rmSync(tmp,{force:true}) }
-    return role
   }
+  removeLocal(id: string, protectedIds: readonly string[]) {
+    if (typeof id !== 'string' || !ROLE_ID.test(id)) throw new Error('角色 ID 无效。')
+    if (BUILTIN_ROLE_IDS.includes(id)) throw new Error('内置角色不能移除。')
+    if (protectedIds.includes(id)) throw new Error('该角色正在使用，请先切换。')
+    const destination = join(this.dir,id)
+    try {
+      if (!lstatSync(this.dir).isDirectory() || !lstatSync(destination).isDirectory()) throw new Error('角色库目录无效。')
+      const role = parseRole(JSON.parse(readRegular(join(destination,'pet.json'),64*1024).toString('utf8')),true)
+      if (role.id !== id) throw new Error('角色 ID 与目录不一致。')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('找不到该角色的本机素材。')
+      throw error
+    }
+    // Move out of the library before updating selections. A failed preference
+    // write can restore the whole directory without partially deleting assets.
+    const staged = mkdtempSync(join(this.dir,'.removed-'))
+    const moved = join(staged,'role')
+    const next = Object.fromEntries(Object.entries(this.selections).filter(([,value])=>value !== id))
+    try { renameSync(destination,moved) }
+    catch (error) { rmSync(staged,{force:true,recursive:true}); throw error }
+    try {
+      if (Object.keys(next).length !== Object.keys(this.selections).length) this.saveSelections(next)
+    } catch {
+      try { renameSync(moved,destination) } catch { throw new Error('未能保存设置，本机角色的素材保留在角色库中。') }
+      rmSync(staged,{force:true,recursive:true})
+      throw new Error('未能清理角色设置，角色未移除。')
+    }
+    try { rmSync(staged,{force:true,recursive:true,maxRetries:2}); return { cleanupPending:false } }
+    catch { return { cleanupPending:true } }
+  }
+
   async readForPublish(source: string, verify: (visual: RoleVisual) => Promise<boolean>) {
     const { role, assets } = readPackage(source)
     if (!await verify(withAssets(role, assets))) throw new Error('角色图集无法解码')

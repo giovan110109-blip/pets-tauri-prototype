@@ -1,20 +1,34 @@
 const assert = require('node:assert/strict')
 const { spawn } = require('node:child_process')
-const { chmodSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } = require('node:fs')
+const { chmodSync, linkSync, mkdtempSync, rmSync, writeFileSync } = require('node:fs')
 const { join } = require('node:path')
+const { tmpdir } = require('node:os')
+const { createConnection } = require('node:net')
 const { createInterface } = require('node:readline')
 const test = require('node:test')
 const build = join(__dirname,'..','build')
 const mod = join(build,'pets-mcp.js')
-const { startDesktopMcp, readMcpAction, mcpInbox } = require(mod)
+const { startDesktopMcp, readMcpAction, mcpInbox, mcpEndpointPath, windowsMcpRoot, codexMcpCommand } = require(mod)
 const { inspectActionSheet } = require(join(build,'local-actions.js'))
 const { RoleLibrary } = require(join(build,'role-library.js'))
 const { roleReferenceFrame } = require(join(build,'role-reference.js'))
 const { readFileSync } = require('node:fs')
 const alpha = Buffer.from(readFileSync(join(__dirname,'local-actions.test.cjs'),'utf8').match(/const alpha = Buffer.from\('([^']+)'/)[1], 'base64')
 
-test('local MCP starts over stdio; only authorized filesystem scope and 3 tools', {timeout:12000, skip:!process.getuid}, async () => {
-  const scope = mkdtempSync('/tmp/pets-mcp-test-')
+test('Windows uses a local named pipe and PowerShell literals with spaces and apostrophes', () => {
+  assert.equal(windowsMcpRoot('C:\\Users\\阿 强'), 'C:\\Users\\阿 强\\AppData\\Local\\GiovanPets-MCP')
+  assert.throws(() => windowsMcpRoot('\\\\nas\\users\\pet'), /本机用户目录/)
+  const name='desktop-'+'a'.repeat(20)+'.sock'
+  assert.equal(mcpEndpointPath('ignored',name,'win32'),'\\\\.\\pipe\\giovan-pets-desktop-'+'a'.repeat(20))
+  assert.throws(()=>mcpEndpointPath('ignored','..\\endpoint','win32'),/无效/)
+  assert.equal(codexMcpCommand("C:\\Users\\O'Neil\\桌宠\\GlassesPet.exe",'C:\\Program Files\\桌宠\\pets-mcp.js','win32'),
+    "codex mcp add giovan-pets --env ELECTRON_RUN_AS_NODE=1 -- 'C:\\Users\\O''Neil\\桌宠\\GlassesPet.exe' 'C:\\Program Files\\桌宠\\pets-mcp.js'")
+  assert.equal(codexMcpCommand("/x/a'b","/x/c d","darwin"),
+    "codex mcp add giovan-pets --env ELECTRON_RUN_AS_NODE=1 -- '/x/a'\\''b' '/x/c d'")
+})
+
+test('local MCP starts over stdio; only authorized filesystem scope and 3 tools', {timeout:12000, skip:process.platform!=='win32'&&!process.getuid}, async () => {
+  const scope = mkdtempSync(process.platform==='win32'?join(tmpdir(),'pets-mcp-test-'):'/tmp/pets-mcp-test-')
   const realRoles = new RoleLibrary(scope,join(__dirname,'..'))
   let active = true
   let desktop
@@ -33,7 +47,19 @@ test('local MCP starts over stdio; only authorized filesystem scope and 3 tools'
     const inbox=mcpInbox(scope)
     writeFileSync(join(inbox,'valid.webp'),alpha)
     writeFileSync(join(inbox,'bad.webp'),Buffer.from('broken'))
-    symlinkSync(join(inbox,'valid.webp'),join(inbox,'linked.webp'))
+    writeFileSync(join(scope,'other.webp'),alpha)
+    linkSync(join(scope,'other.webp'),join(inbox,'linked.webp'))
+    const endpointPath=join(scope,'endpoint.json')
+    const descriptor=JSON.parse(readFileSync(endpointPath,'utf8'))
+    const rejected=await new Promise((resolve,reject)=>{
+      const socket=createConnection(mcpEndpointPath(scope,descriptor.socketName))
+      socket.setEncoding('utf8')
+      socket.on('error',reject)
+      socket.on('connect',()=>socket.write(JSON.stringify({token:'f'.repeat(64),name:'pets_list_roles'})+'\n'))
+      socket.on('data',chunk=>resolve(JSON.parse(chunk).error))
+    })
+    assert.match(rejected,/未获授权/)
+
     const child=spawn(process.execPath,['-e','require(process.argv[1]).runMcpStdio(process.argv[2])',mod,scope],{stdio:['pipe','pipe','inherit']})
     const lines=createInterface({input:child.stdout})[Symbol.asyncIterator]()
     const send = data=>child.stdin.write(JSON.stringify({jsonrpc:'2.0',...data})+'\n')
@@ -64,7 +90,13 @@ test('local MCP starts over stdio; only authorized filesystem scope and 3 tools'
       for(const file of ['bad.webp','linked.webp','missing.webp']) assert.equal((await validate(file)).result.isError,true)
       active=false
       assert.equal((await tool(listed[0].name)).result.isError,true)
-      chmodSync(join(scope,'endpoint.json'),0o644)
+      if(process.platform!=='win32') {
+        chmodSync(endpointPath,0o644)
+        assert.match((await tool(listed[0].name)).result.content[0].text,/未连接/)
+        chmodSync(endpointPath,0o600)
+      }
+      active=true
+      desktop.close()
       assert.match((await tool(listed[0].name)).result.content[0].text,/未连接/)
     } finally { child.stdin.end(); child.kill() }
   } finally { desktop?.close();rmSync(scope,{recursive:true,force:true}) }

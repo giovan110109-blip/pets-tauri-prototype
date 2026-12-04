@@ -30,5 +30,33 @@ bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$plist")"
 [[ "$version" = "$expected" && "$bundle" = 'com.giovan.glasses-pet' && "$exe" != *'/'* ]]
 [[ "$(lipo -archs "$app/Contents/MacOS/$exe")" = 'arm64' ]]
 codesign --verify --deep --strict "$app"
+nodebin="$app/Contents/MacOS/$exe"
+resources="$app/Contents/Resources"
+adapter="$resources/app.asar.unpacked/build/pets-mcp.js"
+[[ -f "$adapter" ]]
+# Use the Electron binary inside the mounted DMG, not a dev copy. This catches
+# packaging rules that ship a standalone CLI while omitting the main module.
+ELECTRON_RUN_AS_NODE=1 "$nodebin" -e '
+  const assert=require("node:assert/strict");
+  const fs=require("node:fs");
+  const main=process.argv[1];
+  const fromMain=require("node:module").createRequire(main);
+  const entry=fromMain.resolve("./pets-mcp");
+  assert.ok(entry.endsWith("/app.asar/build/pets-mcp.js"));
+  assert.deepEqual(fs.readFileSync(entry), fs.readFileSync(process.argv[2]));
+  const mod=fromMain("./pets-mcp");
+  assert.equal(typeof mod.startDesktopMcp,"function");
+  assert.equal(typeof mod.codexMcpCommand,"function");
+' "$resources/app.asar/build/main.js" "$adapter"
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}}' \
+  '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' |
+  ELECTRON_RUN_AS_NODE=1 "$nodebin" "$adapter" |
+  node -e '
+    const assert=require("node:assert/strict");
+    const lines=require("node:fs").readFileSync(0,"utf8").trim().split("\n").map(JSON.parse);
+    assert.equal(lines[0]?.result.serverInfo.name,"giovan-pets");
+    assert.equal(lines[1]?.result.tools.length,3);
+  '
+echo "Verified packaged main MCP module and Codex adapter"
 echo "Verified macOS arm64 version $version: $name"
 shasum -a 512 "$image"
