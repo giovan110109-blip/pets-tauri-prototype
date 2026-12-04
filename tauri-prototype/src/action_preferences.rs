@@ -52,22 +52,6 @@ impl LocalPreferences {
     pub fn for_timer(&self,owner:&str,role:&str,id:&str)->bool{
         self.read(owner,role).is_ok_and(|rows|rows.iter().any(|row|row.id==id&&row.for_timer))
     }
-    pub(crate) fn import_legacy(&self,owner:&str,role:&str,items:Value,exists:impl Fn(&str)->bool)->Result<bool,String>{
-        let key=Self::key(owner,role)?;
-        if self.file(&key).is_some_and(|p|fs::symlink_metadata(p).is_ok())||self.memory.lock().unwrap().contains_key(&key){
-            return Ok(false);
-        }
-        let Ok(entries)=serde_json::from_value::<Vec<LocalUse>>(items)else{return Ok(false);};
-        if entries.len()>24{return Ok(false);}
-        let mut seen=BTreeSet::new();let mut migrated=false;
-        for row in entries{
-            if action_assets::id_ok(&row.id)&&seen.insert(row.id.clone())&&exists(&row.id){
-                self.set(owner,role,row.id,Some(row.for_timer))?;
-                migrated=true;
-            }
-        }
-        Ok(migrated)
-    }
     fn set(&self,owner:&str,role:&str,id:String,for_timer:Option<bool>)->Result<Vec<LocalUse>,String>{
         if !action_assets::id_ok(&id){return Err("动作装配参数无效。".into());}
         let key=Self::key(owner,role)?;

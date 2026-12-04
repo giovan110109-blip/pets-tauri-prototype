@@ -1,6 +1,6 @@
 [package]
 name = "pets-tauri-prototype"
-version = "0.1.0"
+version = "0.2.14"
 edition = "2021"
 publish = false
 
@@ -33,6 +33,10 @@ strip = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSProcessInfo"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -24,19 +24,7 @@ impl QuickSettings{
             self.memory.lock().unwrap_or_else(|p|p.into_inner()).get(owner).cloned().unwrap_or_else(defaults)
         }
     }
-    pub(crate) fn import_legacy(&self,owner:&str,mut input:Value)->Result<bool,String>{
-        if self.file(owner).is_some_and(|p|fs::symlink_metadata(p).is_ok())||self.memory.lock().unwrap().contains_key(owner){
-            return Ok(false);
-        }
-        if let Some(rows)=input.as_array_mut(){
-            rows.retain(|row|!row["id"].as_str().is_some_and(|id|["motion-","public-action-","official-reminder-"].iter().any(|prefix|id.starts_with(prefix))));
-        }
-        Ok(self.write(owner,input,true)?.is_some())
-    }
     fn save(&self,owner:&str,input:Value)->Result<Vec<Value>,String>{
-        self.write(owner,input,false)?.ok_or("提醒已存在。".into())
-    }
-    fn write(&self,owner:&str,input:Value,only_missing:bool)->Result<Option<Vec<Value>>,String>{
         if !asset_id(owner){return Err("桌宠账号无效。".into());}
         let rows=parse(&input).ok_or("检查提醒名称和内容后再保存。")?;
         let mut memory=self.memory.lock().unwrap_or_else(|p|p.into_inner());
@@ -49,14 +37,11 @@ impl QuickSettings{
             let encoded=serde_json::to_vec(&rows).map_err(|_|"本机提醒内容无效。")?;
             temp.write_all(&encoded).map_err(error)?;
             temp.as_file().sync_all().map_err(error)?;
-            if only_missing{
-                match temp.persist_noclobber(path){Ok(_)=>{},Err(err) if err.error.kind()==std::io::ErrorKind::AlreadyExists=>return Ok(None),Err(err)=>return Err(error(err.error))}
-            }else{temp.persist(path).map_err(|err|error(err.error))?;}
+            temp.persist(path).map_err(|err|error(err.error))?;
         }else{
-            if only_missing&&memory.contains_key(owner){return Ok(None);}
             memory.insert(owner.to_owned(),rows.clone());
         }
-        Ok(Some(rows))
+        Ok(rows)
     }
 }
 fn defaults()->Vec<Value>{

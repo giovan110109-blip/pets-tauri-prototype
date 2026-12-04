@@ -76,17 +76,9 @@ impl Roles {
             .unwrap_or_else(|| IDS[0].into())
     }
 
-    pub(crate) fn import_choice(&self,owner:&str,id:&str)->Result<bool,String>{
-        self.save_choice(owner,id,true)
-    }
-
     fn select(&self, owner: &str, id: &str) -> Result<(), String> {
-        self.save_choice(owner,id,false).map(|_|())
-    }
-    fn save_choice(&self, owner: &str, id: &str, only_missing:bool) -> Result<bool, String> {
         if !owner_id(owner) || !self.available(id) { return Err("无效的角色或账号。".into()); }
         let mut old = self.selections.lock().unwrap_or_else(|p| p.into_inner());
-        if only_missing&&old.contains_key(owner){return Ok(false);}
         let mut changed = old.clone();
         changed.insert(owner.into(), id.into());
         if let Some(path) = &self.path {
@@ -104,7 +96,7 @@ impl Roles {
             save(path, &changed).map_err(|_| "无法保存本机角色选择。".to_owned())?;
         }
         *old = changed;
-        Ok(true)
+        Ok(())
     }
 }
 

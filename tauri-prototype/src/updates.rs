@@ -1,4 +1,4 @@
-// Tauri updates must never accept an installer from the earlier Electron channel.
+// The official release catalog switched from Electron to Tauri at 0.2.13.
 use base64::{engine::general_purpose::STANDARD,Engine};
 use reqwest::{Client,Url};
 use serde_json::{json,Value};
@@ -55,17 +55,113 @@ fn client()->Result<Client,String>{
     Client::builder().redirect(reqwest::redirect::Policy::none()).connect_timeout(Duration::from_secs(8))
         .build().map_err(|_|"无法初始化更新请求。".into())
 }
-async fn check_feed(client:&Client,base:&Url)->Result<Option<Release>,String>{
+const OFFICIAL_ROOT:&str="https://serve.giovan.cn/updates/pets/";
+const FIRST_TAURI:[u32;3]=[0,2,13];
+
+enum Feed {
+    Official { owner:String, token:String },
+    Independent(Url),
+}
+impl Feed {
+    fn request(&self, client:&Client, method:reqwest::Method, file:&str, timeout:Duration)->Result<reqwest::RequestBuilder,String>{
+        let (os,arch,_)=system();
+        let path=format!("{os}/{arch}/{file}");
+        let request=match self {
+            Self::Official{token,..}=>client.request(method,format!("{OFFICIAL_ROOT}{path}"))
+                .bearer_auth(token).header("x-request-timestamp",chrono::Utc::now().timestamp_millis().to_string()),
+            Self::Independent(base)=>client.request(method,base.join(&path).map_err(|_|"更新地址无效。")?),
+        };
+        Ok(request.timeout(timeout).header("accept-encoding","identity").header("cache-control","no-store"))
+    }
+
+    fn current_account(&self, app:&AppHandle)->bool {
+        match self {
+            Self::Independent(_)=>true,
+            Self::Official{owner,token}=>app.state::<crate::accounts::Accounts>().role_token(owner).as_deref()==Some(token.as_str()),
+        }
+    }
+}
+// Accept the server-generated scalar layout only. No YAML tags, links, or arbitrary installer paths.
+fn official_manifest(bytes:&[u8],os:&str,arch:&str)->Result<Option<Release>,String>{
+    fn field<'a>(lines:&mut std::str::Lines<'a>,prefix:&str)->Option<&'a str>{
+        let value=lines.next()?.strip_prefix(prefix)?;
+        (!value.is_empty() && value.trim()==value).then_some(value)
+    }
+    fn parse(bytes:&[u8],os:&str,arch:&str)->Option<Option<Release>>{
+        let mut lines=std::str::from_utf8(bytes).ok()?.lines();
+        let v=field(&mut lines,"version: ")?;
+        if version(v)?<FIRST_TAURI{return Some(None);}
+        let suffix=match (os,arch){("windows","x64")=>"x64.exe",("macos","arm64")=>"arm64.dmg",_=>return None};
+        let file=format!("Pets-Setup-{v}-{suffix}");
+        if lines.next()? != "files:" || field(&mut lines,"  - url: ")?!=file{return None;}
+        let sha=field(&mut lines,"    sha512: ")?;
+        let size=field(&mut lines,"    size: ")?.parse::<u64>().ok().filter(|n|(1..=MAX_INSTALLER).contains(n))?;
+        if field(&mut lines,"path: ")?!=file || field(&mut lines,"sha512: ")?!=sha{return None;}
+        let decoded=STANDARD.decode(sha).ok()?;
+        if STANDARD.encode(&decoded)!=sha{return None;}
+        let digest=decoded.try_into().ok()?;
+        let notes=lines.next().and_then(|line|line.strip_prefix("releaseNotes: "))
+            .filter(|note|!note.starts_with(['|','>','\'','"']))
+            .unwrap_or_default().chars().take(600).collect();
+        Some(Some(Release{version:v.into(),file,digest,size,notes}))
+    }
+    parse(bytes,os,arch).ok_or_else(||"更新清单格式无效。".into())
+}
+fn cloud_url(raw:&str,release:&Release)->Option<Url>{
+    let url=Url::parse(raw).ok()?;
+    let (os,arch,_)=system();
+    let hex=release.digest.iter().map(|n|format!("{n:02x}")).collect::<String>();
+    let path=format!("/pets/{os}/{arch}/{hex}/{}",release.file);
+    if raw.len()>800||url.origin().ascii_serialization()!="https://pets-updates.giovan.cn"
+        ||!url.username().is_empty()||url.password().is_some()||url.fragment().is_some()||url.path()!=path{return None;}
+    let (expiry,signed)=url.query()?.strip_prefix("e=")?.split_once("&token=")?;
+    let (access,signature)=signed.split_once(':')?;
+    let safe=|s:&str|s.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-');
+    if !(9..=12).contains(&expiry.len())||!expiry.bytes().all(|b|b.is_ascii_digit())||
+        !(12..=128).contains(&access.len())||!safe(access)||
+        !signature.strip_suffix('=').is_some_and(|s|s.len()==27&&safe(s)){return None;}
+    Some(url)
+}
+fn auth_error(status:reqwest::StatusCode)->bool{matches!(status.as_u16(),401|403)}
+const SIGN_IN:&str="请先登录有桌宠权限的账号，再检查更新。";
+async fn check_feed(client:&Client,feed:&Feed)->Result<Option<Release>,String>{
     let (os,arch,ext)=system();
-    let url=base.join(&format!("{os}/{arch}/latest.json")).map_err(|_|"更新地址无效。")?;
-    let response=client.get(url).timeout(Duration::from_secs(20)).header("accept-encoding","identity")
-        .header("cache-control","no-store").send().await.map_err(|_|"无法连接桌宠更新服务。")?;
-    if response.status()==reqwest::StatusCode::NOT_FOUND{return Ok(None);}
+    let file=match feed {Feed::Official{..}=>"latest.yml",Feed::Independent(_)=>"latest.json"};
+    let response=feed.request(client,reqwest::Method::GET,file,Duration::from_secs(20))?
+        .send().await.map_err(|_|"无法连接桌宠更新服务。")?;
+    if auth_error(response.status()){return Err(SIGN_IN.into());}
+    if response.status()==reqwest::StatusCode::NOT_FOUND && matches!(feed,Feed::Independent(_)){return Ok(None);}
     if response.status()!=reqwest::StatusCode::OK{return Err(format!("更新服务返回 HTTP {}。",response.status().as_u16()));}
     let bytes=crate::accounts::bounded(response,MAX_MANIFEST).await.map_err(|e|e.message)?;
-    let data=serde_json::from_slice(&bytes).map_err(|_|"更新清单格式无效。")?;
-    let release=manifest(&data,os,arch,ext)?;
-    Ok((version(&release.version)>version(env!("CARGO_PKG_VERSION"))).then_some(release))
+    let release=match feed {
+        Feed::Official{..}=>official_manifest(&bytes,os,arch)?,
+        Feed::Independent(_)=>{
+            let data=serde_json::from_slice(&bytes).map_err(|_|"更新清单格式无效。")?;
+            Some(manifest(&data,os,arch,ext)?)
+        }
+    };
+    Ok(release.filter(|r|version(&r.version)>version(env!("CARGO_PKG_VERSION"))))
+}
+async fn open_installer(client:&Client,feed:&Feed,release:&Release)->Result<reqwest::Response,String>{
+    if matches!(feed,Feed::Official{..}){
+        let head=feed.request(client,reqwest::Method::HEAD,&release.file,Duration::from_secs(8))?
+            .header("X-Pets-Download","qiniu").send().await;
+        if let Ok(head)=head {
+            if auth_error(head.status()){return Err(SIGN_IN.into());}
+            let url=head.status().is_success().then(||head.headers().get("X-Pets-Download-Url")?.to_str().ok())
+                .flatten().and_then(|raw|cloud_url(raw,release));
+            if let Some(url)=url{
+                // Signed URLs are independently scoped. The login token stays on the official origin.
+                if let Ok(response)=client.get(url).header("accept-encoding","identity").timeout(Duration::from_secs(600)).send().await{
+                    if response.status()==reqwest::StatusCode::OK{return Ok(response);}
+                }
+            }
+        }
+    }
+    let response=feed.request(client,reqwest::Method::GET,&release.file,Duration::from_secs(600))?
+        .send().await.map_err(|_|"无法连接安装包下载服务。")?;
+    if auth_error(response.status()){return Err(SIGN_IN.into());}
+    Ok(response)
 }
 async fn mark_quarantine(path:&Path)->Result<(),String>{
     #[cfg(target_os="macos")]{
@@ -81,12 +177,9 @@ async fn mark_quarantine(path:&Path)->Result<(),String>{
     }
     Ok(())
 }
-async fn download(client:&Client,base:&Url,release:&Release,root:&Path,mark:bool,
+async fn download(client:&Client,feed:&Feed,release:&Release,root:&Path,mark:bool,
     mut progress:impl FnMut(u64))->Result<PathBuf,String>{
-    let (os,arch,_)=system();
-    let url=base.join(&format!("{os}/{arch}/{}",release.file)).map_err(|_|"安装包地址无效。")?;
-    let mut response=client.get(url).timeout(Duration::from_secs(600)).header("accept-encoding","identity")
-        .header("cache-control","no-store").send().await.map_err(|_|"无法连接安装包下载服务。")?;
+    let mut response=open_installer(client,feed,release).await?;
     if response.status()!=reqwest::StatusCode::OK || response.content_length().is_some_and(|n|n!=release.size){
         return Err("安装包响应与更新清单不一致。".into());
     }
@@ -176,21 +269,28 @@ pub fn reveal(app:&AppHandle){
     let file=app.state::<Update>().last.lock().unwrap().clone();
     if let Some(path)=file.filter(|file|file.is_file()){let _=app.opener().reveal_item_in_dir(path);}
 }
-pub async fn inform(app:&AppHandle,title:&str,body:&str){
-    let update=app.state::<Update>();
-    let Ok(_keep)=update.task.try_lock()else{return;};
-    let _=show(app,contents("info",title,body,"","","")).1.await;
-    close(app);
+fn supported_official()->bool {
+    matches!(system(),("macos","arm64","dmg")|("windows","x64","exe"))
 }
-fn configured_feed()->Option<Url>{
+fn independent_feed()->Option<Url>{
     option_env!("PETS_TAURI_UPDATE_FEED").and_then(|value|base(value,false))
 }
-pub fn available()->bool { configured_feed().is_some() }
+pub fn available()->bool { independent_feed().is_some() || supported_official() }
 pub async fn run(app:AppHandle){
-    let Some(feed)=configured_feed() else { return; };
+    if !available(){return;}
     let state=app.state::<Update>();
     let Ok(_lease)=state.task.try_lock()else{if let Some(win)=app.get_webview_window("update-prompt"){let _=win.set_focus();}return;};
     let report=|kind:&str,title:&str,message:&str|show(&app,contents(kind,title,message,"","",""));
+    let feed=if let Some(base)=independent_feed(){Feed::Independent(base)}else{
+        let accounts=app.state::<crate::accounts::Accounts>();
+        if accounts.is_isolated(){
+            let _=report("info","检查更新","本地联调环境不连接正式更新服务。").1.await;close(&app);return;
+        }
+        let Some((owner,token))=accounts.role_identity().and_then(|(owner,_)|accounts.role_token(&owner).map(|token|(owner,token))) else {
+            let _=report("info","检查更新",SIGN_IN).1.await;close(&app);return;
+        };
+        Feed::Official{owner,token}
+    };
     let Ok(client)=client()else{return;};
     let (_,mut dismissed)=show(&app,contents("info","检查更新","正在检查桌宠更新…","","",""));
     let outcome=match futures_util::future::select(Box::pin(check_feed(&client,&feed)),Box::pin(&mut dismissed)).await{
@@ -205,6 +305,9 @@ pub async fn run(app:AppHandle){
     let (_,choice)=show(&app,contents("question","发现桌宠新版本",&format!("版本 {} 可以下载。",release.version),
         "下载完成后由你手动安装。",&release.notes,"下载更新"));
     if !matches!(choice.await,Ok(true)){close(&app);return;}
+    if !feed.current_account(&app){
+        let _=report("warning","无法下载","账号已切换，请重新检查更新。").1.await;close(&app);return;
+    }
     let Ok(root)=app.path().download_dir().map(|p|p.join("醒酒器桌宠更新"))else{
         let _=report("warning","无法下载","找不到本机下载目录。").1.await;close(&app);return;
     };
@@ -236,9 +339,45 @@ mod tests{
     const SAMPLE:&[u8]=b"fixture only; not an installer";
     fn release(sha:&str)->Value{
         let (os,arch,ext)=system();
-        let file=format!("Pets-Tauri-0.1.1-{os}-{arch}.{ext}");
-        json!({"channel":CHANNEL,"platform":os,"arch":arch,"version":"0.1.1","path":file,
+        let [major,minor,patch]=version(env!("CARGO_PKG_VERSION")).unwrap();
+        let next=format!("{major}.{minor}.{}",patch+1);
+        let file=format!("Pets-Tauri-{next}-{os}-{arch}.{ext}");
+        json!({"channel":CHANNEL,"platform":os,"arch":arch,"version":next,"path":file,
             "sha512":sha,"files":[{"url":file,"sha512":sha,"size":SAMPLE.len()}]})
+    }
+    fn catalog(v:&str,file:&str,sha:&str)->String{
+        format!("version: {v}\nfiles:\n  - url: {file}\n    sha512: {sha}\n    size: {}\npath: {file}\nsha512: {sha}\nreleaseNotes: 修复检查更新\n",SAMPLE.len())
+    }
+    #[test]
+    fn accepts_existing_windows_and_macos_catalog_shapes_and_no_electron_downgrade(){
+        let sha=STANDARD.encode(Sha512::digest(SAMPLE));
+        let win=catalog("0.2.15","Pets-Setup-0.2.15-x64.exe",&sha);
+        let win_release=official_manifest(win.as_bytes(),"windows","x64").unwrap().unwrap();
+        assert_eq!(win_release.notes,"修复检查更新");
+        let mac=catalog("0.2.15","Pets-Setup-0.2.15-arm64.dmg",&sha);
+        assert!(official_manifest(mac.as_bytes(),"macos","arm64").unwrap().is_some());
+        assert!(official_manifest(mac.as_bytes(),"windows","x64").is_err());
+        assert!(official_manifest(b"version: 0.2.12\n","macos","arm64").unwrap().is_none());
+        assert!(official_manifest(win.replace("path: Pets-","path: ../Pets-").as_bytes(),"windows","x64").is_err());
+    }
+    #[test]
+    fn credentials_stay_on_the_original_release_host(){
+        let client=client().unwrap();
+        let feed=Feed::Official{owner:"fixture".into(),token:"sample-test-only".into()};
+        let req=feed.request(&client,reqwest::Method::GET,"latest.yml",Duration::from_secs(1)).unwrap().build().unwrap();
+        assert_eq!(req.url().origin().ascii_serialization(),"https://serve.giovan.cn");
+        assert!(req.url().path().starts_with("/updates/pets/"));
+        assert_eq!(req.headers()["authorization"],"Bearer sample-test-only");
+        let public=Feed::Independent(base("https://example.test/tauri-prototype/",false).unwrap());
+        let req=public.request(&client,reqwest::Method::GET,"latest.json",Duration::from_secs(1)).unwrap().build().unwrap();
+        assert!(!req.headers().contains_key("authorization"));
+        let (os,arch,_)=system();
+        let r=Release{version:"0.2.15".into(),file:"Pets-Setup-0.2.15-x64.exe".into(),digest:[0;64],size:1,notes:String::new()};
+        let raw=format!("https://pets-updates.giovan.cn/pets/{os}/{arch}/{}/{}?e=1760000000&token={}:{}=","00".repeat(64),r.file,"a".repeat(15),"b".repeat(27));
+        let req=client.get(cloud_url(&raw,&r).unwrap()).build().unwrap();
+        assert!(!req.headers().contains_key("authorization"));
+        assert!(cloud_url(&raw.replace("pets-updates.giovan.cn","example.test"),&r).is_none());
+        assert!(cloud_url(&raw.replace("0.2.15","0.2.99"),&r).is_none());
     }
     #[test]
     fn rejects_other_channel_cross_platform_traversal_and_downgrade(){
@@ -257,7 +396,7 @@ mod tests{
         use std::{io::{Read,Write},net::TcpListener,thread};
         let listener=TcpListener::bind("127.0.0.1:0").unwrap();
         let root=tempfile::tempdir().unwrap();
-        let url=base(&format!("http://{}/updates/tauri-prototype/",listener.local_addr().unwrap()),true).unwrap();
+        let url=Feed::Independent(base(&format!("http://{}/updates/tauri-prototype/",listener.local_addr().unwrap()),true).unwrap());
         let metadata=release(&STANDARD.encode(Sha512::digest(SAMPLE)));
         let service=thread::spawn(move||{
             for index in 0..3{
@@ -267,7 +406,7 @@ mod tests{
                 assert!(request.starts_with("GET /updates/tauri-prototype/"));
                 assert!(!request.to_ascii_lowercase().contains("authorization:"));
                 let response=if index==0{assert!(request.contains("latest.json"));metadata.to_string().into_bytes()}
-                    else{assert!(request.contains("Pets-Tauri-0.1.1"));SAMPLE.to_vec()};
+                    else{assert!(request.contains(metadata["path"].as_str().unwrap()));SAMPLE.to_vec()};
                 write!(s,"HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",response.len()).unwrap();
                 s.write_all(&response).unwrap();
             }

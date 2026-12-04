@@ -7,7 +7,7 @@ use tokio::{io::{AsyncBufReadExt,AsyncRead,AsyncWrite,AsyncWriteExt,BufReader},s
 use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
 use tauri_plugin_dialog::DialogExt;
 const ENTRY:&str="entry.json";
-const NAME:&str="giovan-pets-tauri";
+const NAME:&str="giovan-pets";
 const ENDPOINT_FLAG:&str="--pets-mcp-stdio";
 
 fn random<const N:usize>()->io::Result<String>{
@@ -387,7 +387,7 @@ fn view(app:&AppHandle)->Value{
     let ready=store.active.lock().unwrap().as_ref().is_some_and(|op|
         Some(&op.auth)==auth.as_ref()&&entry(&op.dir).is_ok_and(|record|record.token==op.token));
     let status=if !enabled{"off"}else if ready{"ready"}else if store.error.load(Ordering::Relaxed){"error"}else{"starting"};
-    json!({"enabled":enabled,"status":status,"shell":if cfg!(windows){"PowerShell"}else{"终端"}})
+    json!({"enabled":enabled,"status":status,"name":NAME,"shell":if cfg!(windows){"PowerShell"}else{"终端"}})
 }
 pub async fn watch(app:AppHandle){
     let store=app.state::<Mcp>();let mut previous=Value::Null;let mut attempted=None;
@@ -421,7 +421,7 @@ pub fn open(app:&AppHandle)->tauri::Result<()>{
     if current(app).is_none(){return crate::account_windows::open_account(app,None);}
     if let Some(window)=app.get_webview_window("mcp-settings"){return crate::placement::show(app,&window);}
     let window=WebviewWindowBuilder::new(app,"mcp-settings",WebviewUrl::App("ui/mcp-settings.html".into()))
-        .title("本机 MCP · 醒酒器桌宠").inner_size(398.,265.).decorations(false).transparent(true).visible(false).focused(false).shadow(false).resizable(false)
+        .title("本机 MCP · 醒酒器桌宠").inner_size(398.,350.).decorations(false).transparent(true).visible(false).focused(false).shadow(false).resizable(false)
         .skip_taskbar(true).on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
             url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/mcp-settings.html")
@@ -448,6 +448,7 @@ async fn cli_output(cli:&Path,args:&[&str])->Option<String>{
 fn codex_cli()->Option<PathBuf>{
     #[cfg(unix)]let paths={
         let mut paths=vec![PathBuf::from("/Applications/Codex.app/Contents/Resources/codex"),
+            PathBuf::from("/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex"),
             PathBuf::from("/opt/homebrew/bin/codex"),PathBuf::from("/usr/local/bin/codex")];
         if let Some(home)=std::env::var_os("HOME").map(PathBuf::from){paths.push(home.join("Applications/Codex.app/Contents/Resources/codex"));paths.push(home.join(".local/bin/codex"));}
         paths
@@ -509,6 +510,11 @@ mod tests{
         assert_eq!(existing(&exact.to_string(),Path::new("/other")),Some(Some(false)));
         assert_eq!(existing("[]",exe),Some(None));assert_eq!(existing("{}",exe),None);
         assert!(config_command(exe).contains("'"));
+        assert!(config_command(exe).starts_with("codex mcp add giovan-pets -- "));
+        let electron=json!([{"name":"giovan-pets","enabled":true,"transport":{"type":"stdio","command":"/old/electron","args":["pets-mcp.js"]}}]);
+        assert_eq!(existing(&electron.to_string(),exe),Some(Some(false)));
+        let previous=json!([{"name":"giovan-pets-tauri","enabled":true,"transport":{"type":"stdio","command":exe,"args":[ENDPOINT_FLAG]}}]);
+        assert_eq!(existing(&previous.to_string(),exe),Some(None));
     }
     #[cfg(unix)]
     #[test]

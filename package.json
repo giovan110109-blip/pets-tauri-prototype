@@ -1,6 +1,6 @@
 {
   "name": "pets-tauri-experiment",
-  "version": "0.1.0",
+  "version": "0.2.14",
   "private": true,
   "scripts": {
     "start": "node tauri-prototype/run.mjs dev",

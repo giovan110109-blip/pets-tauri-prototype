@@ -290,8 +290,10 @@ pub async fn send_desktop_heart(window:WebviewWindow,client:String)->Value{
     }
     let result=wire(&accounts,&token,&owner,"send",outgoing).await;
     if accounts.role_token(&owner).as_deref()!=Some(&token){return failed("账号已切换。");}
-    let message=if result["ok"]==true{"已发送爱心。"}else{result["message"].as_str().unwrap_or("暂时无法确认爱心是否送达，请重试。")};
-    crate::mcp_import::toast(window.app_handle(),message,if result["ok"]==true{"success"}else{"warning"});
+    if result["ok"]!=true {
+        let message=result["message"].as_str().unwrap_or("暂时无法确认爱心是否送达，请重试。");
+        crate::mcp_import::toast(window.app_handle(),message,"warning");
+    }
     result
 }
 

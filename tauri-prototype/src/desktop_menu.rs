@@ -1,7 +1,4 @@
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
-};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
@@ -14,7 +11,7 @@ use crate::{
     account_windows,
     accounts::Accounts,
     action_assets::{self, Actions},
-    chat, legacy,
+    chat,
     lifecycle::Plan,
     mcp_import, mcp_local,
     roles::{self, Roles},
@@ -25,8 +22,6 @@ const TRAY: &str = "pets-tauri-test";
 struct Settings {
     lifecycle: Option<Plan>,
     extras: bool,
-    typing: Arc<AtomicBool>,
-    typing_menu: CheckMenuItem<tauri::Wry>,
     passthrough: AtomicBool,
 }
 fn active(app: &AppHandle) -> (Option<String>, String) {
@@ -80,7 +75,6 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &[
                 &item("profile", "个人资料…")?,
                 &item("account", "切换账号…")?,
-                &item("copy-old", "迁移旧版数据…")?,
                 &item("logout", "退出登录")?,
             ],
         )?;
@@ -115,7 +109,7 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         app,
         "启动与恢复",
         true,
-        &[&login, &recover, &config.typing_menu],
+        &[&login, &recover],
     )?)?;
     if updates::available() { root.append(&item("check-update", "检查更新…")?)?; }
     if config.extras {
@@ -211,19 +205,11 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             }
             refresh(&app);
         }
-        "typing" => {
-            let next = !settings.typing.load(Ordering::Relaxed);
-            settings.typing_menu.set_checked(next)?;
-            settings.typing.store(next, Ordering::Relaxed);
-        }
         "passthrough" if settings.extras => {
             let next = !settings.passthrough.load(Ordering::Relaxed);
             window.set_ignore_cursor_events(next)?;
             settings.passthrough.store(next, Ordering::Relaxed);
             refresh(&app);
-        }
-        "copy-old" if app.state::<Accounts>().signed_in() => {
-            tauri::async_runtime::spawn(legacy::open(app.clone()));
         }
         "reveal-update" if settings.extras => updates::reveal(&app),
         "check-update" if updates::available() => {
@@ -262,27 +248,16 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
 }
 
 pub fn setup(app: &App, window: &WebviewWindow, lifecycle: Option<Plan>) -> tauri::Result<()> {
-    let typing = Arc::new(AtomicBool::new(false));
-    let typing_menu = CheckMenuItem::with_id(
-        app,
-        "typing",
-        "检测打字活动（仅次数）",
-        true,
-        false,
-        None::<&str>,
-    )?;
     let extras = cfg!(debug_assertions) && std::env::var("PETS_TAURI_EXPERIMENT_TOOLS").ok().as_deref() == Some("1");
     app.manage(Settings {
         lifecycle,
         extras,
-        typing: typing.clone(),
-        typing_menu: typing_menu.clone(),
         passthrough: AtomicBool::new(false),
     });
     #[cfg(target_os = "macos")]
-    crate::mac_typing::start(window.clone(), typing);
+    crate::mac_typing::start(window.clone());
     #[cfg(target_os = "windows")]
-    crate::windows_typing::start(window.clone(), typing, typing_menu);
+    crate::windows_typing::start(window.clone());
     TrayIconBuilder::with_id(TRAY)
         .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("醒酒器桌宠")

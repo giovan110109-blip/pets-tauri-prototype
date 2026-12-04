@@ -5,14 +5,10 @@ use std::{
     ffi::c_void,
     mem::{size_of, MaybeUninit},
     ptr::null_mut,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
     thread,
     time::{Duration, Instant},
 };
-use tauri::{menu::CheckMenuItem, Emitter, Runtime, WebviewWindow};
+use tauri::{Emitter, Runtime, WebviewWindow};
 
 type Hwnd = *mut c_void;
 const WM_INPUT: u32 = 0xff;
@@ -125,7 +121,7 @@ impl InputWindow {
 
     fn drain(&self) -> usize {
         let mut count = 0;
-        // Bound per-poll work so turning the feature off remains responsive.
+        // Bound per-poll work so busy input does not monopolize the thread.
         for _ in 0..256 {
             let mut message = MaybeUninit::<Message>::zeroed();
             if unsafe { PeekMessageW(message.as_mut_ptr(), self.0, WM_INPUT, WM_INPUT, PM_REMOVE) }
@@ -181,40 +177,20 @@ impl Drop for InputWindow {
     }
 }
 
-pub fn start<R: Runtime>(
-    window: WebviewWindow<R>,
-    enabled: Arc<AtomicBool>,
-    item: CheckMenuItem<R>,
-) {
+pub fn start<R: Runtime>(window: WebviewWindow<R>) {
     thread::spawn(move || {
-        let mut input = None;
+        let Some(input) = InputWindow::open() else {
+            eprintln!("prototype: Unable to register keyboard activity");
+            return;
+        };
         let mut activity = TypingActivity::default();
         loop {
-            let on = enabled.load(Ordering::Relaxed);
-            let count = if on {
-                if input.is_none() {
-                    input = InputWindow::open();
-                    if input.is_none() {
-                        enabled.store(false, Ordering::Relaxed);
-                        let _ = item.set_checked(false);
-                        eprintln!("prototype: Unable to register keyboard activity");
-                    }
-                }
-                input.as_ref().map_or(0, InputWindow::drain)
-            } else {
-                input = None;
-                0
-            };
-            if let Some(next) = activity.update(Instant::now(), on, count) {
+            if let Some(next) = activity.update(Instant::now(), true, input.drain()) {
                 if window.emit("prototype-typing", next).is_err() {
                     break;
                 }
             }
-            thread::sleep(if input.is_some() {
-                Duration::from_millis(40)
-            } else {
-                Duration::from_millis(150)
-            });
+            thread::sleep(Duration::from_millis(40));
         }
     });
 }

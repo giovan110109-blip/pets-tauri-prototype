@@ -77,7 +77,7 @@ pub async fn confirm(app:&AppHandle,title:&str,message:String,detail:String)->Re
     let _lock=PromptGuard(app.clone(),id);
     let window=WebviewWindowBuilder::new(app,"mcp-confirm",WebviewUrl::App("ui/feedback-window.html".into()))
         .title("确认本机导入 · 醒酒器桌宠").inner_size(390.,265.).decorations(false).transparent(true).shadow(false)
-        .center().skip_taskbar(true).resizable(false).on_navigation(|url|matches!((url.scheme(),url.host_str()),
+        .visible(false).skip_taskbar(true).resizable(false).on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
             url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/feedback-window.html")
         .build().map_err(|_|"无法打开本机导入确认。")?;
@@ -89,6 +89,7 @@ pub async fn confirm(app:&AppHandle,title:&str,message:String,detail:String)->Re
             if slot.as_ref().is_some_and(|(key,_,_)|*key==id){*slot=None;}
         }
     });
+    crate::placement::show(app,&window).map_err(|_|"无法打开本机导入确认。")?;
     Ok(matches!(tokio::time::timeout(Duration::from_secs(100),receiver).await,Ok(Ok(true))))
 }
 #[tauri::command]

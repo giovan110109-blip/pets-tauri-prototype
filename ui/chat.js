@@ -1158,7 +1158,6 @@ async function sendSelectedHeart(entry) {
       await setMode(undefined)
       switchConversation(entry)
       addMessages([result.data], 'end', true)
-      petFeedback.toast('已发给' + peerName(entry.peer))
     } else {
       contactStatus.textContent = '未能发给' + peerName(entry.peer) + '：' + result.message
       await refreshFriends().catch(() => {})
@@ -1253,11 +1252,7 @@ async function sendCurrent(value, retry) {
       mentions?.clear()
     }
     if (value.kind === 'reminder' || value.kind === 'knock') toggleReminders(false)
-    if (value.kind === 'knock') petFeedback.toast('已敲敲' + recipient)
-    if (value.kind === 'heart') {
-      petFeedback.toast('已发给' + recipient)
-      lightSentHeart()
-    }
+    if (value.kind === 'heart') lightSentHeart()
     addMessages([result.data], 'end', true)
   } finally {
     sending = false

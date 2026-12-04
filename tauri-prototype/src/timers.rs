@@ -182,18 +182,6 @@ impl Timers{
         state.rules=rules.clone();state.effective=Utc::now().timestamp_millis();
         self.persist(owner,state,&mut lock)?;Ok(rules)
     }
-    pub(crate) fn import_legacy(&self,owner:&str,raw:Value,effective:i64,shown:BTreeMap<String,i64>)->Result<bool,String>{
-        if !asset_id(owner){return Err("提醒账号无效。".into());}
-        let mut rules:Vec<Rule>=serde_json::from_value(raw).map_err(|_|"旧版提醒有无效规则。")?;
-        if !valid_rules(&mut rules){return Err("旧版提醒规则不兼容。".into());}
-        let mut memory=self.lock.lock().unwrap();
-        if self.path(owner).is_some_and(|p|fs::symlink_metadata(p).is_ok())||
-            memory.get(owner).is_some_and(|v|v.rules!=starter()||v.effective>0||!v.shown.is_empty()){
-            return Ok(false);
-        }
-        self.persist(owner,State{rules,shown,effective},&mut memory)?;
-        Ok(true)
-    }
     fn claim<T:TimeZone>(&self,owner:&str,tz:&T,now:i64,last:i64,still_current:impl Fn()->bool)->Result<Vec<Due>,String>{
         let mut lock=self.lock.lock().unwrap();
         let mut state=self.load(owner,&mut lock)?;

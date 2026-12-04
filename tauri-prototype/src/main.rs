@@ -23,7 +23,7 @@ mod mcp_local;
 mod mcp_import;
 mod lifecycle;
 mod updates;
-mod legacy;
+mod window_position;
 mod ambient;
 mod quick_settings;
 mod webp;
@@ -31,6 +31,8 @@ mod desktop_menu;
 mod placement;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod typing_activity;
+#[cfg(target_os = "macos")]
+mod mac_spaces;
 #[cfg(target_os = "windows")]
 mod windows_typing;
 
@@ -39,7 +41,7 @@ use tauri::{Manager, WebviewWindow};
 #[tauri::command]
 fn drag_pet(window: WebviewWindow) -> Result<(), String> {
     if window.label()!="pet"{return Err("请从桌宠窗口拖动。".into());}
-    legacy::user_drag(window.app_handle());
+    window_position::user_drag(window.app_handle());
     window.start_dragging().map_err(|err| err.to_string())
 }
 
@@ -84,7 +86,7 @@ fn main() {
             app.manage(action_preferences::LocalPreferences::new(assembly_path));
             let action_path = role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("action-cache"));
             let position_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("pet-position.json"));
-            app.manage(legacy::Migration::new(position_path));
+            app.manage(window_position::WindowPosition::new(position_path));
             let mcp_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("mcp-prefs"));
             let role_path_for_timers=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("personal-reminders"));
             app.manage(roles::Roles::new(role_path).map_err(std::io::Error::other)?);
@@ -114,7 +116,9 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
             let window = app.get_webview_window("pet").expect("prototype window");
-            legacy::restore(&window);
+            #[cfg(target_os = "macos")]
+            mac_spaces::configure_pet(&window);
+            window_position::restore(&window);
             desktop_menu::setup(app, &window, lifecycle.clone())?;
             let restoring = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -131,7 +135,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 mod mac_typing {
     use crate::typing_activity::TypingActivity;
-    use std::{sync::{Arc, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
+    use std::{thread, time::{Duration, Instant}};
     use tauri::{Emitter, Runtime, WebviewWindow};
 
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -139,21 +143,15 @@ mod mac_typing {
         fn CGEventSourceCounterForEventType(state: i32, event: u32) -> u32;
     }
 
-    pub fn start<R: Runtime>(window: WebviewWindow<R>, enabled: Arc<AtomicBool>) {
+    pub fn start<R: Runtime>(window: WebviewWindow<R>) {
         thread::spawn(move || {
             let mut previous = None::<u32>;
             let mut activity = TypingActivity::default();
             loop {
-                let on = enabled.load(Ordering::Relaxed);
-                let delta = if on {
-                    // The system exposes a single cumulative counter, not keys or text.
-                    let count = unsafe { CGEventSourceCounterForEventType(1, 10) };
-                    previous.replace(count).and_then(|old| count.checked_sub(old)).unwrap_or(0)
-                } else {
-                    previous = None;
-                    0
-                };
-                if let Some(next) = activity.update(Instant::now(), on, delta as usize) {
+                // The system exposes a single cumulative counter, not keys or text.
+                let count = unsafe { CGEventSourceCounterForEventType(1, 10) };
+                let delta = previous.replace(count).and_then(|old| count.checked_sub(old)).unwrap_or(0);
+                if let Some(next) = activity.update(Instant::now(), true, delta as usize) {
                     if window.emit("prototype-typing", next).is_err() { break; }
                 }
                 thread::sleep(Duration::from_millis(150));

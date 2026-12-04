@@ -2,9 +2,13 @@
 const api = window.petMcp
 const $ = id => document.getElementById(id)
 const enabled = $('enabled'), status = $('service'), connect = $('connect'), copy = $('copy'), feedback = $('feedback')
+const nameText = $('mcp-name'), copyName = $('copy-name'), nameLabel = $('copy-name-label')
+let nameCopyTimer
 let current = { enabled:false, status:'loading' }, pending = false, revision = 0, registering = false, manual = false
 const labels = { off:'MCP 已关闭', starting:'正在启动…', ready:'服务已就绪', error:'启动失败，请关闭后重试', loading:'正在读取设置…' }
 function render() {
+  nameText.textContent = current.name || '—'
+  copyName.disabled = !current.name
   enabled.checked = current.enabled
   enabled.disabled = pending || current.status === 'loading'
   status.dataset.status = current.status
@@ -39,7 +43,7 @@ connect.addEventListener('click',async () => {
     if (result === 'registered' || result === 'already-configured') {
       message(result === 'registered' ? '已接入。请重开 Codex 会话。' : 'Codex 已配置，请新开会话。')
     } else if (result === 'conflict') {
-      message('Codex 中已有不同的同名配置，未覆盖。',true)
+      message('Codex 已有同名配置，未覆盖。如需切换，请先在 Codex 移除旧配置。',true)
     } else {
       const terminal=current.shell === 'PowerShell' ? 'PowerShell' : '终端'
       manual=true
@@ -48,6 +52,15 @@ connect.addEventListener('click',async () => {
     }
   } catch { manual=true; message('自动接入未完成，可复制命令手动接入。',true) }
   finally { pending=false; registering=false; render() }
+})
+copyName.addEventListener('click', async () => {
+  if (!current.name) return
+  try {
+    await navigator.clipboard.writeText(current.name)
+    nameLabel.textContent = '已复制'
+    clearTimeout(nameCopyTimer)
+    nameCopyTimer = setTimeout(() => { nameLabel.textContent = '复制' }, 1500)
+  } catch { petFeedback.toast('复制名称失败，可选中名称手动复制。', 'danger') }
 })
 copy.addEventListener('click',async () => {
   if (pending || current.status !== 'ready') return
