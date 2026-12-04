@@ -63,8 +63,7 @@ const groupManage = document.querySelector('#group-manage')
 const quickReminders = document.querySelector('.quick-reminders')
 let groupTarget
 let groupBusy = false
-const builtinPresets = new Map([['water', ['喝水', '喝水啦']], ['stretch', ['伸展', '起来动一动啦']],
-  ['look-away', ['休息眼睛', '休息一下眼睛']], ['lunch', ['吃饭', '去吃饭啦']], ['end-of-day', ['下班', '准备下班啦']]])
+const builtinPresets = new Map((globalThis.petQuickReminderPresets ?? []).map(([id, title, text]) => [id, [title, text]]))
 const quickDialog = document.querySelector('#quick-dialog')
 const quickOptions = document.querySelector('#quick-options')
 const quickEditor = document.querySelector('#quick-editor')

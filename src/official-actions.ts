@@ -1,3 +1,4 @@
+import { readBoundedResponse } from './bounded-response'
 import { createHash } from 'node:crypto'
 
 type ActionRef = { id: string; roleKey: string; manifestPath: string }
@@ -12,24 +13,8 @@ const ACTION_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
 const integer = (n: unknown, lo: number, hi: number): n is number =>
   typeof n === 'number' && Number.isInteger(n) && n >= lo && n <= hi
 
-async function bounded(res: Response, max: number) {
-  if (!res.ok || !res.body || Number(res.headers.get('content-length')) > max) {
-    await res.body?.cancel()
-    throw new Error('动作素材不可用')
-  }
-  const reader = res.body.getReader()
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.length
-      if (size > max) { await reader.cancel(); throw new Error('动作素材过大') }
-      chunks.push(value)
-    }
-  } finally { reader.releaseLock() }
-  return Buffer.concat(chunks, size)
+function bounded(response: Response, max: number) {
+  return readBoundedResponse(response, max, { requireOk: true, unavailable: '动作素材不可用', tooLarge: '动作素材过大' })
 }
 
 export function createOfficialActions(origin: string, dimensions: (bytes: Buffer) => { width: number; height: number }) {

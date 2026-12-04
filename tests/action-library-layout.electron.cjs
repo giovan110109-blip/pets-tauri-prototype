@@ -45,6 +45,9 @@ app.whenReady().then(async () => {
     globalThis.petFeedback={toast(...args){toasts.push(args)},confirming(){return false}};
     void 0
   `)
+  for (const module of ['local-actions-preview.js','local-actions-community.js','local-actions-reminders.js']) {
+    await win.webContents.executeJavaScript(readFileSync(join(root,'ui',module),'utf8'))
+  }
   const source = readFileSync(join(root,'ui/local-actions.js'),'utf8').replace(/void init\(\)\s*$/,'')
   await win.webContents.executeJavaScript(source+'\n;void 0;')
   const image = 'data:image/png;base64,' + readFileSync(join(root,'assets/social-v1/chibi-glasses-idle.png')).toString('base64')
@@ -52,14 +55,14 @@ app.whenReady().then(async () => {
     const expect=(ok,msg)=>{ if(!ok)throw Error(msg) }
     const settle=async()=>{for(let i=0;i<100&&locked;i++)await new Promise(r=>setTimeout(r,10))}
     role={ id:'chibi-glasses',displayName:'阿强',motions:{ wave:{frames:[0],row:0,delayMs:90} } }
-    const img=await decode(${JSON.stringify(image)})
+    const img=await player.decode(${JSON.stringify(image)})
     selectedAction={id:'wave',motion:role.motions.wave,name:'挥手',group:'interaction'}
     display({ image:img,width:img.naturalWidth,height:img.naturalHeight,frames:[0],row:0,delays:[90],name:'挥手' },false)
     $('preview-meta').textContent='内置动作 · 9 帧';$('preview-meta').hidden=false
     cached=Array.from({length:25},(_,i)=>({id:'action-'+i,name:'自定义 '+i,frameCount:5,...(i===0?{publicAssetId:'a'.repeat(24)}:{})}))
     cached[0].name='叼花'
-    assembly={active:true,local:[],preferences:{ok:true,data:{items:['a','b','c'].map(x=>({id:'public-action-'+x.repeat(24)})),defaults:[],revision:1}}}
-    renderActions();renderAssembly();renderFriendSettings(true);busy(false)
+    reminders.configuration={active:true,local:[],preferences:{ok:true,data:{items:['a','b','c'].map(x=>({id:'public-action-'+x.repeat(24)})),defaults:[],revision:1}}}
+    renderActions();renderAssembly();reminders.renderFriendSettings(true);busy(false)
     const card=document.querySelector('.window-card'), list=document.querySelector('.action-list-pane'), pane=document.querySelector('.action-info-pane')
     const ref=$('download-reference'), skill=$('download-skill'), before=ref.getBoundingClientRect(), skillRect=skill.getBoundingClientRect()
     expect(getComputedStyle(card).overflow==='hidden'&&list.scrollHeight>list.clientHeight,'only the action list should have excess height')
@@ -107,8 +110,8 @@ app.whenReady().then(async () => {
     trialFails=false
     const widths=[...fields].map(input=>input.getBoundingClientRect().width)
     expect(Math.max(...widths)-Math.min(...widths)<1,'rows with and without preview have different input widths')
-    for (let i=0;i<20;i++) friendDraft.push({id:'old-'+i,label:'测试提醒 '+i})
-    renderFriendSettings()
+    for (let i=0;i<20;i++) reminders.draft.push({id:'old-'+i,label:'测试提醒 '+i})
+    reminders.renderFriendSettings()
     const scrolling=$('friend-settings-list')
     for (const check of scrolling.querySelectorAll('.friend-setting-check')) {
       const range=document.createRange()
@@ -145,8 +148,8 @@ app.whenReady().then(async () => {
     await win.webContents.executeJavaScript(`(async () => {
       const key='public-action-'+'b'.repeat(24)
       cached=cached.filter(item=>item.publicAssetId!=='b'.repeat(24))
-      friendDraft=[{id:'public-action-'+'a'.repeat(24)},{id:key},{id:'public-action-'+'c'.repeat(24)}]
-      renderFriendSettings()
+      reminders.draft=[{id:'public-action-'+'a'.repeat(24)},{id:key},{id:'public-action-'+'c'.repeat(24)}]
+      reminders.renderFriendSettings()
       $('standard-assembly').showModal()
       $('friend-settings-list').scrollTop=0
       $('friend-settings-title').tabIndex=-1
@@ -157,7 +160,35 @@ app.whenReady().then(async () => {
     assert.ok(!png.isEmpty())
     writeFileSync(process.env.PETS_LAYOUT_CAPTURE,png.toPNG())
   }
-  console.log('PASS: fixed action layout and reminder header/footer, aligned fields and single-line check labels')
+  const stale = await win.webContents.executeJavaScript(`(async () => {
+    if ($('standard-assembly').open) $('standard-assembly').close()
+    let resolveOldCatalog, resolveNewCatalog, resolveOldPrefs
+    petActions.listPublic = () => new Promise(resolve => {
+      if(role.id==='chibi-glasses') resolveOldCatalog=resolve
+      else resolveNewCatalog=resolve
+    })
+    petActions.assembly = id => id==='chibi-glasses'
+      ? new Promise(resolve=>{ resolveOldPrefs=resolve })
+      : Promise.resolve({active:true,local:[],preferences:{ok:true,data:{items:[],defaults:[{id:'motion-water',label:'新角色的动作'}],revision:42}}})
+    petActions.role = async id => ({id,displayName:'新角色',motions:{}})
+    petActions.list = async () => []
+    const oldCatalog=loadCommunity()
+    const oldPrefs=loadAssembly()
+    await chooseRole('jingjing')
+    const newCatalog=loadCommunity()
+    resolveNewCatalog({items:[{id:'new',name:'新角色公开动作',compatible:true}]})
+    await newCatalog
+    resolveOldCatalog({items:[{id:'old',name:'旧角色公开动作',compatible:true}],next:'obsolete'})
+    resolveOldPrefs({active:true,local:[],preferences:{ok:true,data:{items:[],defaults:[],revision:4}}})
+    await Promise.all([oldCatalog,oldPrefs])
+    return {catalog:$('community-list').textContent, oldCursorHidden:$('community-more').hidden,
+      revision:reminders.configuration.preferences.data.revision}
+  })()`)
+  assert.match(stale.catalog,/新角色公开动作/)
+  assert.doesNotMatch(stale.catalog,/旧角色公开动作/)
+  assert.equal(stale.oldCursorHidden,true)
+  assert.equal(stale.revision,42)
+  console.log('PASS: layout and reminder settings, download/preview separation, stale catalog/preferences ignored after changing role')
   win.destroy();app.exit(0)
 }).catch(err=>{ console.error(err); win?.destroy(); app.exit(1) })
 process.on('exit',()=>{try { rmSync(profile,{recursive:true,force:true}) } catch {}})

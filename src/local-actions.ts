@@ -3,6 +3,7 @@ import { lstat, mkdir, mkdtemp, open, readdir, rename, rm, writeFile } from 'nod
 import { randomUUID } from 'node:crypto'
 import { extname, join } from 'node:path'
 import { publicActionLocalId } from './public-assets'
+import { readWebpCanvas, readWebpFrame, webpChunks } from './webp-headers'
 
 export type LocalActionRole = { id: string; frameWidth: number; frameHeight: number }
 export type LocalActionSummary = { id: string; roleId: string; name: string; frameWidth: number; frameHeight: number; frameCount: number; frameMs: number; publicAssetId?: string; sourceRoleId?: string; cacheVersion?: string; cacheBytes?: number; cacheDownloaded?: true }
@@ -44,45 +45,39 @@ async function readRegular(file: string, limit: number) {
 
 export function inspectActionSheet(bytes: Buffer, frameWidth: number, frameHeight: number) {
   const invalid = () => new Error('不是有效的静态 WebP，或文件已损坏')
-  const tag = (i: number) => bytes.toString('latin1', i, i + 4)
-  if (bytes.length > SIZE_LIMIT || bytes.length < 20 || tag(0) !== 'RIFF' || tag(8) !== 'WEBP' || bytes.readUInt32LE(4) + 8 !== bytes.length) throw invalid()
+  if (bytes.length > SIZE_LIMIT) throw invalid()
   let width = 0, height = 0, canvasWidth = 0, canvasHeight = 0, extended = false
   let declaresAlpha = false, alphaChunk = false, lossless = false, losslessAlpha = false
-  for (let i = 12; i < bytes.length;) {
-    if (i + 8 > bytes.length) throw invalid()
-    const size = bytes.readUInt32LE(i + 4), start = i + 8, end = start + size + (size & 1)
-    if (end > bytes.length) throw invalid()
-    switch (tag(i)) {
+  for (const chunk of webpChunks(bytes, invalid)) {
+    const { type, start, size } = chunk
+    switch (type) {
       case 'ANMF': case 'ANIM': throw new Error('请选择静态 WebP 图集，而不是动态 WebP')
-      case 'VP8X':
-        if (i !== 12 || size !== 10 || (bytes[start] & 0xc1) || bytes.readUIntBE(start+1,3)) throw invalid()
-        if (bytes[start] & 2) throw new Error('请选择静态 WebP 图集，而不是动态 WebP')
+      case 'VP8X': {
+        const canvas = readWebpCanvas(bytes, chunk, invalid)
+        if ((canvas.flags & 0xc1) || bytes.readUIntBE(start + 1, 3)) throw invalid()
+        if (canvas.flags & 2) throw new Error('请选择静态 WebP 图集，而不是动态 WebP')
         extended = true
-        declaresAlpha = Boolean(bytes[start] & 16)
-        canvasWidth = bytes.readUIntLE(start + 4, 3) + 1
-        canvasHeight = bytes.readUIntLE(start + 7, 3) + 1
+        declaresAlpha = Boolean(canvas.flags & 16)
+        canvasWidth = canvas.width
+        canvasHeight = canvas.height
         break
+      }
       case 'ALPH':
         if (width || alphaChunk || !declaresAlpha || size < 2 || (bytes[start] & 0xc0) || (bytes[start] & 3) > 1) throw invalid()
         alphaChunk = true
         break
-      case 'VP8 ':
-        if (width || size <= 10 || bytes[start] & 1 || bytes.readUIntBE(start + 3, 3) !== 0x9d012a) throw invalid()
-        width = bytes.readUInt16LE(start + 6) & 0x3fff
-        height = bytes.readUInt16LE(start + 8) & 0x3fff
-        break
-      case 'VP8L': {
-        if (width || alphaChunk || size <= 5 || bytes[start] !== 0x2f) throw invalid()
-        const bits = bytes.readUInt32LE(start+1)
-        if (bits >>> 29) throw invalid()
-        width = (bits & 0x3fff) + 1
-        height = ((bits >>> 14) & 0x3fff) + 1
-        lossless = true
-        losslessAlpha = Boolean(bits & (1 << 28))
+      case 'VP8 ': case 'VP8L': {
+        if (width || (type === 'VP8L' && alphaChunk)) throw invalid()
+        const frame = readWebpFrame(bytes, chunk, invalid)
+        width = frame.width
+        height = frame.height
+        if (type === 'VP8L') {
+          lossless = true
+          losslessAlpha = frame.losslessAlpha
+        }
         break
       }
     }
-    i = end
   }
   if (!width || !height || (extended && (width !== canvasWidth || height !== canvasHeight))) throw invalid()
   if (!(lossless ? losslessAlpha : alphaChunk)) throw new Error('图集没有 Alpha 透明通道')
@@ -296,10 +291,21 @@ export class LocalActionLibrary {
     return results.filter((item): item is LocalActionSummary => item !== undefined).sort((a,b) => a.name.localeCompare(b.name,'zh-CN'))
   }
 
+  async readPublicBytes(roleId: string, assetId: string) {
+    const id = publicActionLocalId(assetId)
+    const action = await this.metadata(roleId, id)
+    if (action.publicAssetId !== assetId || action.sourceRoleId !== roleId) return
+    return this.readActionBytes(action)
+  }
+
+  private async readActionBytes(action: LocalActionSummary) {
+    const bytes = await readRegular(join(this.dir,action.roleId,action.id,'sheet.webp'), SIZE_LIMIT)
+    if (inspectActionSheet(bytes,action.frameWidth,action.frameHeight) !== action.frameCount) throw new Error('图集帧数与已保存配置不一致')
+    return bytes
+  }
+
   async load(roleId: string, id: string): Promise<LocalActionVisual> {
     const action = await this.metadata(roleId,id)
-    const bytes = await readRegular(join(this.dir,roleId,id,'sheet.webp'), SIZE_LIMIT)
-    if (inspectActionSheet(bytes,action.frameWidth,action.frameHeight) !== action.frameCount) throw new Error('图集帧数与已保存配置不一致')
-    return { ...action, imageUrl: dataUrl(bytes) }
+    return { ...action, imageUrl: dataUrl(await this.readActionBytes(action)) }
   }
 }

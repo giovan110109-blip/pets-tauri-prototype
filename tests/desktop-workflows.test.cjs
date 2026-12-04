@@ -159,7 +159,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
     const code = ts.transpileModule(fs.readFileSync(path.join(root,'src',name+'.ts'),'utf8'),
       { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
     const localModule = {exports:{}}
-    vm.runInNewContext(code,{module:localModule,exports:localModule.exports,require:()=>({PRODUCTION_ORIGIN:'https://fixture.test'})})
+    vm.runInNewContext(code,{module:localModule,exports:localModule.exports,require:id=>id==='./quick-reminder-defaults'?compileHelper('quick-reminder-defaults'):({PRODUCTION_ORIGIN:'https://fixture.test'})})
     return localModule.exports
   }
   const { createTextMessageNudge, chatActionsForPoll, chatActionTimeLeft, createReceivedHeartQueue } = compileHelper('pet-chat')
@@ -326,7 +326,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   const conversationId = makeFriend(bid, '好友 B').conversationId
   const now = Date.now()
   const message = (id, kind, extra) => ({ id, conversationId, kind, sender: 'admin', createdAt: new Date(now).toISOString(), ...extra })
-  const incoming = (messages) => chatOptions.onPoll({messages, unread:false, serverTime:now})
+  const incoming = (messages) => chatOptions.onPoll({messages, unread:false, serverTime:now}, messages)
   incoming([message(aid, 'text')])
   assert.deepEqual(incomingActions, [['pet:incoming-text', 1]])
   listeners.emit('pet:incoming-action-result', pet.event(), 1, true)
@@ -335,7 +335,7 @@ test('desktop menu, local MCP and messaging on ' + platform, async (t) => {
   const bubble = windows.find((w) => w.name === 'bubble.html')
   incoming([message(bid, 'reminder', { preset: 'water' })])
   // Cursor-only hearts arrive through the same recent-heart lane after client authorization.
-  chatOptions.onPoll({ messages: [], recentHearts: [message(cid, 'heart')], unread: false, serverTime: now })
+  chatOptions.onPoll({ messages: [], recentHearts: [message(cid, 'heart')], unread: false, serverTime: now }, [])
   assert.equal(bubble.isVisible(), true)
   assert.deepEqual(incomingActions.at(-1), ['pet:incoming-heart', 2])
   const played = () => JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).accounts[aid].chatActions ?? []

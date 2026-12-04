@@ -7,7 +7,7 @@ const vm = require('node:vm')
 const ts = require('typescript')
 const source = fs.readFileSync(path.join(__dirname, '../src/quick-reminder-prefs.ts'), 'utf8')
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-const box = { exports: {}, require }
+const box = { exports: {}, require: id => id === './quick-reminder-defaults' ? require('../build/quick-reminder-defaults') : require(id) }
 vm.runInNewContext(code, box)
 const { createQuickReminderPrefs, defaultQuickReminders, validateQuickReminders } = box.exports
 

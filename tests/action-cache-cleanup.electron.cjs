@@ -43,6 +43,9 @@ app.whenReady().then(async()=>{
     }
     void 0
   `)
+  for (const module of ['local-actions-preview.js','local-actions-community.js','local-actions-reminders.js']) {
+    await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'ui',module),'utf8'))
+  }
   const js=fs.readFileSync(path.join(root,'ui','local-actions.js'),'utf8').replace(/void init\(\)\s*$/,'')
   await win.webContents.executeJavaScript(js+'\n;void 0;')
   const result=await win.webContents.executeJavaScript(`(async()=>{

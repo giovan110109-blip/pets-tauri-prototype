@@ -33,6 +33,7 @@ test('ordinary chat open always sends directory, retaining explicitly requested 
   }
   const context = vm.createContext({
     BrowserWindow, join, root: '/fixture', quitting: false, windowOptions: {},
+    lockLocalNavigation: require('../build/window-navigation').lockLocalNavigation,
     session: { getAccount: () => ({ id: 'test' }) },
     screen: { getDisplayMatching: () => ({ workArea: { width: 1000, height: 1000 } }) },
     pet: { getBounds() {} }, configureMacOverlay() {}, placeChat() {},

@@ -1,3 +1,7 @@
+import { createDesktopChatEffects } from './desktop-chat-effects'
+import { reusableActionBytes } from './public-action-cache'
+import { actionRoleMatch, matchesActionFrames } from './action-compatibility'
+import { lockLocalNavigation } from './window-navigation'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { callImageProvider, generateAiCharacter, listAiModels, packAiSheet, prepareCharacterPng, readAiConnection, readAiProvider, readAiRequest, readCharacterRequest, type AiProvider, type AiRequest } from './ai-studio'
@@ -11,7 +15,7 @@ import {
 } from 'electron'
 import { formatTime, getDueReminders, initialPersonalReminderRules, type Notice } from './schedule'
 import { MAX_LOCAL_REMINDER_RULES, REMINDER_MOTIONS, readReminderConfig, readReminderRules, type ReminderConfig, type ReminderRule } from './reminder-config'
-import { chatPresets, createPetChat, isChatMessageId, isGroupChatId, chatActionsForPoll, createTextMessageNudge, createReceivedHeartQueue, chatActionTimeLeft, type ChatMessage, type ChatSend } from './pet-chat'
+import { chatPresets, createPetChat, isChatMessageId, isGroupChatId, chatActionsForPoll, chatActionTimeLeft, type ChatMessage, type ChatSend } from './pet-chat'
 import type { PetMotion } from './preload'
 import { AuthError, createAccountSession } from './account-session'
 import { DEFAULT_ROLE, ROLE_MOTIONS, type RoleVisual } from './roles'
@@ -116,6 +120,17 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let lastPublicWarm: { role: RoleVisual; owner: string; at: number } | undefined
   const randomScope = (visual: RoleVisual) => ({ id: visual.id, frameWidth: visual.cellWidth ?? 192, frameHeight: visual.cellHeight ?? 208 })
 
+  async function publicActionBuffers(target: RoleVisual, entry: Awaited<ReturnType<typeof publicAssets.manifest>>) {
+    const file = entry.files.find((item) => item.name === 'sheet.webp')
+    const buffers = new Map<string, Buffer>()
+    if (file && actionRoleMatch(entry.roleId, target.id) === 'match') {
+      const bytes = await reusableActionBytes(file, () => actions.readPublicBytes(target.id, entry.id),
+        () => randomPublicActions.readCachedBytes(randomScope(target), entry.id, file))
+      if (bytes) buffers.set(file.name, bytes)
+    }
+    return buffers
+  }
+
   function warmRandomActions() {
     const selected = role, owner = session.getAccount()?.id
     if (!owner || !rolePainted || quitting || publicWarm || pet.isDestroyed() || !pet.isVisible()) return
@@ -123,7 +138,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
         Date.now() - lastPublicWarm.at < 5 * 60_000) return
     lastPublicWarm = { role: selected, owner, at: Date.now() }
     publicWarm = randomPublicActions.refresh(randomScope(selected), () =>
-      selected === role && owner === session.getAccount()?.id && !quitting).catch(() => {})
+      selected === role && owner === session.getAccount()?.id && !quitting, (id) => actions.readPublicBytes(selected.id, id)).catch(() => {})
       .finally(() => {
         publicWarm = undefined
         if (selected !== role || owner !== session.getAccount()?.id) warmRandomActions()
@@ -144,7 +159,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return result
   }
   async function belongsToRole(item: LocalActionSummary, roleId: string) {
-    return !item.publicAssetId || (item.sourceRoleId ?? await readActionSource(item.publicAssetId)) === roleId
+    return !item.publicAssetId || actionRoleMatch(item.sourceRoleId ?? await readActionSource(item.publicAssetId), roleId) === 'match'
   }
   async function roleActionsList(roleId: string) {
     const items = await actions.list(roleId)
@@ -264,8 +279,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   configureMacOverlay(pet)
   configureMacOverlay(bubble, 1)
   for (const window of [pet, bubble]) {
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
   }
 
   const workArea = screen.getPrimaryDisplay().workArea
@@ -362,11 +376,15 @@ function start(origin: string, lifecycle: PetLifecycle) {
   })
   const desktopFeedback = createUpdateWindow(() => pet.isDestroyed() ? undefined : pet.getBounds(), true)
   let petCanShowIncomingActions = false
-  const textNudge = createTextMessageNudge()
-  const receivedHearts = createReceivedHeartQueue()
-  const receivedConfirmations = createReceivedHeartQueue()
-  let incomingAttempt = 0
-  let incomingAction: { attempt: number; heartId?: string; confirmationId?: string; timer: ReturnType<typeof setTimeout>; started: boolean } | undefined
+  const incoming = createDesktopChatEffects({
+    send(attempt, effect) {
+      if (effect.kind === 'heart') pet.webContents.send('pet:incoming-heart', attempt, effect.id)
+      else if (effect.kind === 'confirmation') pet.webContents.send('pet:incoming-confirmation', attempt, effect.id)
+      else pet.webContents.send('pet:incoming-text', attempt)
+    },
+    record: recordChatAction,
+    finished: showNext,
+  })
   const chat = createPetChat({
     origin,
     cache: chatCache,
@@ -382,13 +400,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
     onDirectoryChanged: () => {
       if (chatWindow?.isVisible()) chatWindow.webContents.send('pet:chat-directory-changed')
     },
-    onPoll: (data) => {
+    onPoll: (data, displayMessages) => {
       if (data.notificationFloor !== undefined) socialNotificationFloor = data.notificationFloor
-      textNudge.receive(data)
+      incoming.receiveText(data)
       if (chatWindow?.isVisible()) {
-        const displayed = new Map(data.messages.map((row) => [row.id, row]))
-        for (const row of data.sync?.messages ?? []) displayed.set(row.id, row)
-        if (displayed.size) chatWindow.webContents.send('pet:chat-messages', [...displayed.values()])
+        if (displayMessages.length) chatWindow.webContents.send('pet:chat-messages', displayMessages)
         if (data.sync?.reset) chatWindow.webContents.send('pet:chat-sync-reset')
         if (data.conversations || data.incomingRequests) {
           chatWindow.webContents.send('pet:chat-conversations', data.conversations ?? [], data.incomingRequests ?? [])
@@ -398,14 +414,14 @@ function start(origin: string, lifecycle: PetLifecycle) {
       if (confirmations.length && chatWindow?.isVisible()) chatWindow.webContents.send('pet:chat-confirmations', confirmations)
       const quietConfirmations: string[] = []
       let mayAnimateConfirmation = petCanShowIncomingActions && pet.isVisible() && !pet.webContents.isLoadingMainFrame() &&
-        !drag && !typing && !active && !incomingAction && !receivedHearts.next()
+        !drag && !typing && !active && !incoming.busy() && !incoming.hasHeart()
       for (const row of confirmations) {
         if (row.sender !== 'pet' || row.kind !== 'reminder' || !row.confirmedAt || state.chatActions?.includes(row.id)) continue
         const remaining = chatActionTimeLeft(row.confirmedAt, data.serverTime)
         if (remaining <= 0 || (data.notificationFloor !== undefined && Date.parse(row.confirmedAt) <= data.notificationFloor)) continue
         // 忙碌、隐藏或同批多条时只更新卡片，不留一串待播动作。
         if (mayAnimateConfirmation) {
-          receivedConfirmations.enqueue(row.id, Date.now() + Math.min(remaining, 1_600))
+          incoming.enqueueConfirmation(row.id, remaining)
           mayAnimateConfirmation = false
         } else quietConfirmations.push(row.id)
       }
@@ -453,8 +469,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     visitorWindow = window
     configureMacOverlay(window, 0)
     window.setIgnoreMouseEvents(true)
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     window.webContents.once('did-finish-load', () => {
       if (visitorWindow !== window || !pet.isVisible() || quitting) { if (visitorWindow === window) closeVisitor(); return }
       window.webContents.send('pet:social-visit', { id: item.id, roleId: item.roleId, roleFrame: item.roleFrame, visitArt, phase, targetX, targetY })
@@ -532,11 +547,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     void refreshActions()
     lastCheck = accountReminderSince = Date.now()
     queue.length = 0
-    clearTimeout(incomingAction?.timer)
-    incomingAction = undefined
-    receivedHearts.clear()
-    receivedConfirmations.clear()
-    textNudge.clear()
+    incoming.reset()
     active = undefined
     drag = undefined
     clearTimeout(dismissTimer)
@@ -562,8 +573,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     rolePicker = window
     configureMacOverlay(window)
     placeChat(window)
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     window.once('ready-to-show', () => window.show())
     const cancelConfirmation = () => confirmations.get(window)?.finish(false)
     window.webContents.on('did-start-loading', cancelConfirmation)
@@ -655,8 +665,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     actionsTarget = target
     configureMacOverlay(window)
     placeChat(window)
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     window.once('ready-to-show', () => window.show())
     window.on('closed', () => {
       if (actionsWindow === window) {
@@ -695,8 +704,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     aiStudioWindow = window
     aiStudioOwner = owner
     aiStudioInitialRole = (owner ? actionsTarget?.id : undefined) ?? role.id
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     const cancelConfirmation = () => confirmations.get(window)?.finish(false)
     window.webContents.on('did-start-loading', cancelConfirmation)
     window.webContents.on('render-process-gone', cancelConfirmation)
@@ -758,8 +766,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     reminderWindow = { window, accountId: owner }
     configureMacOverlay(window)
     placeChat(window)
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     window.once('ready-to-show', () => window.show())
     window.on('closed', () => { if (reminderWindow?.window === window) reminderWindow = undefined })
     void window.loadFile(join(root, 'ui', 'personal-reminders.html')).catch(() => window.destroy())
@@ -824,8 +831,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     profileWindow = window
     configureMacOverlay(window)
     placeChat(window)
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     window.once('ready-to-show', () => window.show())
     window.on('closed', () => { if (profileWindow === window) profileWindow = undefined })
     void window.loadFile(join(root, 'ui', 'profile.html')).catch(() => window.destroy())
@@ -853,8 +859,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     accountWindow = window
     configureMacOverlay(window)
     placeChat(window)
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     window.once('ready-to-show', () => window.show())
     window.on('closed', () => {
       if (accountWindow === window) {
@@ -897,7 +902,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (message.kind === 'reminder' && message.confirmedAt) return
     const expiresAt = Date.now() + chatActionTimeLeft(message.createdAt, serverTime)
     if (message.kind === 'heart') {
-      receivedHearts.enqueue(message.id, expiresAt)
+      incoming.enqueueHeart(message.id, expiresAt)
     } else {
       const preset = message.preset && Object.hasOwn(chatPresets, message.preset) ? message.preset : undefined
       const knock = message.interaction === 'knock'
@@ -955,9 +960,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
       if (ref?.assetId) {
         try {
           const item = await publicAssets.manifest(ref.assetId, 'action')
-          if (item.roleId !== selected.id || item.frameWidth !== (selected.cellWidth ?? 192) || item.frameHeight !== (selected.cellHeight ?? 208) ||
-              !item.frameCount || !item.frameMs) return
-          const data = (await publicAssets.download(item)).get('sheet.webp')
+          if (actionRoleMatch(item.roleId, selected.id) !== 'match' || !matchesActionFrames(item, selected)) return
+          const data = (await publicAssets.download(item, await publicActionBuffers(selected, item))).get('sheet.webp')
           if (!data || inspectActionSheet(data, item.frameWidth, item.frameHeight) !== item.frameCount) return
           return { roleId: selected.id, imageUrl: 'data:image/webp;base64,' + data.toString('base64'),
             frameWidth: item.frameWidth, frameHeight: item.frameHeight,
@@ -1001,8 +1005,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       })
       configureMacOverlay(window, 1)
       window.setIgnoreMouseEvents(true)
-      window.webContents.on('will-navigate', event => event.preventDefault())
-      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      lockLocalNavigation(window.webContents)
       const ready = window.loadFile(join(root, 'ui', 'feedback-window.html'))
       const entry = desktopToast = { window, ready }
       window.once('closed', () => {
@@ -1028,28 +1031,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
 
   function showIncomingAction() {
     if (!petCanShowIncomingActions || pet.isDestroyed() || !pet.isVisible() || drag || pet.webContents.isLoadingMainFrame()) return
-    const heartId = receivedHearts.next()
-    const confirmationId = !heartId && !typing ? receivedConfirmations.next() : undefined
-    if (!heartId && !confirmationId && (typing || !textNudge.ready())) return
-    const attempt = ++incomingAttempt
-    const timer = setTimeout(() => {
-      if (incomingAction?.attempt !== attempt) return
-      const { started } = incomingAction
-      incomingAction = undefined
-      if (!started && confirmationId) {
-        receivedConfirmations.remove(confirmationId)
-        recordChatAction(confirmationId)
-      }
-      if (started) showNext()
-    }, 1_600)
-    incomingAction = { attempt, heartId, confirmationId, timer, started: false }
-    if (heartId) pet.webContents.send('pet:incoming-heart', attempt, heartId)
-    else if (confirmationId) pet.webContents.send('pet:incoming-confirmation', attempt, confirmationId)
-    else pet.webContents.send('pet:incoming-text', attempt)
+    incoming.tryStart(typing)
   }
 
   function showNext() {
-    if (quitting || incomingAction) return
+    if (quitting || incoming.busy()) return
     // 气泡可以继续停留。角色空出后由渲染层确认并播放下一条消息动作。
     if (!bubbleLoaded || active) { showIncomingAction(); return }
     const now = Date.now()
@@ -1162,8 +1148,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     chatWindow = window
     configureMacOverlay(window)
     placeChat(window)
-    window.webContents.on('will-navigate', (event) => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(window.webContents)
     window.once('ready-to-show', () => {
       window.show()
       chat.refresh(10_000)
@@ -1186,29 +1171,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
 
   function canPlayIdleAction() {
     return !quitting && !active && !drag && !typing && !queuedLocalAction &&
-      !incomingAction && !pet.isDestroyed() && pet.isVisible()
+      !incoming.busy() && !pet.isDestroyed() && pet.isVisible()
   }
 
   ipcMain.on('pet:incoming-action-result', (event, attempt: unknown, started: unknown) => {
-    const action = incomingAction
-    if (!fromWindow(event, pet) || !action || action.attempt !== attempt || action.started || typeof started !== 'boolean') return
-    if (!started) {
-      clearTimeout(action.timer)
-      incomingAction = undefined
-      if (action.confirmationId) {
-        receivedConfirmations.remove(action.confirmationId)
-        recordChatAction(action.confirmationId)
-      }
-      return
-    }
-    action.started = true
-    if (action.heartId) {
-      receivedHearts.remove(action.heartId)
-      recordChatAction(action.heartId)
-    } else if (action.confirmationId) {
-      receivedConfirmations.remove(action.confirmationId)
-      recordChatAction(action.confirmationId)
-    } else textNudge.started()
+    if (fromWindow(event, pet)) incoming.rendererResult(attempt, started)
   })
   ipcMain.on('pet:incoming-action-ready', (event) => {
     if (fromWindow(event, pet)) showNext()
@@ -1313,8 +1280,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       show: false, skipTaskbar: true,
       webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
     })
-    worker.webContents.on('will-navigate', (navigation) => navigation.preventDefault())
-    worker.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    lockLocalNavigation(worker.webContents)
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const deadline = new Promise<never>((_, reject) => {
@@ -1867,9 +1833,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
         const assetId = ids.shift()!
         try {
           const asset = await publicAssets.manifest(assetId, 'action')
-          if (asset.roleId === target.id) {
-            const downloadable = asset.frameWidth === (target.cellWidth ?? 192) &&
-              asset.frameHeight === (target.cellHeight ?? 208) && Boolean(asset.frameCount && asset.frameMs)
+          if (actionRoleMatch(asset.roleId, target.id) === 'match') {
+            const downloadable = matchesActionFrames(asset, target)
             result.push({ id: assetId, name: asset.name, downloadable })
           } else {
             result.push({ id: assetId, unavailable: true })
@@ -1909,7 +1874,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     if (!visible()) throw new Error('请先在桌面启用并显示这个角色')
     const ready = () => {
       if (token !== assemblyContext(event, id).token || !visible()) throw new Error('角色已切换或隐藏，未试播')
-      if (active || incomingAction || drag || typing || queuedLocalAction) throw new Error('桌宠正忙，请稍后再试')
+      if (active || incoming.busy() || drag || typing || queuedLocalAction) throw new Error('桌宠正忙，请稍后再试')
     }
     ready()
     if (typeof actionId === 'string' && STANDARD_REMINDER_IDS.has(actionId)) {
@@ -1935,19 +1900,14 @@ function start(origin: string, lifecycle: PetLifecycle) {
     }
   })
   async function cachePublicAction(target: RoleVisual, entry: Awaited<ReturnType<typeof publicAssets.manifest>>, justPublished = false) {
-    if (entry.roleId !== target.id && !(justPublished && entry.roleId === 'unbound' && roleAssemblyKey(target.id) === 'local-custom'))
+    const match = actionRoleMatch(entry.roleId, target.id)
+    if (match !== 'match' && !(justPublished && match === 'unbound' && roleAssemblyKey(target.id) === 'local-custom'))
       throw new Error('该动作未绑定到当前角色，请选择对应的角色。')
-    if (entry.frameWidth !== (target.cellWidth ?? 192) || entry.frameHeight !== (target.cellHeight ?? 208) ||
-        !entry.frameCount || !entry.frameMs) throw new Error('该动作帧尺寸与当前角色不兼容')
+    if (!matchesActionFrames(entry, target)) throw new Error('该动作帧尺寸与当前角色不兼容')
     const id = publicActionLocalId(entry.id)
     const found = (await actions.list(target.id)).find((action) => action.id === id)
-    const buffers = new Map<string, Buffer>()
-    if (found?.publicAssetId === entry.id && found.sourceRoleId === target.id) {
-      const local = await loadRoleAction(target.id, id)
-      if (local && (!entry.version || entry.version === found.cacheVersion)) return found
-      if (local) buffers.set('sheet.webp', Buffer.from(local.imageUrl.slice('data:image/webp;base64,'.length),'base64'))
-    }
-    const data = await publicAssets.download(entry,buffers)
+    const buffers = await publicActionBuffers(target, entry)
+    const data = await publicAssets.download(entry, buffers)
     const bytes = data.get('sheet.webp')!
     const alreadyHadLocal = Boolean(found)
     return actions.installPublic({
@@ -1966,12 +1926,13 @@ function start(origin: string, lifecycle: PetLifecycle) {
     return { ...page, items: page.items.map((item) => {
       const localId = publicActionLocalId(item.id)
       const stored = cache.get(localId)
+      const match = actionRoleMatch(item.roleId, target.id)
       const cacheState = stored ? (item.version && item.version !== stored.cacheVersion ? 'outdated' : 'offline')
         : 'missing'
       return { ...item, cachedId: stored ? localId : undefined,
         cacheState, cacheBytes:stored?.cacheBytes, cacheRemovable:stored?.cacheDownloaded === true,
-        compatible: item.roleId === target.id && item.frameWidth === (target.cellWidth ?? 192) && item.frameHeight === (target.cellHeight ?? 208),
-        ...(item.roleId !== target.id ? { incompatibility: item.roleId === 'unbound' ? '未绑定角色' : '其他角色' } : {}) }
+        compatible: match === 'match' && matchesActionFrames(item, target),
+        ...(match !== 'match' ? { incompatibility: match === 'unbound' ? '未绑定角色' : '其他角色' } : {}) }
     }) }
   })
   ipcMain.handle('pet:actions-cloud-install', async (event, id: unknown) => {
@@ -2835,8 +2796,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       webPreferences:{preload:join(__dirname,'mcp-settings-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false},
     })
     mcpSettings = window
-    window.webContents.on('will-navigate',event => event.preventDefault())
-    window.webContents.setWindowOpenHandler(() => ({action:'deny'}))
+    lockLocalNavigation(window.webContents)
     window.once('ready-to-show',() => { window.show(); window.focus() })
     window.on('closed',() => { if (mcpSettings === window) mcpSettings = undefined })
     void window.loadFile(join(root,'ui','mcp-settings.html')).catch(() => window.destroy())
@@ -2887,11 +2847,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     chatSleeping = true
     closeVisitor()
     chat.pause()
-    textNudge.clear()
-    receivedHearts.clear()
-    receivedConfirmations.clear()
-    clearTimeout(incomingAction?.timer)
-    incomingAction = undefined
+    incoming.reset()
     for (let i = queue.length - 1; i >= 0; i--) if (queue[i].fromChat) queue.splice(i, 1)
     if (drag?.notice?.fromChat) drag.notice = undefined
     if (active?.fromChat) dismiss()
@@ -2923,10 +2879,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
     syncDesktopMcp()
     lifecycle.stop('quit')
     closeVisitor()
-    clearTimeout(incomingAction?.timer)
-    incomingAction = undefined
-    receivedHearts.clear()
-    receivedConfirmations.clear()
+    incoming.reset()
     officialScope.abort()
     roleCheck?.finish(false)
     if (!pet.isDestroyed()) {

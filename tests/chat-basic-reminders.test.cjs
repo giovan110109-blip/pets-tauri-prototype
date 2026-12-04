@@ -9,6 +9,7 @@ function boot(catalog, modern = true, canPost = true) {
   const nodes = {'#preset-limited': {}}
   const messages = []
   const ctx = {
+    petQuickReminderPresets: require('../build/quick-reminder-defaults').QUICK_REMINDER_PRESETS,
     roleReminderCatalog: catalog, friends:{ roleReminderVersion:modern ? 2 : 0, personalReminderVersion:canPost ? 1 : 0 },
     selected:{conversationId:'friend'}, canSend:()=>true, isGroup:()=>false, mode:undefined, sending:false, quickReminders:{hidden:false},
     roleReminderLoading:false, roleReminderFailed:!catalog,

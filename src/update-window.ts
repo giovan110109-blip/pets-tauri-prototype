@@ -1,3 +1,4 @@
+import { lockLocalNavigation } from './window-navigation'
 import { join } from 'node:path'
 import { BrowserWindow, ipcMain, screen, type IpcMainEvent, type Rectangle } from 'electron'
 
@@ -52,8 +53,7 @@ export function createUpdateWindow(anchor: () => Rectangle | undefined, feedback
         title: feedback ? '醒酒器桌宠' : '醒酒器桌宠更新', icon: join(__dirname, '..', 'assets', 'icon.png'),
         webPreferences: { preload: join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false },
       })
-      window.webContents.on('will-navigate', (event) => event.preventDefault())
-      window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      lockLocalNavigation(window.webContents)
       return new Promise<boolean>((resolve) => {
         const entry = {
           window, wantsFocus: focusNow, loaded: false, question: prompt.type === 'question',

@@ -1,3 +1,4 @@
+import { QUICK_REMINDER_PRESETS, type QuickReminderPresetId } from './quick-reminder-defaults'
 import { PRODUCTION_ORIGIN } from './backend-config'
 import { isRoleReminderId, readRoleOptions, validateRolePreferenceItems, type RolePreferences, type RolePreferenceItem } from './role-action-assembly'
 import { createPetChatPush } from './pet-chat-push'
@@ -12,15 +13,11 @@ export function chatActionTimeLeft(createdAt: string, serverTime: number) {
   return Number.isFinite(age) && age >= -6_000 ? CHAT_ACTION_WINDOW_MS - Math.max(0, age) : 0
 }
 
-export const chatPresets = {
-  water: '喝水啦',
-  stretch: '起来动一动啦',
-  'look-away': '休息一下眼睛',
-  lunch: '去吃饭啦',
-  'end-of-day': '准备下班啦',
-}
+export type ChatPreset = QuickReminderPresetId
+export const chatPresets = Object.fromEntries(
+  QUICK_REMINDER_PRESETS.map(([id, , text]) => [id, text])
+) as Record<ChatPreset, string>
 
-export type ChatPreset = keyof typeof chatPresets
 export type ChatMessage = {
   id: string
   senderId?: string
@@ -159,7 +156,7 @@ export function createPetChat(options: {
   getToken: () => string | undefined
   verifyAccess: () => Promise<void>
   isOpen: () => boolean
-  onPoll: (result: ChatPoll) => void
+  onPoll: (result: ChatPoll, displayMessages: ChatMessage[]) => void
   onHistoryActions?: (messages: ChatMessage[], serverTime: number) => void
   onDirectoryChanged?: () => void
   onUnread: (unread: boolean) => void
@@ -455,7 +452,8 @@ export function createPetChat(options: {
       }
       const rows = new Map(data.messages.map((row) => [row.id, row]))
       for (const row of data.sync?.messages ?? []) rows.set(row.id, row)
-      rememberMessages([...rows.values()], true)
+      const displayMessages = [...rows.values()]
+      rememberMessages(displayMessages, true)
       rememberConfirmations(data.recentConfirmations ?? [])
       options.onUnread(data.unread)
       // 其他设备确认送达后，爱心仍可能只存在于增量消息里。只处理当前可互动私聊，
@@ -465,7 +463,7 @@ export function createPetChat(options: {
         shouldPlayChatAction(row, data.serverTime)) : []
       options.onPoll(cursorHearts.length ? {
         ...data, notificationFloor, recentHearts: [...(data.recentHearts ?? []), ...cursorHearts],
-      } : { ...data, notificationFloor })
+      } : { ...data, notificationFloor }, displayMessages)
       const groups = new Map<string, string[]>()
       for (const message of data.messages) {
         const key = message.conversationId ?? ''

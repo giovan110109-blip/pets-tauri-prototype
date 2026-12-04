@@ -8,3 +8,7 @@ import '@awesome.me/webawesome/dist/components/dialog/dialog.js'
 import '@awesome.me/webawesome/dist/components/callout/callout.js'
 import '@awesome.me/webawesome/dist/components/toast/toast.js'
 import './feedback.js'
+
+import { QUICK_REMINDER_PRESETS } from '../src/quick-reminder-defaults.ts'
+
+globalThis.petQuickReminderPresets = QUICK_REMINDER_PRESETS

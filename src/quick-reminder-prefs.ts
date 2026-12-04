@@ -1,3 +1,4 @@
+import { QUICK_REMINDER_PRESETS } from './quick-reminder-defaults'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -5,21 +6,14 @@ import { join } from 'node:path'
 export const QUICK_REMINDER_LIMIT = 24
 const FILE_LIMIT = 48 * 1024
 export type QuickReminderPref = { id: string; title: string; text: string; enabled: boolean }
-const defaults = [
-  ['water', '喝水', '喝水啦'],
-  ['stretch', '伸展', '起来动一动啦'],
-  ['look-away', '休息眼睛', '休息一下眼睛'],
-  ['lunch', '吃饭', '去吃饭啦'],
-  ['end-of-day', '下班', '准备下班啦'],
-]
-const builtinIds = new Set(defaults.map(([id]) => id))
+const builtinIds = new Set<string>(QUICK_REMINDER_PRESETS.map(([id]) => id))
 const customId = /^custom-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/
 const plainText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.trim().length > 0 && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value)
 export const isPersonalReminderText = (value: unknown): value is string => plainText(value, 100)
 
 export function defaultQuickReminders(): QuickReminderPref[] {
-  return defaults.map(([id, title, text]) => ({ id, title, text, enabled: true }))
+  return QUICK_REMINDER_PRESETS.map(([id, title, text]) => ({ id, title, text, enabled: true }))
 }
 
 export function validateQuickReminders(input: unknown): QuickReminderPref[] | undefined {

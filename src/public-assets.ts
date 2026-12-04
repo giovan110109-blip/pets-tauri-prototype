@@ -1,3 +1,4 @@
+import { readBoundedResponse } from './bounded-response'
 import { createHash } from 'node:crypto'
 import { ROLE_ID, SHEET_NAME } from './roles'
 
@@ -38,24 +39,9 @@ function detail(value: unknown): PublicDetail {
   return row
 }
 
-async function readBounded(response: Response, max: number) {
-  if (!response.body || Number(response.headers.get('Content-Length')) > max) {
-    await response.body?.cancel()
-    throw new Error('素材文件超过大小限制')
-  }
-  const reader = response.body.getReader()
-  const chunks: Buffer[] = []
-  let bytes = 0
-  try {
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) break
-      bytes += next.value.byteLength
-      if (bytes > max) { await reader.cancel(); throw new Error('素材文件超过大小限制') }
-      chunks.push(Buffer.from(next.value))
-    }
-    return Buffer.concat(chunks, bytes)
-  } finally { reader.releaseLock() }
+function readBounded(response: Response, max: number) {
+  const message = '素材文件超过大小限制'
+  return readBoundedResponse(response, max, { unavailable: message, tooLarge: message })
 }
 
 export function createPublicAssets(origin: string, request: typeof fetch = (...args) => fetch(...args)) {

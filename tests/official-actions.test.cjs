@@ -16,7 +16,7 @@ test('official reminder animation resolves only for the active role and a verifi
   const ref = { id, roleKey: 'jingjing', manifestPath: base + '/manifest' }
   const calls = []
   let corrupt = false
-  vm.runInNewContext(js, { exports, require, Buffer, AbortSignal, Response,
+  vm.runInNewContext(js, { exports, require: id => id === './bounded-response' ? require('../build/bounded-response') : require(id), Buffer, AbortSignal, Response,
     fetch: async (url, opts) => {
       calls.push([url, opts.method, opts.body ? JSON.parse(opts.body) : undefined])
       assert.equal(opts.headers.Authorization, 'Bearer fixture-token')

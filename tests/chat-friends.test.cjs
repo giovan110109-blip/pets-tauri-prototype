@@ -9,7 +9,7 @@ function load(fetch) {
   const text = fs.readFileSync(path.join(__dirname, '..', 'src', 'pet-chat.ts'), 'utf8')
   const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, require: () => ({ PRODUCTION_ORIGIN: 'https://fixture.test' }),
+  vm.runInNewContext(code, { module, exports: module.exports, require: id => id === './quick-reminder-defaults' ? require('../build/quick-reminder-defaults') : ({ PRODUCTION_ORIGIN: 'https://fixture.test' }),
     fetch, AbortController, AbortSignal, URL, URLSearchParams, setTimeout, clearTimeout })
   return module.exports
 }

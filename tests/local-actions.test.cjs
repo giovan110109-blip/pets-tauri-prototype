@@ -25,6 +25,38 @@ test('inspects target dimensions, frame count and required transparency', () => 
   assert.throws(() => inspectActionSheet(animated,192,208),/动态 WebP/)
 })
 
+test('shared WebP headers preserve separate role and single-action import rules', () => {
+  const { readWebpDimensions } = require('../build/role-library.js')
+  for (const sheet of [alpha, lossyAlpha]) {
+    assert.deepEqual(readWebpDimensions(sheet), { width: 1536, height: 208 })
+    assert.equal(inspectActionSheet(sheet, 192, 208), 8)
+  }
+  assert.deepEqual(readWebpDimensions(opaque), { width: 192, height: 208 })
+  assert.throws(() => inspectActionSheet(opaque, 192, 208), /透明通道/)
+
+  const reserved = Buffer.from(lossyAlpha)
+  reserved[21] = 1
+  assert.deepEqual(readWebpDimensions(reserved), { width: 1536, height: 208 })
+  assert.throws(() => inspectActionSheet(reserved, 192, 208), /文件已损坏/)
+
+  const animated = Buffer.from(lossyAlpha)
+  animated[20] |= 2
+  assert.throws(() => readWebpDimensions(animated), /素材损坏/)
+  assert.throws(() => inspectActionSheet(animated, 192, 208), /而不是动态 WebP/)
+
+  const mismatchedCanvas = Buffer.from(lossyAlpha)
+  mismatchedCanvas[24] ^= 1
+  const outOfBoundsChunk = Buffer.from(alpha)
+  outOfBoundsChunk.writeUInt32LE(0xffffffff, 16)
+  // RIFF length is correct, but the odd VP8L payload has no padding byte.
+  const missingPadding = Buffer.from(opaque.subarray(0, -1))
+  missingPadding.writeUInt32LE(missingPadding.length - 8, 4)
+  for (const invalid of [mismatchedCanvas, outOfBoundsChunk, missingPadding]) {
+    assert.throws(() => readWebpDimensions(invalid), /素材损坏/)
+    assert.throws(() => inspectActionSheet(invalid, 192, 208), /文件已损坏/)
+  }
+})
+
 test('copies source and isolates actions per role; restarts leave valid action available', async (t) => {
   const dir = await mkdtemp(join(tmpdir(),'pets-action-'))
   t.after(() => rm(dir,{force:true,recursive:true}))
@@ -213,4 +245,39 @@ test('explicit cache cleanup only removes a confirmed downloaded action; own imp
   await assert.rejects(library.clearPublicCache(jingjing.id,download,lossyAlpha.length,()=>false),/已切换/)
   await library.clearPublicCache(jingjing.id,download,lossyAlpha.length,()=>true)
   assert.deepEqual((await library.list(jingjing.id)).map(x=>x.id),[b.id])
+})
+
+test('manual, prewarmed and on-demand reads reuse only matching WebP bytes', async t => {
+  const { createHash } = require('node:crypto')
+  const { createPublicAssets } = require('../build/public-assets')
+  const { RandomPublicActions } = require('../build/random-public-actions')
+  const { reusableActionBytes } = require('../build/public-action-cache')
+  const dir = await mkdtemp(join(tmpdir(), 'pets-cross-cache-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const id = 'e'.repeat(24)
+  const file = { name: 'sheet.webp', path: '/uploads/pet-community-' + id + '-0.webp',
+    bytes: alpha.length, sha256: createHash('sha256').update(alpha).digest('hex') }
+  const entry = { id, kind: 'action', roleId: 'jingjing', name: '小动作', frameWidth: 192,
+    frameHeight: 208, frameCount: 8, frameMs: 90, files: [file] }
+  let network = 0
+  const client = createPublicAssets('https://fixture.test', async () => {
+    network++; return new Response(alpha)
+  })
+  const warm = new RandomPublicActions(dir, { ...client, list: async () => ({ items: [entry] }), manifest: async () => entry })
+  const manual = new LocalActionLibrary(dir)
+  const { publicActionLocalId } = require('../build/public-assets')
+  await manual.installPublic({ ...entry, id: publicActionLocalId(id), publicAssetId: id, sourceRoleId: entry.roleId }, alpha)
+  await warm.refresh(jingjing, () => true, assetId => manual.readPublicBytes(jingjing.id, assetId))
+  assert.equal(network, 0, 'prewarming can reuse the manual copy')
+  const readWarm = () => warm.readCachedBytes(jingjing, id, file)
+  assert.equal(await warm.readCachedBytes(chibi, id, file), undefined)
+  assert.equal(await warm.readCachedBytes(jingjing, id, { ...file, sha256: '0'.repeat(64) }), undefined)
+  const bytes = await reusableActionBytes(file, async () => Buffer.alloc(file.bytes), readWarm)
+  assert.deepEqual(bytes, alpha, 'on-demand read ignores a corrupted manual copy and tries the prewarmed copy')
+  await client.download(entry, new Map([[file.name, bytes]]))
+  assert.equal(network, 0)
+  await writeFile(join(dir, jingjing.id, id + '-' + file.sha256 + '.webp'), Buffer.alloc(file.bytes))
+  assert.equal(await readWarm(), undefined)
+  await client.download(entry)
+  assert.equal(network, 1, 'download remains the fallback after both copies fail verification')
 })

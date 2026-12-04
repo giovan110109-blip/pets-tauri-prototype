@@ -10,7 +10,7 @@ function loadSource(name, substitutions = {}, globals = {}) {
   const source = fs.readFileSync(path.join(__dirname, '..', 'src', name + '.ts'), 'utf8')
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   const module = { exports: {} }
-  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (['./backend-config', './pet-chat-push', './role-action-assembly'].includes(id) ? loadSource(id.slice(2), {}, globals) : require(id)),
+  vm.runInNewContext(code, { module, exports: module.exports, require: (id) => substitutions[id] ?? (['./backend-config', './pet-chat-push', './role-action-assembly', './quick-reminder-defaults'].includes(id) ? loadSource(id.slice(2), {}, globals) : require(id)),
     process, Buffer, URL, FormData, Blob, AbortController, AbortSignal, setTimeout, clearTimeout, console, ...globals })
   return module.exports
 }

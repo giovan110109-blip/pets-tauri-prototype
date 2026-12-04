@@ -1,3 +1,5 @@
+import { reusableActionBytes } from './public-action-cache'
+import { actionRoleMatch, matchesActionFrames } from './action-compatibility'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -16,9 +18,9 @@ const MAX_PAGES = 100
 const isInt = (n: unknown, min: number, max: number): n is number =>
   typeof n === 'number' && Number.isSafeInteger(n) && min <= n && n <= max
 const validSummary = (r: PublicSummary | undefined, role: Scope) => r?.kind === 'action' && typeof r.id === 'string' &&
-  ID.test(r.id) && r.roleId === role.id && r.frameWidth === role.frameWidth && r.frameHeight === role.frameHeight &&
-  typeof r.name === 'string' && r.name.length > 0 && r.name.length <= 30 &&
-  isInt(r.frameCount, 1, 60) && isInt(r.frameMs, 40, 1000)
+  ID.test(r.id) && actionRoleMatch(r.roleId, role.id) === 'match' &&
+  matchesActionFrames(r, { id: role.id, cellWidth: role.frameWidth, cellHeight: role.frameHeight }) &&
+  typeof r.name === 'string' && r.name.length > 0 && r.name.length <= 30
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex')
 
 export class RandomPublicActions {
@@ -62,6 +64,12 @@ export class RandomPublicActions {
     return bytes
   }
 
+  async readCachedBytes(role: Scope, assetId: string, file: { bytes: number; sha256: string }) {
+    const row = (await this.index(role)).items.find((item) =>
+      item.id === assetId && item.bytes === file.bytes && item.sha256 === file.sha256)
+    return row && this.bytes(role, row).catch(() => undefined)
+  }
+
   async load(role: Scope, assetId: string): Promise<LocalActionVisual | undefined> {
     const row = (await this.index(role)).items.find((item) => item.id === assetId)
     if (!row) return
@@ -76,7 +84,7 @@ export class RandomPublicActions {
       publicAssetId: id, sourceRoleId: roleId, imageUrl: 'data:image/webp;base64,' + bytes.toString('base64') }
   }
 
-  async refresh(role: Scope, stillCurrent: () => boolean) {
+  async refresh(role: Scope, stillCurrent: () => boolean, readManual?: (assetId: string) => Promise<Buffer | undefined>) {
     const catalog = new Map<string, PublicSummary>()
     const seen = new Set<string>()
     let before: string | undefined
@@ -109,7 +117,10 @@ export class RandomPublicActions {
           if (!validSummary(manifest,role) || manifest.id !== id || !file || total + file.bytes > MAX_ROLE_BYTES) throw new Error('缓存素材不可用')
           const localBytes = usable && entry && entry.sha256 === file.sha256 && entry.bytes === file.bytes
             ? await this.bytes(role,entry).catch(() => undefined) : undefined
-          const bytes = localBytes ?? (await this.source.download(manifest)).get('sheet.webp')
+          const sharedBytes = !localBytes && readManual
+            ? await reusableActionBytes(file, () => readManual(id)) : undefined
+          if (!stillCurrent()) return
+          const bytes = localBytes ?? sharedBytes ?? (await this.source.download(manifest)).get('sheet.webp')
           if (!stillCurrent()) return
           if (!bytes || bytes.length !== file.bytes || digest(bytes) !== file.sha256 ||
               inspectActionSheet(bytes,role.frameWidth,role.frameHeight) !== manifest.frameCount) throw new Error('缓存素材未通过校验')

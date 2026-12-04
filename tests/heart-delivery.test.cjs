@@ -55,7 +55,8 @@ test('a cursor-only private heart wakes the desktop after another device already
   vm.runInNewContext(code, {
     module, exports: module.exports, fetch, WebSocket: class {}, URL, URLSearchParams,
     AbortController, AbortSignal, setTimeout, clearTimeout,
-    require: (id) => id === './backend-config' ? { PRODUCTION_ORIGIN: 'https://fixture.invalid' }
+    require: (id) => id === './quick-reminder-defaults' ? require('../build/quick-reminder-defaults')
+      : id === './backend-config' ? { PRODUCTION_ORIGIN: 'https://fixture.invalid' }
       : { createPetChatPush: (options) => {
         signal = options
         return { ready: true, start() {}, stop() {} }

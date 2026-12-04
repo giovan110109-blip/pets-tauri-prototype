@@ -2,6 +2,7 @@ import { constants, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, mkdt
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { BUILTIN_ROLE_IDS, DEFAULT_ROLE, ROLE_ID, SHEET_NAME, parseRole, resolveAccountRole, resolveRole, type RoleVisual } from './roles'
+import { readWebpCanvas, readWebpFrame, webpChunks } from './webp-headers'
 type Account = { id: string; roleId?: string | null }
 type ListedRole = { id: string; displayName: string; imported: boolean; selected: boolean; publicCache?: boolean; cacheBytes?: number; cacheRemovable?: boolean }
 const PUBLIC_ROLE = /^public-[a-f0-9]{32}$/
@@ -34,33 +35,21 @@ function readRegular(file: string, limit: number) {
 }
 // Inspect RIFF structure and actual image header, not the declared grid in pet.json.
 export function readWebpDimensions(bytes: Buffer): { width: number; height: number } {
-  const tag = (i: number) => bytes.toString('latin1', i, i + 4)
   const invalid = () => new Error('不是有效的静态 WebP，或素材损坏')
-  if (bytes.length < 20 || tag(0) !== 'RIFF' || tag(8) !== 'WEBP' || bytes.readUInt32LE(4) + 8 !== bytes.length) throw invalid()
   let canvas: { width: number; height: number } | undefined
   let frame: { width: number; height: number } | undefined
-  for (let i = 12; i < bytes.length;) {
-    if (i + 8 > bytes.length) throw invalid()
-    const size = bytes.readUInt32LE(i + 4), start = i + 8, end = start + size + (size & 1)
-    if (end > bytes.length) throw invalid()
-    const type = tag(i)
+  for (const chunk of webpChunks(bytes, invalid)) {
+    const { type } = chunk
     if (type === 'ANIM' || type === 'ANMF') throw invalid()
     if (type === 'VP8X') {
-      if (i !== 12 || size !== 10 || bytes[start] & 2) throw invalid()
-      canvas = { width: bytes.readUIntLE(start + 4, 3) + 1, height: bytes.readUIntLE(start + 7, 3) + 1 }
+      const header = readWebpCanvas(bytes, chunk, invalid)
+      if (header.flags & 2) throw invalid()
+      canvas = header
     } else if (type === 'VP8 ' || type === 'VP8L') {
       if (frame) throw invalid()
-      if (type === 'VP8 ') {
-        if (size <= 10 || bytes[start] & 1 || bytes.readUIntBE(start + 3, 3) !== 0x9d012a) throw invalid()
-        frame = { width: bytes.readUInt16LE(start + 6) & 0x3fff, height: bytes.readUInt16LE(start + 8) & 0x3fff }
-      } else {
-        if (size <= 5 || bytes[start] !== 0x2f) throw invalid()
-        const bits = bytes.readUInt32LE(start + 1)
-        if (bits >>> 29) throw invalid()
-        frame = { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 }
-      }
+      const { width, height } = readWebpFrame(bytes, chunk, invalid)
+      frame = { width, height }
     }
-    i = end
   }
   if (!frame || !frame.width || !frame.height || frame.width > 8192 || frame.height > 8192 ||
       frame.width * frame.height > MAX_PIXELS || (canvas && (canvas.width !== frame.width || canvas.height !== frame.height))) throw invalid()

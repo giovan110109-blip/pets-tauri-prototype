@@ -29,7 +29,7 @@ test('reminder trial plays only on the matching visible desktop role and never s
       if (!authorized) throw Error('账号已切换')
       return {target,token:'fixture-token'}
     },
-    role:target, rolePainted:true, active:false, incomingAction:false, drag:false, typing:false, queuedLocalAction:false,
+    role:target, rolePainted:true, active:false, incoming:{busy:()=>false}, drag:false, typing:false, queuedLocalAction:false,
     pet:{isDestroyed:()=>false,isVisible:()=>visible,webContents:{send:(...args)=>calls.push(args)}},
     playMotion:(...args)=>calls.push(['pet:motion',...args]),
     localActionId:id=>id===asset.id,

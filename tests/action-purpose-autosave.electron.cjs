@@ -29,15 +29,18 @@ app.whenReady().then(async()=>{
     }
     void 0
   `)
+  for (const module of ['local-actions-preview.js','local-actions-community.js','local-actions-reminders.js']) {
+    await win.webContents.executeJavaScript(fs.readFileSync(path.join(root,'ui',module),'utf8'))
+  }
   const script=fs.readFileSync(path.join(root,'ui','local-actions.js'),'utf8').replace(/void init\(\)\s*$/,'')
   await win.webContents.executeJavaScript(script+'\n;void 0;')
   const result=await win.webContents.executeJavaScript(`(async()=>{try{
     role={id:'jingjing'}
     selectedExtra={id:'item',name:'抱花',publicAssetId:'a'.repeat(24)}
-    assembly={active:true,local:[],preferences:{ok:true,data:{items:[],defaults:[{id:'motion-water',label:'喝水'}],revision:1}}}
-    renderAssembly();renderFriendSettings(true)
-    friendDraft[0].label='手动编辑草稿'
-    friendDirty=true
+    reminders.configuration={active:true,local:[],preferences:{ok:true,data:{items:[],defaults:[{id:'motion-water',label:'喝水'}],revision:1}}}
+    renderAssembly();reminders.renderFriendSettings(true)
+    reminders.draft[0].label='手动编辑草稿'
+    reminders.dirty=true
     const timer=document.querySelector('#assembly-timer'), friends=document.querySelector('#assembly-friends')
     async function toggle(control){
       control.click()
@@ -49,7 +52,7 @@ app.whenReady().then(async()=>{
     await toggle(friends)
     const independentFriend=timer.checked&&friends.checked
     const friendAllowed=document.querySelector("#purpose-friend").textContent==="可由好友触发"
-    const draftKept=friendDirty&&friendDraft[0].label==='手动编辑草稿'
+    const draftKept=reminders.dirty&&reminders.draft[0].label==='手动编辑草稿'
     fail='friends'
     await toggle(friends)
     const revertedFriend=friends.checked&&document.querySelector('#assembly-note').textContent.includes('没有保存')
@@ -68,7 +71,7 @@ app.whenReady().then(async()=>{
       document.querySelector("#purpose-photo").textContent==="合照可用" &&
       document.querySelector("#purpose-friend").textContent==="非提醒动作"
     return {unrelatedUses,friendAllowed,runOnly,noSave:!document.querySelector('#assembly-save'),independentTimer,independentFriend,draftKept,
-      revertedFriend,revertedTimer,unchecked,privateDisabled,calls,lastRev:assembly.preferences.data.revision}
+      revertedFriend,revertedTimer,unchecked,privateDisabled,calls,lastRev:reminders.configuration.preferences.data.revision}
   }catch(error){return {error:error.stack}}})()`)
   assert.equal(result.error,undefined)
   assert.equal(result.noSave,true)
