@@ -150,3 +150,35 @@ test('generated actions stay local and cannot be listed or loaded by a different
   assert.equal((await new LocalActionLibrary(dir,()=>owner).list(role.id))[0].id,saved.id)
 })
 
+
+test('role batches use the same square image-edit size as reference-based candidate generation', async()=>{
+  const png=mockPng();png.writeUInt32BE(1024,16)
+  const seen=[]
+  const roleJob={title:'待机眨眼',description:'站姿不动，眨眼后恢复。',frames:6,frameMs:240}
+  const result=await callImageProvider(provider,signal,Buffer.from('final'),roleJob,async(url,opts)=>{
+    seen.push(url)
+    assert.equal(opts.body.get('size'),'1024x1024')
+    assert.equal(await opts.body.get('image[]').text(),'final')
+    return Response.json({data:[{b64_json:png.toString('base64')}]})
+  },true)
+  assert.equal(seen.length,1)
+  assert.deepEqual(result,png)
+})
+
+test('image edits surface bounded JSON rejection details without echoing secrets or retrying', async()=>{
+  let count=0
+  const cfg={...provider,key:'private_fixture_key_54d895'}
+  await assert.rejects(callImageProvider(cfg,signal,Buffer.from('final'),job,async()=>{
+    count++
+    return Response.json({error:{param:'size',message:'Only 1024x1024 is accepted. '+cfg.key+
+      ' https://signed.example/object?token=SENSITIVEURL Bearer hidden-auth'}},{status:400})
+  },true), error=>{
+    assert.match(error.message,/HTTP 400.*参数：size.*1024x1024/)
+    assert.doesNotMatch(error.message,/private_fixture|SENSITIVEURL|hidden-auth/)
+    return true
+  })
+  assert.equal(count,1)
+  await assert.rejects(callImageProvider(cfg,signal,Buffer.from('final'),job,async()=>{
+    return new Response('<html>untrusted content</html>',{status:400,headers:{'content-type':'text/html'}})
+  }),error=>error.message.includes('未提供')&&!error.message.includes('untrusted'))
+})

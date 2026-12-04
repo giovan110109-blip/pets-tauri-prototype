@@ -27,7 +27,7 @@
     </div>
     <label class="field-label" for="role-name">角色名称</label><input class="field" id="role-name" maxlength="60" placeholder="例如：栗栗">
     <label class="field-label" for="character-description">角色设定</label><textarea class="field multiline" id="character-description" maxlength="600" rows="3" placeholder="例如：圆脸小橘虎，戴草绿围巾，奶油色肚皮。"></textarea>
-    <p class="subtitle">全身立姿 · 透明底 · 统一配色</p>
+    <p class="subtitle">全身立姿 · 透明底 · 统一配色</p><button type="button" class="btn-secondary" data-action="load-final">打开已保存定稿</button>
   </section>
   <section class="work">
     <div class="work-top"><div><h2>角色候选</h2><p class="subtitle">每次生成一张，最多保留最近三张供对比。</p></div><div class="controls"><button type="button" class="primary" data-action="recreate">生成候选</button><button type="button" class="btn-secondary" data-action="cancel-character" hidden>取消生成</button></div></div>
@@ -38,9 +38,29 @@
     </div>
     <div id="character-candidates" class="frames" aria-label="选择候选" hidden></div>
     <p id="character-status" role="status" aria-live="polite"></p>
+    <section id="role-batch" class="role-batch" aria-labelledby="role-batch-heading" hidden>
+      <div class="role-batch-head">
+        <div><h3 id="role-batch-heading">标准动作</h3><p id="role-batch-count">0 / 18</p></div>
+        <progress id="role-batch-progress" max="18" value="0" aria-label="动作生成进度"></progress>
+        <button type="button" class="btn-secondary" data-action="batch-cancel" hidden>暂停生成</button>
+      </div>
+      <div id="role-batch-list" class="role-batch-list" role="group" aria-label="选择动作"></div>
+      <div id="role-batch-detail" class="role-batch-detail" hidden>
+        <div class="role-batch-canvas"><canvas id="role-batch-canvas" width="192" height="208" role="img" aria-label="选中动作预览" hidden></canvas><p id="role-batch-empty">这个动作还没生成</p></div>
+        <div><h4 id="role-batch-action-title"></h4><p id="role-batch-action-error"></p>
+          <div class="row"><button type="button" class="btn-secondary" data-action="batch-play" hidden>播放</button><button type="button" class="btn-secondary" data-action="batch-redo">重做此动作</button></div>
+        </div>
+      </div>
+    </section>
   </section>
 </div>
-<footer><div class="studio-footer-feedback" id="character-footer-feedback" role="status" hidden></div><div class="footnote">本阶段只保存透明定稿，不生成 18 个动作、不公开。</div><div class="row"><button type="button" class="primary" data-action="role-next" disabled>确认并保存定稿</button></div></footer>
+<footer><div class="studio-footer-feedback" id="character-footer-feedback" role="status" hidden></div>
+<div class="footnote" id="role-batch-footnote">生成进度保留到工作台关闭 · 不会自动公开</div>
+<div class="row role-batch-footer">
+<button type="button" class="btn-secondary" data-action="role-next" disabled>保存定稿 PNG</button>
+<button type="button" class="primary" data-action="batch-start" disabled>定稿并生成 18 个动作</button>
+<button type="button" class="primary" data-action="batch-import" hidden disabled>导入本机角色库</button>
+</div></footer>
 </section></div><div data-view="settings" hidden><section class="window pet-window settings"><header class="pet-titlebar settings-titlebar"><div class="brand"><div class="logo"><img width="31" height="31" src="../assets/icon.png" alt=""></div><strong>AI 设置</strong></div><button type="button" class="btn-secondary" data-close>返回创作</button></header><div class="content pet-window-body"><div class="settings-form">
 <h2>连接你的 AI 服务</h2><p class="subtitle">首版支持 OpenAI 兼容的图片编辑接口，需要模型能输出透明 PNG。</p>
 <label class="field-label" for="server">服务地址</label><input class="field example" id="server" maxlength="350" spellcheck="false" placeholder="https://api.openai.com/v1" autocomplete="off">

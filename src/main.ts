@@ -1,10 +1,11 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { callImageProvider, generateAiCharacter, listAiModels, packAiSheet, prepareCharacterPng, readAiConnection, readAiProvider, readAiRequest, readCharacterRequest, type AiProvider, type AiRequest } from './ai-studio'
+import { AiRoleBatch, readRoleBatchSpecs, ROLE_FRAME_WIDTH, ROLE_FRAME_HEIGHT } from './ai-role-batch'
 import { createPetLifecycle, type PetLifecycle } from './pet-lifecycle'
 import { isPhotoRoleFrame, isSocialPose, readSocialPhoto, socialRole, type SocialRecord } from './pet-social-contract'
 import {
-  app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, screen, shell, Tray,
+  app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerMonitor, safeStorage, screen, shell, Tray,
   type IpcMainEvent, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type Point, type Rectangle,
 } from 'electron'
 import { formatTime, getDueReminders, initialPersonalReminderRules, type Notice } from './schedule'
@@ -27,6 +28,7 @@ import { fetchPetPresence, presenceScope } from './pet-presence'
 import { createLocalAssemblies, isRoleReminderId, localActionId, roleAssemblyKey, validateRolePreferenceItems } from './role-action-assembly'
 import { createQuickReminderPrefs, isPersonalReminderText } from './quick-reminder-prefs'
 import { createPublicAssets, publicActionLocalId } from './public-assets'
+import { codexMcpCommand, mcpRoot, readMcpAction, startDesktopMcp } from './pets-mcp'
 
 const root = join(__dirname, '..')
 const BUBBLE_MIN_HEIGHT = 133
@@ -35,7 +37,7 @@ const { displayName } = JSON.parse(readFileSync(join(root, 'assets', 'pet.json')
   displayName: string
 }
 
-type AccountState = { shown: string[]; localReminderRules?: ReminderRule[]; reminderEffectiveAt?: number; chatActions?: string[] }
+type AccountState = { mcpEnabled?: boolean; shown: string[]; localReminderRules?: ReminderRule[]; reminderEffectiveAt?: number; chatActions?: string[] }
 type State = AccountState & { position?: Point }
 const safeStrings = (value: unknown): string[] => Array.isArray(value) ? value.filter((x) => typeof x === 'string').slice(-12_000) : []
 type DesktopNotice = Notice & { fromChat?: boolean; official?: boolean; action?: ChatMessage['reminderAction']; confirmConversation?: string }
@@ -95,6 +97,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
   app.dock?.hide()
   app.setAppUserModelId('com.giovan.glasses-pet')
 
+  // Keep the workbench available for opted-in development only.
+  const aiStudioEnabled = !app.isPackaged && process.env.PETS_ENABLE_AI_STUDIO === '1'
   const dataDir = app.getPath('userData')
   const stateFile = join(dataDir, 'state.json')
   const avatars = createChatAvatarCache(join(dataDir, 'chat-avatars'), origin)
@@ -150,6 +154,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       const previousRules = readReminderRules(record.localReminderRules)
       accountCache[id] = {
         shown: safeStrings(record.shown),
+        mcpEnabled: typeof record.mcpEnabled === 'boolean' ? record.mcpEnabled : undefined,
         localReminderRules: previousRules ?? (legacy?.revision ? initialPersonalReminderRules(legacy.rules) : undefined),
         reminderEffectiveAt: previousRules && typeof record.reminderEffectiveAt === 'number' &&
           Number.isSafeInteger(record.reminderEffectiveAt) && record.reminderEffectiveAt >= 0 ? record.reminderEffectiveAt : undefined,
@@ -167,10 +172,11 @@ function start(origin: string, lifecycle: PetLifecycle) {
     state.localReminderRules = value?.localReminderRules
     state.reminderEffectiveAt = value?.reminderEffectiveAt
     state.chatActions = value?.chatActions
+    state.mcpEnabled = value?.mcpEnabled
   }
 
   function save() {
-    const selected = { shown: state.shown, localReminderRules: state.localReminderRules, reminderEffectiveAt: state.reminderEffectiveAt, chatActions: state.chatActions }
+    const selected = { mcpEnabled: state.mcpEnabled, shown: state.shown, localReminderRules: state.localReminderRules, reminderEffectiveAt: state.reminderEffectiveAt, chatActions: state.chatActions }
     const priorAccount = accountId ? accountCache[accountId] : undefined
     if (accountId) accountCache[accountId] = selected
     else local = { shown: state.shown }
@@ -268,6 +274,10 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let active: DesktopNotice | undefined
   let bubbleLoaded = false
   let quitting = false
+  let mcpSettings: BrowserWindow | undefined
+  let desktopMcp: ReturnType<typeof startDesktopMcp> | undefined
+  let mcpOwner: string | undefined
+  let mcpStatus: 'off' | 'starting' | 'ready' | 'error' = 'off'
   let typing = false
   let drag: Drag | undefined
   let dismissTimer: ReturnType<typeof setTimeout> | undefined
@@ -293,6 +303,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   let aiStudioDraft: { id: string; roleId: string; frameWidth: number; frameHeight: number; spec: AiRequest; bytes: Buffer } | undefined
   let aiStudioSaving = false
   let aiCharacterReference: {id: string; bytes: Buffer} | undefined
+  let aiRoleBatch: AiRoleBatch | undefined
   const aiCharacterCandidates = new Map<string,{name: string; bytes: Buffer}>()
   let aiStudioConfirmation: { owner: BrowserWindow; id: string; finish: (accepted: boolean) => void } | undefined
   let actionsTarget: RoleVisual | undefined
@@ -470,6 +481,8 @@ function start(origin: string, lifecycle: PetLifecycle) {
     officialScope = new AbortController()
     official.clear()
     selectAccount(session.getAccount()?.id)
+    mcpSettings?.close()
+    syncDesktopMcp()
     queuedLocalAction = undefined
     menuActions = []
     void refreshActions()
@@ -600,12 +613,12 @@ function start(origin: string, lifecycle: PetLifecycle) {
       }
     })
     void window.loadFile(join(root, 'ui', 'local-actions.html'), {
-      query: { roleId: target.id, roleName: target.displayName },
+      query: { roleId: target.id, roleName: target.displayName, ...(aiStudioEnabled ? { aiStudio: '1' } : {}) },
     }).catch(() => window.destroy())
   }
 
   function openAiStudioPreview(owner?: BrowserWindow) {
-    if (quitting || !session.getAccount() || (owner && (owner !== actionsWindow || owner.isDestroyed()))) return
+    if (!aiStudioEnabled || quitting || !session.getAccount() || (owner && (owner !== actionsWindow || owner.isDestroyed()))) return
     if (aiStudioWindow && !aiStudioWindow.isDestroyed()) {
       aiStudioWindow.focus()
       return
@@ -656,6 +669,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
         aiStudioDraft = undefined
         aiCharacterReference = undefined
         aiCharacterCandidates.clear()
+        aiRoleBatch = undefined
         if (restoreOwner && owner && actionsWindow === owner && !owner.isDestroyed() && !quitting && session.getAccount()) {
           owner.showInactive()
         }
@@ -1406,6 +1420,96 @@ function start(origin: string, lifecycle: PetLifecycle) {
       return true
     } finally { aiStudioSaving = false }
   })
+  ipcMain.handle('pet:ai-character-load-final', async (event, input: unknown) => {
+    const {window, authorized} = studioContext(event)
+    const name = readCharacterRequest({name:input,description:'已有定稿',useReference:false}).name
+    if (aiStudioBusy || aiStudioSaving || aiStudioConfirmation) throw new Error('另一个创作操作正在进行。')
+    aiStudioSaving = true
+    try {
+      const picked=await dialog.showOpenDialog(window,{title:'打开已保存的角色定稿',properties:['openFile'],
+        filters:[{name:'透明 PNG',extensions:['png']}]})
+      if(picked.canceled || !picked.filePaths[0] || !authorized()) return
+      const {bytes,mime}=await readProfileAvatar(picked.filePaths[0])
+      if(mime!=='image/png') throw new Error('请选择透明 PNG 定稿。')
+      const clean=await withAiCanvas(run=>prepareCharacterPng(bytes,mime,true,run,true))
+      if(!authorized()) return
+      const id=crypto.randomUUID()
+      aiCharacterCandidates.set(id,{name,bytes:clean})
+      while(aiCharacterCandidates.size>3) aiCharacterCandidates.delete(aiCharacterCandidates.keys().next().value!)
+      return {id,name,imageUrl:'data:image/png;base64,'+clean.toString('base64')}
+    } finally { aiStudioSaving=false }
+  })
+  ipcMain.handle('pet:ai-role-batch-run', (event, id: unknown, jobId: unknown, key: unknown) => {
+    const {window, account, authorized} = studioContext(event)
+    const candidate = typeof id === 'string' ? aiCharacterCandidates.get(id) : undefined
+    if (!candidate || typeof id !== 'string') throw new Error('请重新选择角色定稿。')
+    const provider = studioReadProvider(account.id)
+    if (!provider) throw new Error('请先保存 AI 服务地址、图片模型和 API Key。')
+    const current = aiRoleBatch?.candidateId === id ? aiRoleBatch : undefined
+    if ((jobId !== undefined && current?.id !== jobId) || (key !== undefined && (typeof key !== 'string' || !current?.has(key))))
+      throw new Error('角色批量任务已失效，请重新选择。')
+    const batch = current ?? new AiRoleBatch(id, candidate.name, candidate.bytes, readRoleBatchSpecs(
+      JSON.parse(readFileSync(join(root,'assets','roles','jingjing','pet.json'),'utf8'))))
+    if (batch.imported) throw new Error('这套角色已经导入。')
+    const keys = typeof key === 'string' ? [key] : batch.remaining()
+    if (!keys.length) return batch.snapshot()
+    const label = typeof key === 'string' ? batch.specs.find(item=>item.key===key)!.label : ''
+    return studioRun(80 * 60_000, async (signal) => {
+      const accepted = await confirmInStudio(window,{title:label ? '重做「'+label+'」' : '确认批量生成角色动作',
+        message:'把「'+batch.name+'」的透明定稿发送给图片服务，'+(label ? '重做 1 个动作？' : '生成 '+keys.length+' 个动作？'),
+        detail:provider.base+'\n模型：'+provider.model+'\n最多 '+keys.length+' 次图片请求，可能按次计费。取消或失败时保留已完成动作，不自动重试或公开。'+
+          (aiRoleBatch && aiRoleBatch !== batch && !aiRoleBatch.imported ? '\n开始新角色会清除上一套未导入进度。' : ''),
+        confirmLabel:label?'确认重做':'确认生成'},signal)
+      if (!accepted || !authorized() || signal.aborted) return
+      aiRoleBatch = batch
+      const notify = () => { if (authorized()) window.webContents.send('pet:ai-role-batch-progress',batch.snapshot()) }
+      notify()
+      return batch.run(keys,signal,async ({job}) => {
+        if (!authorized()) throw new Error('当前账号已变化。')
+        const perAction = AbortSignal.any([signal,AbortSignal.timeout(240_000)])
+        const png=await callImageProvider(provider,perAction,batch.reference,job,undefined,true)
+        if(!png || !authorized()) throw new Error('没有收到该动作图片。')
+        perAction.throwIfAborted()
+        return withAiCanvas(run=>packAiSheet(png,ROLE_FRAME_WIDTH,ROLE_FRAME_HEIGHT,job.frames,run,true))
+      },notify)
+    })
+  })
+  ipcMain.handle('pet:ai-role-batch-preview', (event, jobId:unknown, key:unknown) => {
+    studioContext(event)
+    if (aiRoleBatch?.id !== jobId || typeof key !== 'string') return
+    return aiRoleBatch?.preview(key)
+  })
+  ipcMain.handle('pet:ai-role-batch-import', async (event, jobId:unknown) => {
+    const {window, authorized} = studioContext(event)
+    const batch = aiRoleBatch
+    if (!batch || batch.id!==jobId || batch.remaining().length || batch.imported || aiStudioBusy || aiStudioSaving || roleOperation)
+      throw new Error('18 个动作都验证通过后才能导入。')
+    aiStudioSaving = true
+    roleOperation = true
+    let tmp: string | undefined
+    try {
+      const accepted = await confirmInStudio(window,{title:'导入到本机角色库',
+        message:'将「'+batch.name+'」和 18 个动作导入本机？',
+        detail:'不会上传、公开或替换你正在使用的角色。',confirmLabel:'确认导入'})
+      if (!accepted || !authorized() || aiRoleBatch!==batch) return
+      const pkg = await batch.makePackage(code=>{
+        if (!authorized()) throw new Error('当前授权已失效。')
+        return withAiCanvas(run=>run(code))
+      })
+      if (!authorized() || aiRoleBatch!==batch) return
+      tmp = mkdtempSync(join(app.getPath('temp'),'pets-ai-role-'))
+      writeFileSync(join(tmp,'pet.json'), JSON.stringify(pkg.manifest),{flag:'wx'})
+      for(const [name,bytes] of pkg.parts) writeFileSync(join(tmp,name),bytes,{flag:'wx'})
+      const id=await roles.importFolder(tmp, verifyRoleVisual, authorized)
+      batch.imported=true
+      if(rolePicker && !rolePicker.isDestroyed()) rolePicker.webContents.send('pet:role-current-changed')
+      return {id, name: batch.name, state:batch.snapshot()}
+    } finally {
+      if(tmp) rmSync(tmp,{recursive:true,force:true})
+      aiStudioSaving=false
+      roleOperation=false
+    }
+  })
   async function studioFinish(event: IpcMainInvokeEvent, id: unknown, exporting: boolean) {
     const {window, account, authorized} = studioContext(event)
     const draft = aiStudioDraft
@@ -2139,7 +2243,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
       ...(account ? ([
         { label: '桌宠聊天', click: () => { if (session.getAccount()) openChat() } },
         { label: '角色选择…', click: openRolePicker },
-        { label: 'AI 创作…', click: () => openAiStudioPreview() },
+        ...(aiStudioEnabled ? [{ label: 'AI 创作…', click: () => openAiStudioPreview() }] : []),
         { label: '动作', submenu: [
           ...menuActions.map((item): MenuItemConstructorOptions => ({ label: item.name, click: () => void requestLocalAction(item.id) })),
           { label: '打开动作库…', click: () => openActionLibrary() },
@@ -2152,6 +2256,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
         { label: '退出登录', click: () => { accountWindow?.close(); session.logout() } },
       ] } : { label: '登录桌宠账号…', click: openAccount },
       ...(account ? [{ label: '我的定时提醒…', click: openPersonalReminders }] : []),
+      ...(account && process.platform === 'darwin' ? [{ label: '本机 MCP…', click: openMcpSettings }] : []),
       ...lifecycle.menuItems(() => syncPetVisibility(pet.isVisible())),
       ...(updateMenu ? [updateMenu] : []),
       { label: '关于醒酒器', click: () => {
@@ -2300,6 +2405,139 @@ function start(origin: string, lifecycle: PetLifecycle) {
     showNext()
   }
 
+  function mcpDesired() {
+    return state.mcpEnabled ?? (!app.isPackaged && process.env.PETS_ENABLE_MCP === '1')
+  }
+  function mcpView() {
+    return { enabled:mcpDesired(), status:mcpStatus }
+  }
+  function publishMcpView() {
+    if (mcpSettings && !mcpSettings.isDestroyed() && !mcpSettings.webContents.isDestroyed())
+      mcpSettings.webContents.send('pet:mcp-state',mcpView())
+  }
+  function syncDesktopMcp() {
+    const owner = accountId === session.getAccount()?.id && session.getToken() ? accountId : undefined
+    if (!quitting && process.platform === 'darwin' && owner && mcpDesired() && mcpOwner === owner && desktopMcp) return
+    const previous = desktopMcp
+    desktopMcp = undefined
+    mcpOwner = undefined
+    previous?.close()
+    mcpStatus = 'off'
+    if (quitting || process.platform !== 'darwin' || !owner || !mcpDesired()) { publishMcpView(); return }
+    mcpOwner = owner
+    mcpStatus = 'starting'
+    try {
+      const directory = mcpRoot()
+      const started = startDesktopMcp(async (name, args, signal) => {
+        const account = session.getAccount(), token = session.getToken()
+        if (quitting || !account || !token || account.id !== owner || desktopMcp !== started) throw new Error('请先登录本机桌宠。')
+        const authorized = () => !quitting && desktopMcp === started && !signal.aborted && session.getToken() === token && session.getAccount()?.id === account.id
+        const listed = roles.list(account, role.id)
+        const selected = args.roleId === undefined ? role.id : args.roleId
+        if (name === 'pets_list_roles') {
+          return { roles: listed.flatMap(item => {
+            try {
+              const frame = roleReferenceFrame(roles.candidate(item.id))
+              return [{id:item.id, name:item.displayName, selected:item.selected, frameWidth:frame.width, frameHeight:frame.height}]
+            } catch { return [] }
+          }) }
+        }
+        if (typeof selected !== 'string' || !listed.some(item => item.id === selected)) throw new Error('这个角色未安装或不可用。')
+        const visual = roles.candidate(selected)
+        const frame = roleReferenceFrame(visual)
+        const reference = { roleId: selected, name: visual.displayName, frameWidth: frame.width, frameHeight: frame.height, format: 'PNG' }
+        if (name === 'pets_get_role_reference') {
+          if (args.exportPng !== true) return { ...reference, exported: false }
+          // Show a deliberate, local save operation. Never provide image bytes or paths to the MCP client.
+          if (!pet.isVisible()) pet.showInactive()
+          const result = await downloadRoleReference(pet, {local:visual}, authorized)
+          return { ...reference, exported: !result.canceled }
+        }
+        if (name !== 'pets_validate_action') throw new Error('MCP 工具不可用。')
+        const bytes = await readMcpAction(directory, args.fileName as string)
+        const frameCount = inspectActionSheet(bytes, frame.width, frame.height)
+        if (!authorized()) throw new Error('登录状态已变更，未继续校验。')
+        const invalidFrame = await withAiCanvas(async run => {
+          const script = `(async () => {
+            const img = new Image()
+            img.src = ${JSON.stringify('data:image/webp;base64,' + bytes.toString('base64'))}
+            await img.decode()
+            const c=document.createElement('canvas'), w=${frame.width}, h=${frame.height}
+            c.width=w;c.height=h
+            const ctx=c.getContext('2d',{willReadFrequently:true})
+            for(let i=0;i<${frameCount};i++){
+              ctx.clearRect(0,0,w,h)
+              ctx.drawImage(img,i*w,0,w,h,0,0,w,h)
+              const data=ctx.getImageData(0,0,w,h).data
+              let transparent=false,visible=false
+              for(let p=3;p<data.length;p+=4){if(data[p]===0)transparent=true;else if(data[p]>24)visible=true;if(transparent&&visible)break}
+              if(!visible)return '第 '+(i+1)+' 帧为空。'
+              if(!transparent)return '第 '+(i+1)+' 帧没有透明背景。'
+            }
+            return ''
+          })()`
+          try { return await run(script) }
+          catch { throw new Error('WebP 图集无法解码。') }
+        })
+        if (!authorized()) throw new Error('登录状态已变更，未继续校验。')
+        if (typeof invalidFrame !== 'string') throw new Error('WebP 图集无法解码。')
+        if (invalidFrame) throw new Error(invalidFrame)
+        return { valid:true, roleId:selected, frameWidth:frame.width, frameHeight:frame.height, frameCount, frameMs:args.frameMs ?? 90 }
+      }, directory)
+      desktopMcp = started
+      void started.ready.then(() => {
+        if (desktopMcp !== started || quitting) return
+        mcpStatus = 'ready'
+        publishMcpView()
+      }, () => {
+        if (desktopMcp !== started || quitting) return
+        desktopMcp = undefined
+        mcpStatus = 'error'
+        publishMcpView()
+      })
+    } catch { mcpStatus = 'error' }
+    publishMcpView()
+  }
+  function openMcpSettings() {
+    if (quitting || process.platform !== 'darwin' || !session.getAccount()) return
+    if (mcpSettings && !mcpSettings.isDestroyed()) { mcpSettings.focus(); return }
+    const area = screen.getDisplayMatching(pet.getBounds()).workArea
+    const width = Math.min(420, area.width), height = Math.min(336, area.height)
+    const window = new BrowserWindow({
+      ...windowOptions, show:false, width, height, alwaysOnTop:false,
+      x:area.x + Math.round((area.width-width)/2), y:area.y + Math.round((area.height-height)/2),
+      webPreferences:{preload:join(__dirname,'mcp-settings-preload.js'),sandbox:true,contextIsolation:true,nodeIntegration:false},
+    })
+    mcpSettings = window
+    window.webContents.on('will-navigate',event => event.preventDefault())
+    window.webContents.setWindowOpenHandler(() => ({action:'deny'}))
+    window.once('ready-to-show',() => { window.show(); window.focus() })
+    window.on('closed',() => { if (mcpSettings === window) mcpSettings = undefined })
+    void window.loadFile(join(root,'ui','mcp-settings.html')).catch(() => window.destroy())
+  }
+  function requireMcpSettings(event: IpcMainEvent | IpcMainInvokeEvent) {
+    if (quitting || !fromWindow(event,mcpSettings) || !accountId || session.getAccount()?.id !== accountId || !session.getToken())
+      throw new Error('请重新登录后打开本机 MCP。')
+  }
+  ipcMain.handle('pet:mcp-get',event => { requireMcpSettings(event); return mcpView() })
+  ipcMain.handle('pet:mcp-set',(event,enabled:unknown) => {
+    requireMcpSettings(event)
+    if (typeof enabled !== 'boolean') throw new Error('开关状态无效。')
+    const previous = state.mcpEnabled
+    state.mcpEnabled = enabled
+    if (!save()) { state.mcpEnabled = previous; throw new Error('未能保存设置，请重试。') }
+    syncDesktopMcp()
+    return mcpView()
+  })
+  ipcMain.handle('pet:mcp-copy',event => {
+    requireMcpSettings(event)
+    if (mcpStatus !== 'ready') throw new Error('请先启用 MCP，等服务就绪。')
+    const adapter = app.isPackaged ? join(process.resourcesPath,'mcp','pets-mcp.js') : join(__dirname,'pets-mcp.js')
+    clipboard.writeText(codexMcpCommand(process.execPath,adapter))
+  })
+  ipcMain.on('pet:mcp-close', event => { if (fromWindow(event,mcpSettings)) mcpSettings?.close() })
+  syncDesktopMcp()
+
   const timer = setInterval(checkReminders, 5_000)
   const sessionVerifyTimer = setInterval(() => { void session.verify() }, 60_000)
   powerMonitor.on('suspend', () => { closeVisitor(); chat.pause() })
@@ -2322,6 +2560,7 @@ function start(origin: string, lifecycle: PetLifecycle) {
   chat.resume()
   app.on('before-quit', () => {
     quitting = true
+    syncDesktopMcp()
     lifecycle.stop('quit')
     closeVisitor()
     clearTimeout(incomingAction?.timer)

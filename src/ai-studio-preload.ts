@@ -18,6 +18,13 @@ contextBridge.exposeInMainWorld('petAiStudio', {
   pickCharacterReference: () => ipcRenderer.invoke('pet:ai-character-pick'),
   generateCharacter: (value: unknown, referenceId?: string) => ipcRenderer.invoke('pet:ai-character-generate', value, referenceId),
   exportCharacter: (id: string) => ipcRenderer.invoke('pet:ai-character-export', id),
+  loadFinalCharacter: (name: string) => ipcRenderer.invoke('pet:ai-character-load-final', name),
+  generateRoleBatch: (id: string, jobId?: string, key?: string) => ipcRenderer.invoke('pet:ai-role-batch-run', id, jobId, key),
+  roleBatchPreview: (jobId: string, key: string) => ipcRenderer.invoke('pet:ai-role-batch-preview', jobId, key),
+  importRoleBatch: (jobId: string) => ipcRenderer.invoke('pet:ai-role-batch-import', jobId),
+  onRoleBatchProgress: (listener: (progress: unknown) => void) => {
+    ipcRenderer.on('pet:ai-role-batch-progress', (_event, progress) => listener(progress))
+  },
   cancel: () => ipcRenderer.invoke('pet:ai-studio-cancel'),
   export: (id: string) => ipcRenderer.invoke('pet:ai-studio-export', id),
   import: (id: string) => ipcRenderer.invoke('pet:ai-studio-import', id),

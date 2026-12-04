@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>本机 MCP · 醒酒器桌宠</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="mcp-settings.css">
+  <script src="mcp-settings.js" defer></script>
+</head>
+<body class="pet-ui">
+  <section class="pet-window" aria-labelledby="title">
+    <header class="pet-titlebar" data-drag>
+      <img src="../assets/icon.png" alt="">
+      <h1 id="title">本机 MCP</h1>
+      <button type="button" id="close" class="pet-button" data-icon aria-label="关闭">×</button>
+    </header>
+    <main class="pet-window-body">
+      <label class="setting">
+        <span class="setting-label"><strong id="toggle-title">启用本机 MCP</strong><span id="description">让 Codex 读取角色和校验动作</span></span>
+        <input id="enabled" type="checkbox" role="switch" aria-labelledby="toggle-title" aria-describedby="description" disabled>
+      </label>
+      <section id="service" data-status="loading">
+        <p id="status" role="status"><span id="indicator" aria-hidden="true"></span><span id="status-text">正在读取设置…</span></p>
+        <div id="setup" hidden>
+          <button type="button" id="copy" class="pet-button" data-tone="primary">
+            <svg class="pet-icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 6V5a1 1 0 0 0-1-1H6a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>
+            复制 Codex 接入命令
+          </button>
+          <p>粘贴到终端执行一次，然后新开 Codex 会话。</p>
+        </div>
+        <p id="feedback" role="status"></p>
+      </section>
+    </main>
+  </section>
+</body>
+</html>

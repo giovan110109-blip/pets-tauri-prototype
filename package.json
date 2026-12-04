@@ -63,7 +63,8 @@
     },
     "mac": {
       "artifactName": "Pets-Setup-${version}-${arch}.${ext}",
-      "icon": "assets/icon.png"
+      "icon": "assets/icon.png",
+      "extraResources": [{ "from": "build/pets-mcp.js", "to": "mcp/pets-mcp.js" }]
     }
   },
   "dependencies": {

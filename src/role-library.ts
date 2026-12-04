@@ -190,7 +190,7 @@ export class RoleLibrary {
     } finally { rmSync(tmp,{recursive:true,force:true}) }
   }
 
-  async importFolder(source: string, verify: (visual: RoleVisual) => Promise<boolean>): Promise<string> {
+  async importFolder(source: string, verify: (visual: RoleVisual) => Promise<boolean>, authorized = () => true): Promise<string> {
     const { role, assets } = readPackage(source)
     if (BUILTIN_ROLE_IDS.includes(role.id)) throw new Error('角色 ID 已被内置角色使用：' + role.id)
     mkdirSync(this.dir,{recursive:true})
@@ -205,6 +205,7 @@ export class RoleLibrary {
     }
     assertAvailable()
     if (!await verify(withAssets(role,assets))) throw new Error('角色图集无法解码')
+    if (!authorized()) throw new Error('角色导入授权已失效。')
     assertAvailable()
     const staging = mkdtempSync(join(this.dir,'.import-'))
     try {

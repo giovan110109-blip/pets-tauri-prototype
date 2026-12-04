@@ -15,6 +15,7 @@ let wantedRole, currentReference, readingReference=false, demo=false;
 let draft, draftImage, jobBusy=false, settingsBusy=false, settingsEpoch=0, imported=false;
 let characterMode='text', characterReference, characterChoices=[], pickedCharacter, characterNumber=0, characterGenerating=false;
 const characterStatus=$('#character-status');
+let roleBatch, selectedBatchAction, batchPreview, batchImage, batchPlaying=false, batchTimer, batchEpoch=0, batchWorking=false;
 const gstatus=$('#generation-status');
 const status=(text)=>{ gstatus.textContent=text; };
 const cfgStatus=$('#ai-settings-status');
@@ -80,10 +81,20 @@ function controls(){
   $('#import-action-label').textContent=imported?'已导入动作库':'确认并导入动作库';
   for(const id of ['action-name','action-summary','frame-count','frame-delay']) $('#'+id).disabled=jobBusy;
   roleSelect.disabled=jobBusy||!availableRoles.size;
-  for(const field of $$('[data-role-input], #role-name, #character-description, [data-action=pick-character], [data-action=recreate], #character-candidates button'))
+  for(const field of $$('[data-role-input], #role-name, #character-description, [data-action=pick-character], [data-action=recreate], [data-action=load-final], #character-candidates button'))
     field.disabled=jobBusy||!roleApi;
   action('role-next').disabled=jobBusy||!pickedCharacter||!roleApi;
   action('cancel-character').hidden=!characterGenerating;
+  const api=Boolean(roleApi?.generateRoleBatch);
+  const batch=currentBatch(), ready=batch?.actions.every(item=>item.hasPreview);
+  action('batch-cancel').hidden=!batchWorking;
+  action('batch-start').hidden=Boolean(ready||batch?.imported);
+  action('batch-start').disabled=jobBusy||!pickedCharacter||!api;
+  action('batch-start').textContent=batch?'继续生成未完成动作':'定稿并生成 18 个动作';
+  action('batch-import').hidden=!ready;
+  action('batch-import').disabled=jobBusy||!ready||Boolean(batch?.imported);
+  action('batch-import').textContent=batch?.imported?'已导入本机':'导入本机角色库';
+  action('batch-redo').disabled=jobBusy||!selectedBatchAction||!api||Boolean(batch?.imported);
   for(const button of $$('[data-nav]')) button.disabled=jobBusy||settingsBusy;
 }
 function clearDraft(){
@@ -320,6 +331,7 @@ const notice=(msg)=>{
 function view(key, setFocus=true){
   if(!Object.hasOwn(labels,key))key='v1';
   stop();
+  if(key!=='v2')stopBatchPlayback();
   if(key==='settings'&&active!=='settings')from=active;
   active=key;
   $$('[data-view]').forEach(p=>{p.hidden=p.dataset.view!==key;});
@@ -367,7 +379,137 @@ function play(){
   const ms=Math.min(1000,Math.max(40,Number($('#frame-delay').value)||130));
   playTimer=setInterval(()=>showFrame(display%(draft?.frames||8)+1),draft?.frameMs||ms);
 }
+function currentBatch(){return roleBatch?.candidateId===pickedCharacter?.id?roleBatch:undefined;}
+function stopBatchPlayback(){
+  clearTimeout(batchTimer);batchPlaying=false;
+  action('batch-play').textContent='播放';
+  action('batch-play').setAttribute('aria-pressed','false');
+}
+function drawBatchFrame(index){
+  if(!batchPreview||!batchImage)return;
+  const canvas=$('#role-batch-canvas'),ctx=canvas.getContext('2d');
+  const {width,height,frames}=batchPreview;
+  ctx.clearRect(0,0,width,height);
+  ctx.drawImage(batchImage,frames[index]*width,0,width,height,0,0,width,height);
+}
+function playBatch(){
+  if(!batchPreview||!batchImage)return;
+  if(batchPlaying){stopBatchPlayback();return;}
+  batchPlaying=true;
+  action('batch-play').textContent='暂停';
+  action('batch-play').setAttribute('aria-pressed','true');
+  const motion=batchPreview;
+  let index=0;
+  function tick(){
+    if(!batchPlaying||batchPreview!==motion)return;
+    drawBatchFrame(index);
+    const delay=Array.isArray(motion.delayMs)?motion.delayMs[index]:motion.delayMs;
+    batchTimer=setTimeout(()=>{
+      index++;
+      if(index>=motion.frames.length){if(!motion.loop){stopBatchPlayback();return;}index=0;}
+      tick();
+    },delay);
+  }
+  tick();
+}
+function renderRoleBatch(){
+  const batch=currentBatch(), section=$('#role-batch');
+  section.hidden=!batch;
+  if(!batch){$('#role-batch-detail').hidden=true;return;}
+  const done=batch.actions.filter(item=>item.hasPreview).length;
+  $('#role-batch-progress').value=done;
+  const running=batch.actions.find(item=>item.status==='running');
+  $('#role-batch-count').textContent=done+' / 18'+(running?' · 正在生成 '+running.label:'');
+  const list=$('#role-batch-list');
+  const statuses={pending:'待生成',running:'生成中',done:'已完成',failed:'失败'};
+  if(list.dataset.batch!==batch.id){
+    list.dataset.batch=batch.id;list.replaceChildren();
+    for(const item of batch.actions){
+      const button=document.createElement('button');
+      button.type='button';button.className='role-batch-item';button.dataset.batchKey=item.key;
+      const title=document.createElement('span'),state=document.createElement('small');
+      title.textContent=item.label;button.append(title,state);list.append(button);
+    }
+  }
+  for(const [index,item] of batch.actions.entries()){
+    const button=list.children[index];
+    button.dataset.state=item.status;
+    button.lastElementChild.textContent=statuses[item.status];
+    button.setAttribute('aria-pressed',String(item.key===selectedBatchAction));
+  }
+  const selected=batch.actions.find(item=>item.key===selectedBatchAction);
+  $('#role-batch-detail').hidden=!selected;
+  if(selected){
+    $('#role-batch-action-title').textContent=selected.label;
+    $('#role-batch-action-error').textContent=selected.error||'';
+    action('batch-redo').textContent=selected.hasPreview?'重做此动作':selected.status==='failed'?'重试此动作':'仅生成此动作';
+  }
+}
+async function openBatchAction(key){
+  const batch=currentBatch(),item=batch?.actions.find(row=>row.key===key);
+  if(!item)return;
+  selectedBatchAction=key;
+  const epoch=++batchEpoch;
+  stopBatchPlayback();batchPreview=batchImage=undefined;
+  const empty=$('#role-batch-empty'), canvas=$('#role-batch-canvas');
+  empty.hidden=false;empty.textContent=item.hasPreview?'正在读取预览…':'这个动作还没生成';
+  canvas.hidden=true;action('batch-play').hidden=true;
+  renderRoleBatch();controls();
+  if(!item.hasPreview)return;
+  try{
+    const result=await roleApi.roleBatchPreview(batch.id,key);
+    if(!result)throw new Error('预览已失效。');
+    const image=new Image();image.src=result.imageUrl;await image.decode();
+    if(epoch!==batchEpoch||currentBatch()?.id!==batch.id)return;
+    batchImage=image;batchPreview=result;drawBatchFrame(0);
+    canvas.hidden=false;empty.hidden=true;action('batch-play').hidden=false;
+  }catch(error){if(epoch===batchEpoch)empty.textContent=errorText(error);}
+}
+roleApi?.onRoleBatchProgress?.(next=>{
+  if(roleBatch?.id!==next.id){
+    ++batchEpoch;stopBatchPlayback();selectedBatchAction=undefined;batchPreview=batchImage=undefined;
+  }
+  roleBatch=next;
+  if(batchWorking)characterStatus.textContent='';
+  renderRoleBatch();controls();
+});
+async function runRoleBatch(trigger,key){
+  if(jobBusy||!pickedCharacter||!roleApi?.generateRoleBatch)return;
+  const batch=currentBatch();
+  batchWorking=true;setJob(true);
+  footerFeedback('character');
+  characterStatus.textContent='等待确认生成请求…';
+  try{
+    const next=await roleApi.generateRoleBatch(pickedCharacter.id,batch?.id,key);
+    if(!next){characterStatus.textContent='未开始生成。';return;}
+    roleBatch=next;renderRoleBatch();
+    const done=next.actions.filter(item=>item.hasPreview).length;
+    if(next.cancelled)characterStatus.textContent='已暂停，保留 '+done+' 个动作。';
+    else if(next.stopReason)characterStatus.textContent='已暂停生成：'+next.stopReason;
+    else characterStatus.textContent=done===18?'18 个动作已完成。请逐项预览，再确认导入角色。':'已完成 '+done+' / 18 个动作。';
+    const first=next.actions.find(item=>item.hasPreview);
+    const target=key??selectedBatchAction??first?.key;
+    if(target)await openBatchAction(target);
+  }catch(error){characterStatus.textContent=errorText(error);}
+  finally{batchWorking=false;setJob(false);restoreTrigger(trigger);}
+}
+async function importRoleBatch(trigger){
+  const batch=currentBatch();
+  if(!batch||batch.imported||jobBusy||!batch.actions.every(item=>item.hasPreview))return;
+  setJob(true);
+  footerFeedback('character','pending','正在校验并导入…');
+  try{
+    const result=await roleApi.importRoleBatch(batch.id);
+    if(!result){footerFeedback('character','info','已取消导入','这套动作仍保留。');return;}
+    roleBatch=result.state;
+    footerFeedback('character','success','「'+result.name+'」已导入','可在角色库选择。没有上传或替换当前角色。');
+    renderRoleBatch();
+    void loadStudioRoles();
+  }catch(error){footerFeedback('character','error','导入失败',errorText(error));}
+  finally{setJob(false);restoreTrigger(trigger);}
+}
 function chooseCharacter(id){
+  const before=pickedCharacter?.id;
   pickedCharacter=characterChoices.find(item=>item.id===id);
   footerFeedback('character');
   const preview=$('#character-preview'), caption=$('#role-preview-caption');
@@ -381,7 +523,8 @@ function chooseCharacter(id){
     const on=button.dataset.candidate===id;
     button.classList.toggle('active',on);button.setAttribute('aria-pressed',String(on));
   }
-  controls();
+  if(before!==id){++batchEpoch;stopBatchPlayback();selectedBatchAction=undefined;batchPreview=batchImage=undefined;}
+  renderRoleBatch();controls();
 }
 function updateCharacterChoices(){
   const grid=$('#character-candidates');grid.replaceChildren();
@@ -423,6 +566,20 @@ async function generateCharacter(trigger){
   }catch(error){characterStatus.textContent=errorText(error);}
   finally{showGeneration('character',false);generationTarget=undefined;characterGenerating=false;setJob(false);restoreTrigger(trigger);}
 }
+async function loadFinalCharacter(trigger){
+  if(jobBusy||!roleApi?.loadFinalCharacter)return;
+  const name=$('#role-name').value.trim();
+  if(!name||name.length>30){characterStatus.textContent='请先填写角色名称。';$('#role-name').focus();return;}
+  setJob(true);
+  try{
+    const result=await roleApi.loadFinalCharacter(name);
+    if(!result)return;
+    characterChoices=[...characterChoices,{...result,number:++characterNumber}].slice(-3);
+    updateCharacterChoices();chooseCharacter(result.id);
+    characterStatus.textContent='定稿已打开，生成动作时会直接使用这张图。';
+  }catch(error){characterStatus.textContent=errorText(error);}
+  finally{setJob(false);restoreTrigger(trigger);}
+}
 async function saveCharacter(trigger){
   if(!pickedCharacter||jobBusy||!roleApi)return;
   setJob(true);characterStatus.textContent='';
@@ -442,6 +599,7 @@ document.addEventListener('click', event=>{
   if(d.frame){if(!jobBusy&&(demo||draft)){stop();showFrame(Number(d.frame),true);}return;}
   if(d.theme){$('#comparison').toggleAttribute('data-dark',d.theme==='dark');$$('[data-theme]').forEach(el=>{const on=el===button;el.classList.toggle('chosen',on);el.setAttribute('aria-pressed',String(on));});return;}
   if(d.candidate){chooseCharacter(d.candidate);return;}
+  if(d.batchKey){void openBatchAction(d.batchKey);return;}
   if(d.roleInput){
     $$('[data-role-input]').forEach(el=>{const on=el===button;el.classList.toggle('chosen',on);el.setAttribute('aria-pressed',String(on));});
     characterMode=d.roleInput;
@@ -458,9 +616,15 @@ document.addEventListener('click', event=>{
     case 'show-export':void finishDraft(true,button);break;
     case 'import':void finishDraft(false,button);break;
     case 'pick-character':void pickCharacter(button);break;
+    case 'load-final':void loadFinalCharacter(button);break;
     case 'recreate':void generateCharacter(button);break;
     case 'cancel-character':void roleApi.cancel().catch(error=>{characterStatus.textContent=errorText(error);});break;
     case 'role-next':void saveCharacter(button);break;
+    case 'batch-start':void runRoleBatch(button);break;
+    case 'batch-redo':if(selectedBatchAction)void runRoleBatch(button,selectedBatchAction);break;
+    case 'batch-cancel':void roleApi.cancel().catch(error=>{characterStatus.textContent=errorText(error);});break;
+    case 'batch-play':playBatch();break;
+    case 'batch-import':void importRoleBatch(button);break;
     case 'manual-model':{
       const open=manualModel.hidden, previous=selectedModel();toggleManualModel(open);
       if(open){$('#model').value=previous;$('#model').focus();}break;

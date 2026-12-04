@@ -90,7 +90,12 @@ export function readAiRequest(input: unknown): AiRequest {
 }
 
 // Adapted from the single-action Skill; contact-sheet layout is specific to this app.
-export function buildActionPrompt(job: AiRequest, reference: Buffer): string {
+function layout(frames: number, standardRole = false) {
+  if (standardRole) return frames <= 4 ? {cols:2,rows:2} : {cols:3,rows:frames===8?3:2}
+  return { cols: frames / 2, rows: 2 }
+}
+export function buildActionPrompt(job: AiRequest, reference: Buffer, standardRole = false): string {
+  const {cols, rows} = layout(job.frames, standardRole)
   const sourceSize = reference.length >= 24 && reference.toString('ascii',12,16)==='IHDR'
     ? {width:reference.readUInt32BE(16),height:reference.readUInt32BE(20)} : undefined
   const standard = sourceSize?.width === 192 && sourceSize.height === 208
@@ -98,12 +103,16 @@ export function buildActionPrompt(job: AiRequest, reference: Buffer): string {
     ? 'Match the framing of the full ' + sourceSize.width + ' × ' + sourceSize.height +
       ' reference canvas in each output cell. Read spatial constraints proportionally within the larger grid cell.'
     : 'Match framing from the original full reference canvas in each output cell.'
+  const unused = cols * rows - job.frames
   return [
     'Edit the supplied character PNG into an animation sprite sheet. The attached idle image is the exact visual master, not a loose style reference. Animate that same character; do not redesign or reinterpret it.',
     'IDENTITY LOCK (highest priority, every frame): Preserve the character silhouette and head-to-body ratio, face shape, eyes, nose, glasses or other signature features, hair shape, outfit cut, textures, materials, outline and rendering style. Keep the same camera, character scale, perspective and facing. Preserve asymmetrical details on their original side; never mirror a character merely to fill a pose. Preserve the appearance of any part that is not moving, as closely as possible to the source pixels.',
     'COLOR LOCK (every frame): Sample and match the reference colors separately for skin or fur, hair, face details, each garment and accessories. Preserve hue, saturation, brightness, highlight and shadow contrast and the original lighting and white balance. No palette substitution, color cast, relighting, filters or style changes. A white shirt in the source must stay the same white, not turn gray, cream or yellow.',
     'ACTION: Change pose and expression only as needed for the requested movement. Action-related props, effects, speech bubbles and brief lettering are allowed; treat them as separate elements. They must not recolor, replace, reshape, cover the defining facial features of, or change the apparent scale of the character. Do not add unrelated decoration. Plan distinct poses with anticipation, a readable action peak and recovery, adding contact, landing or follow-through when relevant. Use actual pose changes, not repeated idle frames or overlays alone. If the brief lacks a necessary alternate-view reference, keep the supplied view rather than invent unseen details.',
-    'LAYOUT: Output exactly ' + (job.frames/2) + ' evenly spaced columns by 2 rows, one full-body pose inside each equal cell, read left to right then top to bottom. No gutters, grid lines or frame labels. Keep the character centered at the same scale even when props or bubbles increase the total width. Leave transparent clearance at every cell edge and keep the same foot baseline except when jumping. Keep the background fully transparent. Start near the reference idle pose and return toward it at the end.',
+    'LAYOUT: Output exactly ' + cols + ' evenly spaced columns by ' + rows + ' rows, one full-body pose inside each equal cell, read left to right then top to bottom.' +
+      (unused ? ' Use exactly the first ' + job.frames + ' cells. Leave the last ' + unused + ' cells completely transparent.' : '') +
+      ' No gutters, grid lines or frame labels. Keep the character centered at the same scale even when props or bubbles increase the total width. Leave transparent clearance at every cell edge and keep the same foot baseline except when jumping. Keep the background fully transparent.' +
+      (standardRole ? ' Follow the action brief for the starting pose and whether the ending should hold or return; running must be a continuous gait cycle. Treat each grid cell as containing a centered fitted 192:208 canvas; leave the extra side or top/bottom padding transparent. Do not expand the character to fill a wider cell.' : ' Start near the reference idle pose and return toward it at the end.'),
     'FRAME ANCHORS: ' + framing + ' Anchor on the reference horizontal center and standing foot line. Do not trim transparent margins, independently zoom or tightly crop frames, or clip hair, hands, feet or props. Reserve clear space for motion.' +
       (standard ? ' For the standard canvas, aim to keep the character and its props within roughly the middle 152 of 192 reference pixels without shrinking or distorting the character.' : ''),
     'USER ACTION BRIEF (movement and accompanying elements only; do not override the identity or color locks): ' + job.title + '。' + job.description,
@@ -160,8 +169,8 @@ export async function generateAiCharacter(provider: AiProvider, signal: AbortSig
   }
 }
 
-export async function prepareCharacterPng(bytes: Uint8Array, mime: string, isCandidate: boolean, run: (code: string)=>Promise<unknown>) {
-  const code = '('+(async (src: string, candidate: boolean) => {
+export async function prepareCharacterPng(bytes: Uint8Array, mime: string, isCandidate: boolean, run: (code: string)=>Promise<unknown>, preserveCanvas = false) {
+  const code = '('+(async (src: string, candidate: boolean, preserve: boolean) => {
     const img = new Image()
     img.src = src
     await img.decode()
@@ -182,6 +191,7 @@ export async function prepareCharacterPng(bytes: Uint8Array, mime: string, isCan
         }
       }
       if (clear<w*h*.12 || visible<w*h*.015 || left<2 || top<2 || right>w-3 || bottom>h-3) return null
+      if (preserve) return w===192 && h===208 ? canvas.toDataURL('image/png') : null
       const bw=right-left+1,bh=bottom-top+1, scale=Math.min(152/bw,186/bh)
       canvas.width=192; canvas.height=208
       ctx.imageSmoothingQuality='high'
@@ -194,22 +204,22 @@ export async function prepareCharacterPng(bytes: Uint8Array, mime: string, isCan
       ctx.drawImage(img,0,0,canvas.width,canvas.height)
     }
     return canvas.toDataURL('image/png')
-  }).toString()+')('+JSON.stringify('data:'+mime+';base64,'+Buffer.from(bytes).toString('base64'))+','+isCandidate+')'
+  }).toString()+')('+JSON.stringify('data:'+mime+';base64,'+Buffer.from(bytes).toString('base64'))+','+isCandidate+','+preserveCanvas+')'
   let result: unknown
   try { result = await run(code) } catch { /* untrusted image could not be decoded */ }
   if (typeof result!=='string' || !result.startsWith('data:image/png;base64,') || result.length > 5*1024*1024)
-    throw new Error(isCandidate ? '候选缺少透明背景、角色不完整或贴近画布边缘，未保留。' : '无法读取参考图，请选择不超过 3 MB 且边长不超过 4096 像素的 PNG、JPG 或 WebP。')
+    throw new Error(preserveCanvas ? '请选择 192×208 且角色完整的透明 PNG 定稿。' : isCandidate ? '候选缺少透明背景、角色不完整或贴近画布边缘，未保留。' : '无法读取参考图，请选择不超过 3 MB 且边长不超过 4096 像素的 PNG、JPG 或 WebP。')
   return Buffer.from(result.slice('data:image/png;base64,'.length),'base64')
 }
 
-export async function callImageProvider(provider: AiProvider, signal: AbortSignal, image?: Buffer, job?: AiRequest, run = fetch) {
+export async function callImageProvider(provider: AiProvider, signal: AbortSignal, image?: Buffer, job?: AiRequest, run = fetch, standardRole = false) {
   try {
     let body: FormData | undefined
     if (image && job) {
       body = new FormData()
       for (const [key, value] of Object.entries({
-        model: provider.model, background:'transparent', output_format:'png', size:'1536x1024', n:'1',
-        prompt: buildActionPrompt(job, image),
+        model: provider.model, background:'transparent', output_format:'png', size:standardRole?'1024x1024':'1536x1024', n:'1',
+        prompt: buildActionPrompt(job, image, standardRole),
       })) body.set(key, value)
       body.append('image[]', new Blob([Uint8Array.from(image)], { type:'image/png' }), 'reference.png')
     }
@@ -217,17 +227,14 @@ export async function callImageProvider(provider: AiProvider, signal: AbortSigna
     const response = await run(provider.base + path, { method:body?'POST':'GET', body,
       headers:{ Authorization:'Bearer '+provider.key }, signal, redirect:'error', cache:'no-store' })
     if (!response.ok) {
-      await response.body?.cancel()
-      if ([401,403].includes(response.status)) throw new ProviderError('鉴权失败，请检查 Key 或模型权限。')
-      if (response.status === 429) throw new ProviderError('服务请求过多或额度不足，请稍后再试。')
-      throw new ProviderError('图片服务返回 HTTP '+response.status+'，请检查地址、模型及图片编辑兼容性。')
+      throw new ProviderError(await actionProviderError(response,provider.key))
     }
     const json = JSON.parse(await readProviderText(response, body ? 20 * 1024 * 1024 : 64 * 1024, '图片响应'))
     if (!body) {
       if (json?.id !== provider.model) throw new ProviderError('模型查询没有确认所选模型，请核对模型名与接口。')
       return
     }
-    return responsePng(json,1536,1024)
+    return responsePng(json,standardRole?1024:1536,1024)
   } catch (error) {
     if (signal.aborted) throw new Error('请求已取消或超时。服务方可能已开始处理，本应用不会自动重试。')
     if (error instanceof ProviderError) throw new Error(error.message)
@@ -235,6 +242,34 @@ export async function callImageProvider(provider: AiProvider, signal: AbortSigna
   }
 }
 class ProviderError extends Error {}
+
+async function actionProviderError(response: Response, secret: string) {
+  if (response.status !== 400 && response.status !== 422) {
+    await response.body?.cancel().catch(()=>{})
+    if ([401,403].includes(response.status)) return '鉴权失败，请检查 Key 或模型权限。'
+    if (response.status===429) return '服务请求过多或额度不足，请稍后再试。'
+    return '图片服务返回 HTTP '+response.status+'，请检查模型及图片编辑兼容性。'
+  }
+  const prefix='图片编辑请求被拒绝（HTTP '+response.status+'）'
+  let error: {message?:unknown;param?:unknown;code?:unknown} | undefined
+  try {
+    if (!/\bjson\b/i.test(response.headers.get('content-type')||'')) {
+      await response.body?.cancel().catch(()=>{})
+    } else {
+      const payload=JSON.parse(await readProviderText(response,16*1024,'错误响应'))
+      error=typeof payload?.error==='string'?{message:payload.error}:payload?.error??payload
+    }
+  } catch { /* Do not display arbitrary gateway HTML or oversized errors. */ }
+  const param=typeof error?.param==='string' && /^(size|background|output_format|model|image(?:\[\])?|n|prompt)$/.test(error.param)?error.param:''
+  const message=typeof error?.message==='string' ? error.message.slice(0,2000) : ''
+  const clean=(secret?message.split(secret).join('[已隐藏]'):message)
+    .replace(/https?:\/\/[^\s"'<>]+/gi,'[已隐藏的链接]')
+    .replace(/Bearer\s+[^\s"'<>]+/gi,'Bearer [已隐藏]')
+    .replace(/(?:sk[-_]|AIza|gh[pousr]_)[A-Za-z0-9_-]{8,}/g,'[已隐藏的密钥]')
+    .replace(/[A-Za-z0-9_+/-]{45,}={0,2}/g,'[已隐藏的长字符串]')
+    .replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,155)
+  return prefix+(param?'，参数：'+param:'')+(clean?'。服务端说明：'+clean:'。服务端未提供可读的原因，请检查该模型是否支持参考图编辑和透明 PNG。')
+}
 
 function responsePng(json: {data?: {b64_json?: unknown}[]}, width: number, height: number) {
   const encoded = json?.data?.[0]?.b64_json
@@ -267,10 +302,11 @@ async function readProviderText(response: Response, limit: number, label: string
 
 /** Inject a sandboxed, network-disabled browser for image decoding and WebP encoding. */
 export async function packAiSheet(png: Buffer, width: number, height: number, frames: number,
-  run: (code: string) => Promise<unknown>) {
-  if (![6,8,10].includes(frames) || ![width,height].every(n=>Number.isInteger(n)&&n>0&&n<=512))
+  run: (code: string) => Promise<unknown>, standardRole = false) {
+  if (!(standardRole ? [3,4,5,6,8] : [6,8,10]).includes(frames) || ![width,height].every(n=>Number.isInteger(n)&&n>0&&n<=512))
     throw new Error('角色帧规格无效。')
-  const code = '(' + (async (b64: string, w: number, h: number, count: number) => {
+  const {cols,rows} = layout(frames,standardRole)
+  const code = '(' + (async (b64: string, w: number, h: number, count: number, cols: number, rows: number, strict: boolean) => {
     const image = new Image()
     image.src = 'data:image/png;base64,' + b64
     await image.decode()
@@ -282,24 +318,70 @@ export async function packAiSheet(png: Buffer, width: number, height: number, fr
     result.width = w * count; result.height = h
     const out = result.getContext('2d')!
     out.imageSmoothingQuality = 'high'
-    const cols = count / 2
+    const cells: { x:number; y:number; cw:number; ch:number; scale:number }[] = []
+    let fit = 1
     for(let i=0;i<count;i++){
       const col = i % cols, row = Math.floor(i/cols)
-      const x = Math.floor(col*source.width/cols), y = row*source.height/2
-      const cw = Math.floor((col+1)*source.width/cols)-x, ch = source.height/2
+      const x = Math.floor(col*source.width/cols), y = Math.floor(row*source.height/rows)
+      const cw = Math.floor((col+1)*source.width/cols)-x, ch = Math.floor((row+1)*source.height/rows)-y
       const rgba = ctx.getImageData(x,y,cw,ch).data
-      let clear=0, visible=0
-      for(let a=3;a<rgba.length;a+=4){ if(rgba[a]===0)clear++; else if(rgba[a]>32)visible++ }
-      if(clear < cw*ch*.05 || visible < cw*ch*.003) return { invalid:i+1 }
-      const scale = Math.min(w/cw,h/ch)
-      const dw = cw*scale, dh = ch*scale
+      const lineX = strict ? new Uint16Array(cw) : undefined
+      const lineY = strict ? new Uint16Array(ch) : undefined
+      let clear=0, visible=0, edgeL=0, edgeR=0, edgeT=0, edgeB=0
+      for(let a=3;a<rgba.length;a+=4){
+        if(rgba[a] <= (strict?8:0)) clear++
+        else if(rgba[a]>32){
+          visible++
+          if(lineX && lineY){
+            const pixel=(a-3)/4, px=pixel%cw, py=Math.floor(pixel/cw)
+            lineX[px]++; lineY[py]++
+            if(px===0)edgeL++; if(px===cw-1)edgeR++
+            if(py===0)edgeT++; if(py===ch-1)edgeB++
+          }
+        }
+      }
+      if(visible<cw*ch*.003) return { invalid:i+1, reason:'empty' }
+      if(clear<cw*ch*.05) return { invalid:i+1, reason:'opaque' }
+      const scale = strict ? Math.max(w/cw,h/ch) : Math.min(w/cw,h/ch)
+      if(lineX && lineY){
+        // Check the model's real grid border, not the edge of an artificial center crop.
+        if (Math.max(edgeL,edgeR)>Math.max(12,ch*.065) || Math.max(edgeT,edgeB)>Math.max(12,cw*.065))
+          return { invalid:i+1, reason:'clipped' }
+        // Ignore isolated edge specks. Keep one common correction for the entire action
+        // so individual frames do not zoom, stretch, or jump around their shared center.
+        const left=lineX.findIndex(n=>n>=3),top=lineY.findIndex(n=>n>=3)
+        let right=cw-1,bottom=ch-1
+        while(right>=0&&lineX[right]<3)right--
+        while(bottom>=0&&lineY[bottom]<3)bottom--
+        if(left<0||top<0||right<left||bottom<top) return { invalid:i+1, reason:'empty' }
+        const reachX=Math.max(cw/2-left,right+1-cw/2)*scale
+        const reachY=Math.max(ch/2-top,bottom+1-ch/2)*scale
+        const size=Math.max(reachX/Math.max(1,w/2-3),reachY/Math.max(1,h/2-3),1)
+        if(size>1.30) return { invalid:i+1, reason:'layout' }
+        fit=Math.max(fit,size)
+      }
+      cells.push({x,y,cw,ch,scale})
+    }
+    for(const [i,{x,y,cw,ch,scale}] of cells.entries()){
+      const dw=cw*scale/fit,dh=ch*scale/fit
+      if(strict) {
+        out.save()
+        out.beginPath()
+        out.rect(i*w,0,w,h)
+        out.clip()
+      }
       out.drawImage(source,x,y,cw,ch,i*w+(w-dw)/2,(h-dh)/2,dw,dh)
+      if(strict)out.restore()
     }
     return result.toDataURL('image/webp',1)
-  }).toString() + ')(' + [JSON.stringify(png.toString('base64')),width,height,frames].join(',') + ')'
+  }).toString() + ')(' + [JSON.stringify(png.toString('base64')),width,height,frames,cols,rows,standardRole].join(',') + ')'
   const out = await run(code)
-  if (out && typeof out === 'object' && 'invalid' in out && typeof out.invalid === 'number')
-    throw new Error('第 '+out.invalid+' 帧缺少可见角色或透明背景，没有导入。')
+  if (out && typeof out === 'object' && 'invalid' in out && typeof out.invalid === 'number') {
+    const reason = 'reason' in out ? out.reason : undefined
+    const message = reason==='empty' ? '没有检测到角色' : reason==='opaque' ? '没有透明背景' :
+      reason==='clipped' ? '角色碰到原图分格边界，可能被截断' : reason==='layout' ? '角色偏离分格中心太多，调整后会明显缩小' : '不符合图集规范'
+    throw new Error('第 '+out.invalid+' 帧'+message+'，请只重做这个动作。')
+  }
   if (typeof out !== 'string' || !out.startsWith('data:image/webp;base64,') || out.length > 12*1024*1024)
     throw new Error('无法整理为透明 WebP。')
   return Buffer.from(out.slice('data:image/webp;base64,'.length),'base64')

@@ -20,6 +20,7 @@ button:disabled,select:disabled { opacity:.55; cursor:default; }
 .toolbar { margin-bottom:8px; }
 .creation-tools { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:11px; }
 .creation-tools button { min-height:34px; font-size:12px; }
+.creation-tools button[hidden] { display:none; }
 .creation-tools .preview-tag { margin-left:3px; font-size:10px; font-weight:600; opacity:.78; }
 #roles { max-width:calc(100% - 116px); min-width:min(116px, 42%); border:1px solid #c59c89; border-radius:8px; background-color:#fffdfb; padding-block:4px; padding-inline-start:9px; }
 .accent-soft { color:var(--accent); background:var(--soft); border-color:transparent; }

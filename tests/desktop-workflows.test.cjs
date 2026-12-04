@@ -113,6 +113,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   }
   const electron = {
     app, BrowserWindow: Window, Tray,
+    clipboard: { writeText: text => { mcpClipboard=text } },
     safeStorage: {
       isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'fixture',
       encryptString: (str) => Buffer.from([...str].reverse().join('')),
@@ -146,8 +147,15 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   let actionPublications=0, friendPreferenceWrites=0
   const alienId = '8'.repeat(24)
   const alien = {id:alienId,roleId:'jingjing',kind:'action',name:'上厕所',frameWidth:192,frameHeight:208,frameCount:8,frameMs:90}
+  let mcpCall, mcpStarts=0, mcpStops=0, mcpClipboard
   const substitutes = {
     electron,
+    './pets-mcp': {
+      mcpRoot: () => dir,
+      startDesktopMcp: call => { mcpStarts++; mcpCall = call; return { ready: Promise.resolve(), close() { mcpStops++ } } },
+      codexMcpCommand: (_executable, adapter) => 'fixture-command ' + adapter,
+      readMcpAction: async () => Buffer.alloc(0),
+    },
     './public-assets': {
       publicActionLocalId: id => id===alienId ? '95f7ba03-fc47-4507-b3c4-79649224cbed' : '86c0bc36-b614-4ee3-98e4-a6fa493ad701',
       createPublicAssets: () => ({
@@ -189,7 +197,7 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
     modules.set(name, module)
     vm.runInNewContext(s, {
       module, exports: module.exports, require: requireLocal, __dirname: path.join(root, 'src'),
-      process: { ...process, env: {}, platform: 'darwin' }, URL, Buffer, AbortController, crypto: require('node:crypto'),
+      process: { ...process, env: { PETS_ENABLE_AI_STUDIO: '1' }, platform: 'darwin' }, URL, Buffer, AbortController, AbortSignal, crypto: require('node:crypto'),
       setTimeout: (fn, ms) => ms === 1600 ? (finishIncomingAction = fn) : setTimeout(fn, ms),
       clearTimeout: (id) => { if (typeof id === 'function') finishIncomingAction = undefined; else clearTimeout(id) },
       setInterval: () => 0, clearInterval, console,
@@ -199,6 +207,39 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   requireLocal('./main')
   const wait = async () => { await new Promise((resolve) => setImmediate(resolve)); await new Promise((resolve) => setImmediate(resolve)) }
   await wait()
+  assert.equal(mcpStarts,0,'no MCP listener until explicitly enabled')
+  tray.menu.find(item=>item.label==='本机 MCP…').click()
+  await wait()
+  const settingsMcp=windows.find(w=>w.name==='mcp-settings.html')
+  assert.ok(settingsMcp.isVisible())
+  assert.equal(settingsMcp.options.alwaysOnTop,false)
+  const settingsGet=handlers.get('pet:mcp-get'), settingsSet=handlers.get('pet:mcp-set'), settingsCopy=handlers.get('pet:mcp-copy')
+  const settingsEvent=settingsMcp.event()
+  assert.equal(settingsGet(settingsEvent).status,'off')
+  assert.throws(()=>settingsSet(windows[0].event(),true), /重新登录/)
+  assert.throws(()=>settingsCopy(settingsEvent), /先启用/)
+  assert.equal(settingsSet(settingsEvent,true).status,'starting')
+  await wait()
+  assert.equal(settingsGet(settingsEvent).status,'ready')
+  settingsCopy(settingsEvent)
+  assert.match(mcpClipboard,/fixture-command .*pets-mcp\.js$/)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir,'state.json'))).accounts[aid].mcpEnabled,true)
+  const oldMcp=mcpCall
+  assert.equal(settingsSet(settingsEvent,false).status,'off')
+  assert.equal(mcpStops,1)
+  await assert.rejects(oldMcp('pets_list_roles',{},new AbortController().signal),/请先登录/)
+  settingsSet(settingsEvent,true)
+  await wait()
+  assert.equal(mcpStarts,2)
+  const listedMcp=(await mcpCall('pets_list_roles',{},new AbortController().signal)).roles
+  assert.equal(listedMcp.find(r=>r.selected).id,'jingjing')
+  assert.equal(listedMcp.length,3)
+  const referenceMcp=await mcpCall('pets_get_role_reference',{roleId:'xingjiuqi'},new AbortController().signal)
+  assert.equal(referenceMcp.frameWidth,192)
+  assert.equal(referenceMcp.frameHeight,208)
+  assert.equal(referenceMcp.exported,false)
+  assert.equal('imageUrl' in referenceMcp,false)
+  await assert.rejects(mcpCall('pets_get_role_reference',{roleId:'not-a-role'},new AbortController().signal),/未安装/)
   assert.deepEqual(rendered, ['jingjing'], 'cold startup must paint once after the main frame stops loading')
   assert.deepEqual(roleReports, [['jingjing','bootstrap']])
   tray.menu.find((item) => item.label === '角色选择…').click()
@@ -484,6 +525,44 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   assert.equal(await charExport(nativeAiPreview.event(),candidates[3].id),true)
   assert.deepEqual(fs.readFileSync(characterPng),referencePng)
   saveReference=undefined
+  const batchRun=handlers.get('pet:ai-role-batch-run')
+  const batchPreview=handlers.get('pet:ai-role-batch-preview')
+  const batchImport=handlers.get('pet:ai-role-batch-import')
+  const currentCandidate=candidates[3].id
+  function makeWebp(width,height) {
+    const b=Buffer.alloc(26)
+    b.write('RIFF',0); b.writeUInt32LE(18,4); b.write('WEBPVP8L',8)
+    b.writeUInt32LE(6,16); b[20]=0x2f; b.writeUInt32LE((width-1)|((height-1)<<14),21)
+    return b
+  }
+  let batchCalls=0
+  studioModule.callImageProvider=async (_provider,_signal,ref,job,_fetch,standard)=>{
+    assert.equal(standard,true);assert.deepEqual(ref,referencePng);assert.ok(job.title)
+    batchCalls++; return referencePng
+  }
+  studioModule.packAiSheet=async (_png,w,h,frames,_run,strict)=>{
+    assert.equal(strict,true);assert.equal(w,192);assert.equal(h,208)
+    return makeWebp(w*frames,h)
+  }
+  assert.throws(()=>batchRun(pet.event(),currentCandidate),/重新登录/)
+  assert.throws(()=>batchRun(nativeAiPreview.event(),candidates[0].id),/重新选择角色定稿/)
+  assert.throws(()=>batchRun(nativeAiPreview.event(),currentCandidate,'bad'),/失效/)
+  confirmStudio=0
+  assert.equal(await batchRun(nativeAiPreview.event(),currentCandidate),undefined)
+  assert.equal(batchCalls,0)
+  confirmStudio=1
+  const madeBatch=await batchRun(nativeAiPreview.event(),currentCandidate)
+  assert.equal(batchCalls,18)
+  assert.ok(madeBatch.actions.every(row=>row.hasPreview))
+  assert.match(studioConfirmations.at(-1).detail,/最多 18 次图片请求/)
+  assert.throws(()=>batchPreview(pet.event(),madeBatch.id,'wave'),/重新登录/)
+  assert.equal(batchPreview(nativeAiPreview.event(),madeBatch.id,'wave').frames.length,9)
+  const repeated=await batchRun(nativeAiPreview.event(),currentCandidate,madeBatch.id,'wave')
+  assert.equal(repeated.id,madeBatch.id)
+  assert.equal(batchCalls,19,'redo requests exactly one action')
+  confirmStudio=0
+  assert.equal(await batchImport(nativeAiPreview.event(),madeBatch.id),undefined)
+  assert.equal(actionPublications,1,'batch generation and cancelled import never publish')
   confirmStudio=0
   assert.equal(await studioCall('settings-clear'),false)
   assert.equal(studioCall('settings').hasKey,true)
@@ -537,6 +616,9 @@ test('desktop menu drives role picker and home hearts enforce zero, one and many
   const staleMenu = tray.menu
   staleMenu.find((item) => item.label?.startsWith('账号 · ')).submenu.find((item) => item.label === '退出登录').click()
   assert.ok(features.every((label) => !labels().includes(label)))
+  await assert.rejects(mcpCall('pets_list_roles',{},new AbortController().signal),/请先登录/)
+  assert.equal(mcpStops,2,'logout closes the listener')
+  assert.ok(!labels().includes('本机 MCP…'))
   listeners.emit('pet:actions-ai-preview', actionsWindow.event())
   assert.equal(windows.filter((window) => window.name === 'ai-studio.html').length, 2, 'logged-out users cannot reopen the preview')
   const menuLabels = labels()

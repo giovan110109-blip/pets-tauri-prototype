@@ -464,6 +464,7 @@ for (const button of categories) button.addEventListener('click', () => {
 ui.roles.addEventListener('change', () => { if (!locked) void chooseRole(ui.roles.value) })
 ui['community-refresh'].addEventListener('click', () => void loadCommunity())
 ui['community-more'].addEventListener('click', () => void loadCommunity(true))
+ui['open-ai-preview'].hidden = new URLSearchParams(location.search).get('aiStudio') !== '1'
 ui['open-ai-preview'].addEventListener('click', () => {
   if (!locked && role) api.openAiPreview()
 })
