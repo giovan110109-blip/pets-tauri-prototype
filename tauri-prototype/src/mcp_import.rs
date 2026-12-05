@@ -18,7 +18,7 @@ pub fn read_role(folder:&Path)->Result<role_cache::RolePackage,String>{
         .ok_or("本机角色 ID 与内置或公开角色冲突。")?;
     let hash=Sha256::digest(original).iter().take(16).map(|b|format!("{b:02x}")).collect::<String>();
     let id=format!("local-{hash}");
-    let motions=manifest["motions"].as_object().filter(|m|m.len()<=18).ok_or("角色动作规格不正确。")?;
+    let motions=manifest["motions"].as_object().filter(|m|m.len()<=role_cache::MOTIONS.len()).ok_or("角色动作规格不正确。")?;
     let mut files=BTreeMap::new();
     let mut names=BTreeSet::new();
     let mut total=0;

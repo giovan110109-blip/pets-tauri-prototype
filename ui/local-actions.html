@@ -52,15 +52,32 @@
           <p id="placeholder">选择一个动作预览。</p>
           <button id="replay" type="button" hidden><span aria-hidden="true">▷</span> 播放预览</button>
         </section>
-        <h2 id="preview-label" hidden></h2>
-        <p id="preview-meta" class="quiet" hidden></p>
-        <button id="open-assembly" class="accent-soft" type="button" hidden>用途设置 <span aria-hidden="true">›</span></button>
-        <section id="action-purpose" hidden aria-label="当前动作的用途" aria-live="polite">
+        <div class="selected-action-title">
+          <div class="selected-action-name">
+            <h2 id="preview-label" hidden></h2>
+            <p id="preview-meta" class="quiet" hidden></p>
+          </div>
+          <button id="assembly-publish" class="action-visibility" type="button" hidden>公开</button>
+        </div>
+        <section id="action-purpose" hidden aria-labelledby="action-purpose-title">
+          <h3 id="action-purpose-title">用途</h3>
           <dl class="action-purpose-list">
             <div><dt>随机播放</dt><dd id="purpose-random"></dd></div>
-            <div><dt>合照使用</dt><dd id="purpose-photo"></dd></div>
-            <div><dt>好友提醒</dt><dd id="purpose-friend"></dd></div>
+            <div><dt>合照</dt><dd id="purpose-photo"></dd></div>
+            <div id="purpose-music-row" hidden>
+              <dt><label for="assembly-music">听音乐时使用</label></dt>
+              <dd><input id="assembly-music" class="purpose-toggle" type="checkbox" aria-describedby="assembly-note" disabled></dd>
+            </div>
+            <div id="purpose-timer-row" hidden>
+              <dt><label for="assembly-timer">定时提醒</label></dt>
+              <dd><input id="assembly-timer" class="purpose-toggle" type="checkbox" role="switch" aria-describedby="assembly-note" disabled></dd>
+            </div>
+            <div>
+              <dt><label for="assembly-friends">好友提醒</label></dt>
+              <dd><span id="purpose-friend"></span><input id="assembly-friends" class="purpose-toggle" type="checkbox" role="switch" aria-describedby="purpose-friend assembly-note" hidden disabled></dd>
+            </div>
           </dl>
+          <p id="assembly-note" role="status" hidden></p>
         </section>
         <form id="editor" hidden>
           <div class="fields">
@@ -82,27 +99,6 @@
     </footer>
   </main>
   </div>
-    <dialog id="assembly" aria-labelledby="assembly-title" hidden>
-      <header class="subpanel-header">
-        <h2 id="assembly-title">动作用途</h2>
-        <button data-close-panel type="button" aria-label="关闭用途设置">×</button>
-      </header>
-      <div class="pet-window-body">
-        <p id="assembly-action-name"></p>
-        <p id="assembly-note" class="quiet" role="status"></p>
-        <div id="assembly-form">
-          <div class="assembly-uses">
-            <label><input id="assembly-friends" type="checkbox"> 好友可以发给我</label>
-            <label><input id="assembly-timer" type="checkbox"> 用在我的定时提醒</label>
-          </div>
-          <div class="actions assembly-actions">
-            <button id="assembly-try" type="button">在桌面试播</button>
-            <button id="assembly-publish" type="button" hidden>公开此动作</button>
-            <button id="assembly-remove" type="button" hidden>移除装配</button>
-          </div>
-        </div>
-      </div>
-    </dialog>
     <dialog id="standard-assembly" aria-labelledby="friend-settings-title">
       <header class="subpanel-header"><h2 id="friend-settings-title">管理好友提醒</h2><button data-close-panel type="button" aria-label="关闭好友提醒">×</button></header>
       <form id="friend-settings">
@@ -117,7 +113,7 @@
     <dialog id="community" class="community" aria-labelledby="community-title">
       <header class="subpanel-header"><h2 id="community-title">公开动作库</h2><button id="community-refresh" type="button">刷新</button><button data-close-panel type="button" aria-label="关闭公开动作库">×</button></header>
       <div class="pet-window-body">
-        <p class="quiet">公开下载不会自动允许好友触发。下载后可在动作装配中设置。</p>
+        <p class="quiet">下载后，可在动作详情开启好友提醒。</p>
         <p id="community-note" class="quiet" role="status"></p>
         <ul id="community-list" class="motion-grid"></ul>
         <button id="community-more" type="button" hidden>加载更多</button>

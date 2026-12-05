@@ -9,7 +9,7 @@ const { builtInPreview, straightPreview, display } = player
 const search = $('motion-search')
 const categories = [...document.querySelectorAll('.segments button')]
 const definitions = [
-  ['wave','挥手','interaction'], ['loveYou','比心','interaction'], ['jump','跳一跳','interaction'], ['typing','打字','interaction'],
+  ['enjoyMusic','享受音乐','interaction'], ['wave','挥手','interaction'], ['loveYou','比心','interaction'], ['jump','跳一跳','interaction'], ['typing','打字','interaction'],
   ['water','喝水','reminder'], ['stretch','伸展','reminder'], ['lunch','吃饭','reminder'], ['look-away','休息眼睛','reminder'], ['end-of-day','下班','reminder'],
   ['missYou','想你','interaction'], ['hug','拥抱','interaction'], ['cheer','加油','interaction'], ['shy','害羞','interaction'],
   ['think','思考','interaction'], ['lookAround','四处看看','interaction'], ['idle','待机','interaction'], ['runLeft','向左跑','interaction'], ['runRight','向右跑','interaction'],
@@ -26,7 +26,7 @@ function setStatus(message = '', error = false) {
   ui.status.classList.toggle('error', error)
 }
 function message(error, fallback = '操作失败') {
-  return String(error?.message || fallback).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+  return String((typeof error === 'string' ? error : error?.message) || fallback).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
 }
 function busy(value) {
   locked = value
@@ -92,6 +92,7 @@ async function selectAction(action, autoplay = true) {
   const target = role
   const preview = action.motion ? await builtInPreview(action, target) : await straightPreview(await api.load(target.id,action.id),action.name)
   if (role !== target) return
+  if (selected !== key) document.querySelector('.action-info-pane').scrollTop = 0
   selected = key
   selectedAction = action
   selectedExtra = action.group === 'custom' ? cached.find((item) => item.id === action.id) ?? action : undefined
@@ -129,6 +130,10 @@ async function refresh() {
   const entries = await api.list(target.id)
   if (target !== role) return
   cached = entries
+  if (selectedExtra) {
+    selectedExtra = cached.find(item => item.id === selectedExtra.id)
+    renderAssembly()
+  }
   renderActions()
   if ($('standard-assembly').open) updateFriendNameLabels()
 }
@@ -195,10 +200,6 @@ search.addEventListener('input', () => {
   ui.list.parentElement.scrollTop = 0
   renderActions()
 })
-const assemblyPanel = $('assembly')
-$('open-assembly').addEventListener('click', () => {
-  if (!locked && !draft && selectedExtra && !assemblyPanel.open) assemblyPanel.showModal()
-})
 const friendPanel = $('standard-assembly')
 const communityPanel = $('community')
 $('open-friend-settings').addEventListener('click', () => {
@@ -211,7 +212,7 @@ $('open-community').addEventListener('click', () => {
   communityPanel.showModal()
   if (!ui['community-list'].children.length) void loadCommunity()
 })
-for (const panel of [assemblyPanel, friendPanel, communityPanel]) {
+for (const panel of [friendPanel, communityPanel]) {
   panel.querySelector('[data-close-panel]').addEventListener('click', () => panel.close())
   panel.addEventListener('keydown', event => { if (event.key === 'Escape') event.stopPropagation() })
 }
@@ -268,7 +269,13 @@ ui.pick.addEventListener('click', async () => {
 })
 ui.cancel.addEventListener('click', () => { hideDraft(); clearPreview(); setStatus(); busy(false) })
 function replay() { player.replay(draft ? frameSpeed() : undefined) }
-ui.replay.addEventListener('click',replay)
+ui.replay.addEventListener('click', () => {
+  replay()
+  // Preview in the pane, and in the active desktop pet when it owns this action.
+  if (!locked && !draft && selectedExtra && reminders.configuration?.active && typeof api.tryOut === 'function') {
+    void api.tryOut(role.id,selectedExtra.id).catch(() => {})
+  }
+})
 ui.speed.addEventListener('change', () => { if (draft) replay() })
 ui.editor.addEventListener('submit', async (event) => {
   event.preventDefault()

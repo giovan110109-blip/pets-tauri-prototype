@@ -5,8 +5,8 @@ use std::{collections::{BTreeMap, BTreeSet}, fs::{self, File}, io::Read, path::{
 
 pub const SHEET_LIMIT: usize = 8 * 1024 * 1024;
 pub const PACKAGE_LIMIT: usize = 16 * 1024 * 1024;
-pub const MOTIONS: [&str;18] = ["idle", "runRight", "runLeft", "wave", "jump", "think", "lookAround",
-    "typing", "lunch", "end-of-day", "water", "stretch", "look-away", "missYou", "loveYou", "hug", "cheer", "shy"];
+pub const MOTIONS: [&str;19] = ["idle", "runRight", "runLeft", "wave", "jump", "think", "lookAround",
+    "typing", "lunch", "end-of-day", "water", "stretch", "look-away", "missYou", "loveYou", "hug", "cheer", "shy", "enjoyMusic"];
 
 pub fn public_id(id: &str) -> bool {
     id.strip_prefix("public-").is_some_and(|rest| rest.len() == 32 && hex(rest))
@@ -58,7 +58,7 @@ pub fn validate_package(expected: &str, manifest: Value, sheets: BTreeMap<String
     let height = number(&manifest["cellHeight"], 1, 512).ok_or_else(bad)?;
     let motions = manifest["motions"].as_object().ok_or_else(bad)?;
     const REQUIRED: [&str;3] = ["idle", "runRight", "runLeft"];
-    if !REQUIRED.iter().all(|key| motions.contains_key(*key)) || sheets.len() > 18 { return Err(bad()); }
+    if !REQUIRED.iter().all(|key| motions.contains_key(*key)) || sheets.len() > MOTIONS.len() { return Err(bad()); }
     let mut dims = BTreeMap::new();
     let mut bytes_used = 0;
     let mut pixels = 0;

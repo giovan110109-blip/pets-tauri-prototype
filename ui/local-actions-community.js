@@ -21,7 +21,7 @@ function createCommunityActions({ $, ui, api, getRole, getCached, isBlocked, bus
         const cacheLabel = () => ({missing:'未下载',offline:'可离线',outdated:'有新版'})[cacheState()]
         const detail = !entry.compatible ? (entry.incompatibility || '尺寸不符') : cacheLabel()
         const describe = () => !entry.compatible ? entry.name + ' · ' + (entry.incompatibility || '尺寸不符')
-          : (cacheState() === 'offline' ? '在桌面试播' : cacheState() === 'outdated' ? '更新' : '下载') + '「' + entry.name + '」'
+          : (cacheState() === 'offline' ? '试播' : cacheState() === 'outdated' ? '更新' : '下载') + '「' + entry.name + '」'
         const {li,button,indicator,count} = tile(entry,cacheState() === 'offline' ? '▷' : '↓',detail)
         button.dataset.compatible = String(entry.compatible)
         button.disabled = isBlocked() || !entry.compatible
@@ -53,7 +53,7 @@ function createCommunityActions({ $, ui, api, getRole, getCached, isBlocked, bus
             }
             await api.tryOut(target, entry.cachedId)
           } catch (error) {
-            const reason = message(error, '无法下载或在桌面试播。')
+            const reason = message(error, '无法下载或试播。')
             if (downloaded) { note.textContent = ''; petFeedback.toast('动作已下载，列表暂未刷新。', 'danger') }
             else if (cacheState() === 'outdated' && entry.cachedId) note.textContent = '仍可在自定义动作中使用旧版。' + reason
             else { note.textContent = ''; petFeedback.toast(reason, 'danger') }

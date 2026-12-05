@@ -76,6 +76,10 @@
       callback(value)
     }, true),
     onTyping: callback => subscribe('prototype-typing', callback, false),
+    onMusicChoice: callback => subscribe('prototype-music-choice', callback),
+    musicAction: roleId => invoke('active_music_action',{roleId}),
+    onMusicAudio: callback => subscribe('prototype-music-audio', callback),
+    musicReady: (roleId, actionId) => invoke('music_role_ready', {roleId, actionId}).catch(console.error),
     onChatUnread: callback => subscribe('prototype-chat-unread', callback, false),
     onLocalAction: callback => subscribe('prototype-play-action', callback),
     checkRole(callback) {

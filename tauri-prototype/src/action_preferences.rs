@@ -8,7 +8,12 @@ use tauri::{Manager,WebviewWindow};
 
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
-pub struct LocalUse { pub(crate) id:String,for_timer:bool }
+pub struct LocalUse {
+    pub(crate) id:String,
+    for_timer:bool,
+    #[serde(default)]
+    for_music:bool,
+}
 
 #[derive(Default)]
 pub struct LocalPreferences {
@@ -39,7 +44,8 @@ impl LocalPreferences {
         let mut seen=BTreeSet::new();
         let entries:Vec<LocalUse>=serde_json::from_slice(&role_cache::read_regular(&file,4096)?)
             .map_err(|_|"本机装配设置不正确。")?;
-        if entries.len()>24 || !entries.iter().all(|row|action_assets::id_ok(&row.id)&&seen.insert(row.id.as_str())){
+        if entries.iter().filter(|row|row.for_timer).count()>24 || entries.len()>25 ||
+            entries.iter().filter(|row|row.for_music).count()>1 || !entries.iter().all(|row|(action_assets::id_ok(&row.id) || (row.id==crate::music_audio::MOTION && row.for_music && !row.for_timer)) && seen.insert(row.id.as_str())){
             return Err("本机装配设置不正确。".into());
         }
         Ok(entries)
@@ -52,14 +58,28 @@ impl LocalPreferences {
     pub fn for_timer(&self,owner:&str,role:&str,id:&str)->bool{
         self.read(owner,role).is_ok_and(|rows|rows.iter().any(|row|row.id==id&&row.for_timer))
     }
+    pub(crate) fn music(&self,owner:&str,role:&str)->Result<Option<String>,String>{
+        Ok(self.read(owner,role)?.into_iter().find(|row|row.for_music).map(|row|row.id))
+    }
     fn set(&self,owner:&str,role:&str,id:String,for_timer:Option<bool>)->Result<Vec<LocalUse>,String>{
-        if !action_assets::id_ok(&id){return Err("动作装配参数无效。".into());}
+        self.update(owner,role,id,Some(for_timer.is_some_and(|value|value)),None)
+    }
+    fn update(&self,owner:&str,role:&str,id:String,timer:Option<bool>,music:Option<bool>)->Result<Vec<LocalUse>,String>{
+        if !(action_assets::id_ok(&id) || (id==crate::music_audio::MOTION && timer.is_none() && music.is_some())){return Err("动作装配参数无效。".into());}
         let key=Self::key(owner,role)?;
         let mut map=self.memory.lock().unwrap_or_else(|p|p.into_inner());
         let mut entries=self.stored(&key,&map)?;
-        entries.retain(|row|row.id!=id);
-        if let Some(for_timer)=for_timer {entries.push(LocalUse{id,for_timer});}
-        if entries.len()>24 {return Err("每个角色最多装配 24 项动作。".into());}
+        if music==Some(true) {
+            for row in &mut entries {row.for_music=false;}
+        }
+        let index=entries.iter().position(|row|row.id==id).unwrap_or_else(|| {
+            entries.push(LocalUse{id,for_timer:false,for_music:false});
+            entries.len()-1
+        });
+        if let Some(value)=timer {entries[index].for_timer=value;}
+        if let Some(value)=music {entries[index].for_music=value;}
+        entries.retain(|row|row.for_timer||row.for_music);
+        if entries.iter().filter(|row|row.for_timer).count()>24 {return Err("每个角色最多装配 24 项定时动作。".into());}
         if let Some(path)=self.file(&key){
             let folder=path.parent().ok_or("找不到本机装配目录。")?;
             let error=|_|"未能保存本机装配设置。".to_owned();
@@ -158,6 +178,41 @@ pub fn save_local_assembly(window:WebviewWindow,id:String,action_id:String,for_t
 }
 
 #[tauri::command]
+pub fn action_music_setting(window:WebviewWindow,id:String)->Result<Option<String>,String>{
+    let (owner,_)=action_assets::target(&window,&id)?;
+    window.state::<LocalPreferences>().music(&owner,&id)
+}
+
+#[tauri::command]
+pub fn save_music_action(window:WebviewWindow,id:String,action_id:String,enabled:bool)->Result<Option<String>,String>{
+    let (owner,_)=action_assets::target(&window,&id)?;
+    if enabled {
+        if action_id==crate::music_audio::MOTION {
+            if !window.state::<Roles>().visual(&id).is_ok_and(|value|crate::music_audio::has_motion(&value)){
+                return Err("这个角色没有听音乐动作。".into());
+            }
+        } else {
+            music_visual(window.app_handle(),&owner,&id,&action_id)?;
+        }
+    }
+    let preferences=window.state::<LocalPreferences>();
+    let rows=preferences.update(&owner,&id,action_id,None,Some(enabled))?;
+    crate::music_audio::refresh_choice(window.app_handle(),&id);
+    Ok(rows.into_iter().find(|row|row.for_music).map(|row|row.id))
+}
+
+pub(crate) fn music_visual(app:&tauri::AppHandle,owner:&str,role:&str,action:&str)->Result<Value,String>{
+    let visual=app.state::<Actions>().owned_visual(owner,role,action)?;
+    let shape=app.state::<Roles>().visual(role)?;
+    if visual["frameWidth"].as_u64()!=Some(shape["cellWidth"].as_u64().unwrap_or(192)) ||
+        visual["frameHeight"].as_u64()!=Some(shape["cellHeight"].as_u64().unwrap_or(208)) ||
+        visual["frameCount"].as_u64().unwrap_or(0)<2 {
+        return Err("听歌动作至少需要两帧，且每帧尺寸要和角色一致。".into());
+    }
+    Ok(visual)
+}
+
+#[tauri::command]
 pub async fn save_friend_settings(window:WebviewWindow,id:String,items:Value,revision:u64)->Result<Value,String>{
     let (owner,token)=action_assets::target(&window,&id)?;
     let items=normalized(&items).filter(|_|revision_valid(revision)).ok_or("好友提醒设置无效。")?;
@@ -211,6 +266,34 @@ mod tests{
         let reopened=LocalPreferences::new(Some(path));
         assert!(reopened.read(first,"jingjing").unwrap()[0].for_timer);
         assert!(reopened.set(first,"jingjing",id,None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn music_choice_is_exclusive_persistent_and_does_not_change_timers(){
+        let root=tempfile::tempdir().unwrap();
+        let path=root.path().join("uses");
+        let account="aaaaaaaaaaaaaaaaaaaaaaaa";
+        let another="bbbbbbbbbbbbbbbbbbbbbbbb";
+        let a="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let b="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+        let db=LocalPreferences::new(Some(path.clone()));
+        // Simulate the old timer-only record.
+        let key=LocalPreferences::key(account,"jingjing").unwrap();
+        fs::create_dir_all(&path).unwrap();
+        fs::write(db.file(&key).unwrap(),serde_json::to_vec(&json!([{"id":a,"forTimer":true}])).unwrap()).unwrap();
+        assert!(db.for_timer(account,"jingjing",a));
+        db.update(account,"jingjing",a.into(),None,Some(true)).unwrap();
+        db.update(account,"jingjing",b.into(),None,Some(true)).unwrap();
+        assert!(db.for_timer(account,"jingjing",a));
+        assert_eq!(db.music(account,"jingjing").unwrap().as_deref(),Some(b));
+        assert!(db.music(another,"jingjing").unwrap().is_none());
+        assert!(db.music(account,"xingjiuqi").unwrap().is_none());
+        let db=LocalPreferences::new(Some(path));
+        db.set(account,"jingjing",b.into(),None).unwrap();
+        assert_eq!(db.music(account,"jingjing").unwrap().as_deref(),Some(b));
+        db.update(account,"jingjing",b.into(),None,Some(false)).unwrap();
+        assert!(db.music(account,"jingjing").unwrap().is_none());
+        assert!(db.for_timer(account,"jingjing",a));
     }
 
     #[test]

@@ -6,14 +6,13 @@
   border-radius: 17px;
   background: var(--pet-surface, #fffcf8);
   color: var(--pet-text, #352923);
-  box-shadow: 0 12px 30px #35292335;
+  box-shadow: var(--pet-panel-shadow, none);
   font-family: var(--pet-font, system-ui);
   -webkit-app-region: no-drag;
   app-region: no-drag;
   overflow: hidden;
 }
 .pet-social-dialog[open] { display: flex; flex-direction: column; }
-.pet-social-dialog::backdrop { background: #3529234d; }
 .pet-social-dialog [hidden] { display: none !important; }
 .pet-social-header {
   flex: none; min-height: 52px; padding: 0 12px 0 16px; display: flex; align-items: center;

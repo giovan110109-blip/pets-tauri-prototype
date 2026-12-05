@@ -28,7 +28,8 @@
   --pet-radius-control: 9px;
   --pet-radius-card: 12px;
   --pet-radius-window: 19px;
-  --pet-shadow: 0 18px 32px -22px #6744336e, 0 3px 8px #51332410;
+  --pet-panel-shadow: none;
+  --pet-modal-backdrop: transparent;
   --pet-control-height: 34px;
   --pet-titlebar-height: 48px;
   --pet-titlebar-icon-size: 26px;
@@ -54,8 +55,11 @@
 .pet-window {
   display: grid; grid-template-rows: auto minmax(0, 1fr); color-scheme: light;
   min-width: 0; background: var(--pet-surface); border: 1px solid var(--pet-outline);
-  border-radius: var(--pet-radius-window); box-shadow: var(--pet-shadow); overflow: hidden;
+  border-radius: var(--pet-radius-window); box-shadow: var(--pet-panel-shadow); overflow: hidden;
 }
+/* Keep dialogs modal for focus/input, without dimming the underlying panel. */
+dialog { box-shadow: var(--pet-panel-shadow); }
+dialog::backdrop { background: var(--pet-modal-backdrop); }
 .pet-titlebar {
   min-height: var(--pet-titlebar-height); display: flex; align-items: center; gap: var(--pet-space-2);
   padding-inline: var(--pet-space-3); border-bottom: 1px solid var(--pet-line);

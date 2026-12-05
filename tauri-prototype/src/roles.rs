@@ -109,6 +109,7 @@ fn snapshot(app: &AppHandle) -> Value {
 }
 
 pub fn refresh(app: &AppHandle) {
+    crate::music_audio::clear_if_role_changed(app);
     crate::desktop_menu::refresh(app);
     if let Some(pet) = app.get_webview_window("pet") {
         let _ = pet.emit("prototype-role", snapshot(app));

@@ -165,6 +165,7 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
                 window.show()?;
             } else {
                 window.hide()?;
+                crate::music_audio::on_hide(&app);
             }
             window.emit("prototype-visible", show)?;
             refresh(&app);

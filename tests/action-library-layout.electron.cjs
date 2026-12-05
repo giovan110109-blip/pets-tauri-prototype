@@ -12,9 +12,9 @@ app.whenReady().then(async () => {
   const withIcon = html.replace('../assets/icon.png','data:image/png;base64,' + readFileSync(join(root,'assets/icon.png')).toString('base64'))
   const file = join(profile, 'local-actions.html')
   writeFileSync(file, withIcon)
-  win = new BrowserWindow({width:Number(process.env.PETS_LAYOUT_WIDTH) || 430,height:554,useContentSize:true,show:false,webPreferences:{backgroundThrottling:false}})
+  win = new BrowserWindow({width:Number(process.env.PETS_LAYOUT_WIDTH) || 430,height:554,useContentSize:true,show:false,webPreferences:{contextIsolation:false,backgroundThrottling:false}})
   await win.loadFile(file)
-  for (const file of ['ui/local-actions.css','ui/pet-select.css','build/chat-controls.css','ui/feedback.css']) {
+  for (const file of ['ui/theme.css','ui/local-actions.css','ui/pet-select.css','tauri-prototype/dist/build/chat-controls.css','ui/feedback.css']) {
     await win.webContents.insertCSS(readFileSync(join(root,file),'utf8'))
   }
   await win.webContents.executeJavaScript(`
@@ -103,7 +103,7 @@ app.whenReady().then(async () => {
     toasts.length=0
     media[1].querySelector('button').click();await settle()
     expect(playedOnDesktop[1][1]==='installed-'+'b'.repeat(24),'downloaded animation did not play on desktop')
-    expect(toasts.length===0 && !document.body.innerText.includes('已在桌面试播'),'successful trial must not show a hint')
+    expect(toasts.length===0 && !document.body.innerText.includes('已试播'),'successful trial must not show a hint')
     trialFails=true
     media[1].querySelector('button').click();await settle()
     expect(toasts.length===1 && toasts[0][0]==='桌宠正忙' && toasts[0][1]==='danger','only failed trial uses the shared toast')
@@ -130,17 +130,16 @@ app.whenReady().then(async () => {
     expect(!$('standard-assembly').open,'settings close should return to action library')
     selectedExtra=cached[0]
     renderAssembly()
-    const entry=$('open-assembly')
-    expect(!entry.hidden && entry.getBoundingClientRect().bottom<pane.getBoundingClientRect().bottom,
-      'action purpose button should be visible without scrolling')
-    entry.click()
-    const assemblyPanel=$('assembly'), title=$('assembly-title'), tryButton=$('assembly-try')
-    expect(assemblyPanel.open&&title.textContent==='动作用途','action uses should open in their own panel')
-    expect(getComputedStyle(tryButton).whiteSpace==='nowrap' && assemblyPanel.scrollHeight<=assemblyPanel.clientHeight+1,
-      'action uses should fit without cramped labels or scrolling')
-    expect(assemblyPanel.querySelectorAll('input[type=checkbox]').length===2,'action use controls missing')
-    assemblyPanel.querySelector('[data-close-panel]').click()
-    expect(!assemblyPanel.open,'action purpose panel should close independently')
+    api.saveMusicAction=async()=>null
+    renderAssembly()
+    const uses=$('action-purpose')
+    expect(!uses.hidden && !$('open-assembly') && !$('assembly'),
+      'action purposes must be inline, with no settings dialog')
+    expect(uses.querySelectorAll('input[role=switch]').length===2,
+      'both reminder switches should be inside inline purposes')
+    expect(!$('purpose-music-row').hidden && uses.contains($('assembly-music')), 'the music checkbox should be visible inline')
+    expect(uses.getBoundingClientRect().bottom<=pane.getBoundingClientRect().bottom+1,
+      'all inline purposes should fit without scrolling')
     return {labels,requests:namesRequested,downloads}
   })()`)
   assert.deepEqual(result,{labels:['叼花','喝咖啡','原动作已不可用'],requests:[['chibi-glasses',['b'.repeat(24),'c'.repeat(24)]],['chibi-glasses',['b'.repeat(24)]]],downloads:[['reference','chibi-glasses'],['skill','chibi-glasses']]})

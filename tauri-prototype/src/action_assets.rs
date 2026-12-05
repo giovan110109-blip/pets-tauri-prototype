@@ -1,6 +1,6 @@
 use crate::{accounts::{bounded,Accounts},public_catalog::{asset_id,fetch_media,Media,request},role_cache,roles::Roles};
 use base64::{engine::general_purpose::STANDARD,Engine};
-use reqwest::{Client,Url};
+use reqwest::{Client,Method,Url};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
@@ -35,6 +35,35 @@ struct Catalogue {items:Vec<PublicAction>,next:Option<String>}
 struct Detail {#[serde(flatten)] action:PublicAction,files:Vec<Media>}
 #[derive(Deserialize)]
 struct Reply<T> {success:bool,data:T}
+#[derive(Deserialize)]
+struct Visibility {id:String,hidden:bool}
+#[derive(Deserialize)]
+#[serde(rename_all="camelCase")]
+struct OwnedActions {items:Vec<Visibility>,public_ids:Vec<String>,visibility_enabled:bool}
+
+async fn owned_actions(accounts:&Accounts,token:&str,role:&str,ids:&[&str])->Result<OwnedActions,String>{
+    // All inputs are validated IDs; commas are the only list separator.
+    let data=accounts.request(Method::GET,&format!("/api/pets/assets/owned-actions?roleId={role}&ids={}",ids.join(",")),Some(token),None,None)
+        .await.map_err(|err|if err.status()==404 || (err.status()==400 && err.message=="素材 ID 无效") {
+            "服务端还不支持动作公开，请更新服务后再试。".into()
+        } else { err.message })?;
+    let result:OwnedActions=serde_json::from_value(data).map_err(|_|"动作公开状态无效。")?;
+    if result.items.len()>ids.len() || result.public_ids.len()>ids.len() ||
+        result.items.iter().any(|row|!ids.contains(&row.id.as_str())) || result.public_ids.iter().any(|id|!ids.contains(&id.as_str())) {
+        return Err("动作公开状态无效。".into());
+    }
+    Ok(result)
+}
+fn visibility_row(row:Saved,visibility:Option<&OwnedActions>)->Value {
+    let own=visibility.and_then(|state|state.items.iter().find(|item|item.id==row.public_asset_id));
+    let unavailable=visibility.is_some_and(|state|!row.public_asset_id.is_empty()&&
+        !state.public_ids.contains(&row.public_asset_id));
+    let mut value=serde_json::to_value(row).unwrap();
+    value["canManageVisibility"]=json!(own.is_some() && visibility.is_some_and(|state|state.visibility_enabled));
+    if let Some(own)=own { value["publicHidden"]=json!(own.hidden); }
+    else if unavailable {value["publicHidden"]=json!(true);}
+    value
+}
 
 pub(crate) fn role_ok(id:&str)->bool {
     matches!(id,"chibi-glasses"|"jingjing"|"xingjiuqi") || role_cache::stored_id(id)
@@ -170,7 +199,8 @@ impl Actions {
         }
         let row:Saved=serde_json::from_slice(&role_cache::read_regular(&dir.join("action.json"),8192)?)
             .map_err(|_|"本机动作损坏。")?;
-        if row.id!=id||row.role_id!=role||row.source_role_id!=role||!row.public_asset_id.is_empty()||
+        if row.id!=id||row.role_id!=role||row.source_role_id!=role||
+            (!row.public_asset_id.is_empty()&&!asset_id(&row.public_asset_id))||
             !(1..=60).contains(&row.frame_count)||!(1..=512).contains(&row.frame_width)||
             !(1..=512).contains(&row.frame_height)||!(40..=1000).contains(&row.frame_ms){
             return Err("本机动作配置无效。".into());
@@ -330,10 +360,20 @@ pub fn actions_motion_asset(window:WebviewWindow,role_id:String,motion:String)->
     Ok(detail["assetUrls"][sheet].as_str().map(str::to_owned))
 }
 #[tauri::command]
-pub fn actions_list(window:WebviewWindow,role_id:String)->Result<Vec<Saved>,String>{
-    let (owner,_)=target(&window,&role_id)?;
+pub async fn actions_list(window:WebviewWindow,role_id:String)->Result<Vec<Value>,String>{
+    let (owner,token)=target(&window,&role_id)?;
     let actions=window.state::<Actions>();
-    Ok(actions.list(&role_id).into_iter().chain(actions.private_list(&owner,&role_id)).collect())
+    let own=actions.private_list(&owner,&role_id);
+    let mut rows:Vec<_>=actions.list(&role_id).into_iter()
+        .filter(|row|!own.iter().any(|local|local.public_asset_id==row.public_asset_id))
+        .collect();
+    rows.extend(own);
+    let mut ids:Vec<_>=rows.iter().map(|row|row.public_asset_id.as_str()).filter(|id|asset_id(id)).collect();
+    ids.sort_unstable(); ids.dedup();
+    let accounts=window.state::<Accounts>();
+    let info=if ids.is_empty(){None}else{owned_actions(&accounts,&token,&role_id,&ids).await.ok()};
+    if !target(&window,&role_id).is_ok_and(|record|record==(owner,token)){return Err("账号或角色已切换。".into());}
+    Ok(rows.into_iter().map(|row|visibility_row(row,info.as_ref())).collect())
 }
 #[tauri::command]
 pub fn actions_load(window:WebviewWindow,role_id:String,id:String)->Result<Value,String>{
@@ -479,6 +519,63 @@ pub async fn save_action(window:WebviewWindow,role_id:String,draft_id:String,nam
     }
 }
 
+#[tauri::command]
+pub async fn publish_local_action(window:WebviewWindow,role_id:String,id:String)->Result<Value,String>{
+    let (owner,token)=target(&window,&role_id)?;
+    let library=window.state::<Actions>();
+    let _guard=library.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
+    let mut row=library.private_row(&owner,&role_id,&id)?;
+    if !row.public_asset_id.is_empty(){return Err("该动作已有公开记录，请直接切换可见状态。".into());}
+    if row.name.trim().is_empty()||row.name.encode_utf16().count()>24||row.name.chars().any(char::is_control){
+        return Err("名称无效：请使用 1–24 个字符。".into());
+    }
+    let accounts=window.state::<Accounts>();
+    owned_actions(&accounts,&token,&role_id,&[]).await?;
+    let directory=library.private_base(&owner,&role_id)?.join(&id);
+    let bytes=role_cache::read_regular(&directory.join("sheet.webp"),role_cache::SHEET_LIMIT)?;
+    if inspect(&bytes,row.frame_width,row.frame_height)?!=row.frame_count{return Err("本机动作帧数不匹配。".into());}
+    let draft=Draft{id,role:role_id.clone(),token:token.clone(),bytes,created:Instant::now(),
+        width:row.frame_width,height:row.frame_height,frames:row.frame_count};
+    let current=||target(&window,&role_id).is_ok_and(|record|record.0==owner && record.1==token);
+    let (client,origin)=accounts.public_http();
+    let result=publish_action(client,origin,&token,&draft,&row.name,row.frame_ms,current).await?.action;
+    if !result.valid()||result.role_id!=role_id||result.frame_width!=row.frame_width||
+        result.frame_height!=row.frame_height||result.frame_count!=row.frame_count||result.frame_ms!=row.frame_ms {
+        return Err("无法确认公开动作。".into());
+    }
+    let info=owned_actions(&accounts,&token,&role_id,&[&result.id]).await?;
+    if !info.items.iter().any(|item|item.id==result.id&&!item.hidden){
+        return Err("该动作已有公开副本，但它不是当前账号发布的。".into());
+    }
+    if !current(){return Err("账号或角色已切换。".into());}
+    row.public_asset_id=result.id;
+    let mut tmp=tempfile::NamedTempFile::new_in(&directory).map_err(|_|"动作已公开，本机状态保存失败。")?;
+    use std::io::Write;
+    tmp.write_all(&serde_json::to_vec(&row).map_err(|_|"本机动作信息无效。")?)
+        .map_err(|_|"动作已公开，本机状态保存失败。")?;
+    tmp.persist(directory.join("action.json")).map_err(|_|"动作已公开，本机状态保存失败。")?;
+    let _=window.emit("prototype-actions-changed",&role_id);
+    Ok(visibility_row(row,Some(&info)))
+}
+
+#[tauri::command]
+pub async fn set_action_visibility(window:WebviewWindow,role_id:String,id:String,hidden:bool)->Result<Value,String>{
+    let (owner,token)=target(&window,&role_id)?;
+    let library=window.state::<Actions>();
+    let _guard=library.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
+    let row=library.owned_row(&owner,&role_id,&id)?;
+    if !asset_id(&row.public_asset_id){return Err("该动作还没有公开记录。".into());}
+    let accounts=window.state::<Accounts>();
+    let data=accounts.request(Method::PATCH,&format!("/api/pets/assets/{}/visibility",row.public_asset_id),
+        Some(&token),Some(json!({"hidden":hidden})),None).await.map_err(|err|err.message)?;
+    let remote:Visibility=serde_json::from_value(data).map_err(|_|"未确认公开状态，请刷新后重试。")?;
+    if remote.id!=row.public_asset_id||remote.hidden!=hidden||!target(&window,&role_id).is_ok_and(|record|record==(owner,token)){
+        return Err("公开状态未确认，请刷新后重试。".into());
+    }
+    let _=window.emit("prototype-actions-changed",&role_id);
+    Ok(visibility_row(row,Some(&OwnedActions{items:vec![remote],public_ids:vec![],visibility_enabled:true})))
+}
+
 pub async fn photo_choices(client:&Client,origin:&Url,library:&Actions,owner:&str,selected:&Value)->Vec<Value>{
     let Some(role)=selected["id"].as_str()else{return vec![];};
     let mut result=std::collections::BTreeMap::new();
@@ -504,6 +601,7 @@ pub async fn photo_choices(client:&Client,origin:&Url,library:&Actions,owner:&st
         if before.is_none(){break;}
     }
     for local in library.private_list(owner,role){
+        if !local.public_asset_id.is_empty(){result.remove(&format!("public:{}",local.public_asset_id));}
         result.insert(local.id.clone(),json!({"id":local.id,"name":local.name,"source":"local"}));
     }
     result.into_values().collect()
@@ -597,6 +695,7 @@ pub async fn install_action(window:WebviewWindow,id:String)->Result<Saved,String
         cache_bytes:bytes.len(),cache_downloaded:cached.is_none_or(|r|r.cache_downloaded)};
     let saved=library.install(row,bytes)?;
     crate::desktop_menu::refresh(window.app_handle());
+    crate::music_audio::refresh_choice(window.app_handle(),&saved.role_id);
     Ok(saved)
 }
 #[tauri::command]
@@ -612,6 +711,7 @@ pub fn clear_action(window:WebviewWindow,id:String,bytes:usize)->Result<Value,St
     let tmp=tempfile::Builder::new().prefix(".remove-action-").tempdir_in(&dir).map_err(|_|"清理动作失败。")?;
     fs::rename(dir.join(&row.id),tmp.path().join("asset")).map_err(|_|"清理动作失败。")?;
     crate::desktop_menu::refresh(window.app_handle());
+    crate::music_audio::refresh_choice(window.app_handle(),&role);
     Ok(json!({"ok":true,"localId":row.id,"cleanupPending":false}))
 }
 

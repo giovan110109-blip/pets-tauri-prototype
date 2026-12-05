@@ -197,3 +197,57 @@ canvas:active {
     68% { transform: translateY(-1px) scaleY(1.02); }
   }
 }
+
+#music-notes {
+  position: absolute;
+  top: 0;
+  inset-inline: 0;
+  block-size: 108px;
+  pointer-events: none;
+  overflow: hidden;
+}
+#music-notes[hidden] { display: none; }
+.music-note {
+  position: absolute;
+  top: var(--start-y);
+  color: var(--note-color);
+  font: 800 var(--note-size)/1 system-ui, sans-serif;
+  text-shadow: 0 0 2px #fff7ef, 0 1px 3px #4c2b3666;
+  opacity: 0;
+  animation: pet-music-note 2.15s linear var(--note-delay) infinite both;
+}
+.music-note-left {
+  left: 11px;
+  --start-y: 61px;
+  --note-size: 23px;
+  --note-color: #c45620;
+  --note-delay: 0s;
+  --drift: -6px;
+}
+.music-note-right {
+  right: 11px;
+  --start-y: 70px;
+  --note-size: 21px;
+  --note-color: #963da7;
+  --note-delay: .33s;
+  --drift: 5px;
+}
+.music-note-echo {
+  left: 21px;
+  --start-y: 68px;
+  --note-size: 15px;
+  --note-color: #aa4173;
+  --note-delay: 1.05s;
+  --drift: -9px;
+}
+@keyframes pet-music-note {
+  0% { opacity: 0; transform: translate(0, 0) rotate(-12deg) scale(.85); }
+  13% { opacity: 1; }
+  48% { transform: translate(0, -25px) rotate(3deg) scale(1); }
+  75% { opacity: .9; }
+  100% { opacity: 0; transform: translate(var(--drift), -53px) rotate(12deg) scale(.92); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .music-note { animation: none; opacity: .92; transform: translateY(-22px); }
+  .music-note-echo { transform: translateY(-39px); }
+}

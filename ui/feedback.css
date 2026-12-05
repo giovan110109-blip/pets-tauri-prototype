@@ -28,7 +28,7 @@ button[data-pet-close]:disabled { opacity: .48; cursor: default; }
 .pet-confirmation {
   --width: min(360px, calc(100vw - 24px));
   --spacing: 16px;
-  --backdrop-color: #3529234d;
+  --backdrop-color: var(--pet-modal-backdrop, transparent);
   --wa-font-family-body: var(--pet-font, system-ui);
   --wa-form-control-border-radius: 9px;
   color: var(--pet-text, #352923);
@@ -39,7 +39,7 @@ button[data-pet-close]:disabled { opacity: .48; cursor: default; }
   border-radius: 17px;
   background: var(--pet-surface, #fffcf8);
   color: inherit;
-  box-shadow: 0 12px 28px #35292335;
+  box-shadow: var(--pet-panel-shadow, none);
 }
 .pet-confirmation::part(title) { font-size: 15px; font-weight: 700; }
 .pet-confirmation::part(body) { overflow-wrap: anywhere; }

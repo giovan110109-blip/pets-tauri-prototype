@@ -31,6 +31,8 @@ mod desktop_menu;
 mod placement;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod typing_activity;
+mod music_audio;
+mod audio_capture;
 #[cfg(target_os = "macos")]
 mod mac_spaces;
 #[cfg(target_os = "windows")]
@@ -56,6 +58,9 @@ fn main() {
         match plan.lock_ui(){Ok(Some(file))=>Some(file),Ok(None)=>return,Err(_)=>None}
     }else{None};
     tauri::Builder::default()
+        .plugin(tauri::plugin::Builder::<_, ()>::new("pet-context-menu-policy")
+            .js_init_script(include_str!("../webview-context-menu.js"))
+            .build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![drag_pet,desktop_menu::pet_context_menu,ambient::ambient_ids,ambient::ambient_visual, account_windows::account_window,
@@ -70,11 +75,13 @@ fn main() {
             action_assets::actions_motion_asset,action_assets::actions_list,action_assets::actions_load,
             action_assets::actions_public,action_assets::install_action,action_assets::clear_action,action_assets::try_action,
             action_assets::close_actions,action_assets::stage_action,action_assets::save_action,
+            action_assets::publish_local_action,action_assets::set_action_visibility,
             action_preferences::action_assembly,action_preferences::save_local_assembly,
+            action_preferences::action_music_setting,action_preferences::save_music_action,music_audio::active_music_action,
             action_preferences::save_friend_settings,action_preferences::reminder_action_names,
             chat::open_pet_chat,chat::chat_window,chat::chat_request,chat::initial_chat_mode,chat::send_desktop_heart,chat::chat_avatar,
             bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,visitor::visitor_control,
-            quick_settings::quick_reminders,quick_settings::save_quick_reminders,mcp_local::mcp_control,mcp_import::mcp_confirm,mcp_import::desktop_toast,updates::update_reply])
+            quick_settings::quick_reminders,quick_settings::save_quick_reminders,mcp_local::mcp_control,mcp_import::mcp_confirm,mcp_import::desktop_toast,updates::update_reply,music_audio::music_role_ready])
         .setup(move |app| {
             let accounts = accounts::Accounts::new(std::env::var("PETS_TAURI_API_ORIGIN").ok())
                 .map_err(|failure| std::io::Error::other(failure.message))?;
@@ -91,6 +98,7 @@ fn main() {
             let role_path_for_timers=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("personal-reminders"));
             app.manage(roles::Roles::new(role_path).map_err(std::io::Error::other)?);
             app.manage(action_assets::Actions::new(action_path).map_err(std::io::Error::other)?);
+            app.manage(music_audio::MusicAudio::default());
             app.manage(accounts);
             app.manage(mcp_local::Mcp::new(mcp_path));
             app.manage(mcp_import::Confirm::default());

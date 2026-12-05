@@ -31,7 +31,7 @@ body { margin: 0; background: transparent; }
   border-radius: 19px;
   overflow: hidden;
   background: var(--paper);
-  box-shadow: 0 2px 5px #42241630;
+  box-shadow: var(--pet-panel-shadow, none);
   color: var(--ink);
   font: 13px/1.42 var(--wa-font-family-body);
 }
@@ -152,7 +152,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible, .search-box:fo
   width: min(225px, calc(100vw - 112px)); max-height: min(258px, calc(100vh - 70px));
   display: flex; flex-direction: column; padding: 4px;
   border: 1px solid #ead6c7; border-radius: 12px;
-  background: #fffaf3; box-shadow: 0 7px 24px #6944312b;
+  background: #fffaf3; box-shadow: var(--pet-panel-shadow, none);
 }
 .reminder-options { display: grid; gap: 2px; min-height: 0; overflow: auto; padding: 2px; }
 .reminder-options button {
@@ -223,7 +223,6 @@ dialog {
 .chat-shell > dialog[open] { display: flex; flex-direction: column; overflow: hidden; }
 .chat-shell > dialog > .contacts-bar { flex: none; }
 .chat-shell > dialog > .pet-window-body { padding: 2px; margin: -2px; }
-dialog::backdrop { background: #412c244f; }
 dialog p { color: var(--muted); }
 dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
 #quick-dialog .contacts-bar { margin-bottom: 2px; }
@@ -316,7 +315,7 @@ dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
   position: absolute; z-index: 3; inset-inline: 0; bottom: calc(100% + 5px);
   max-height: min(178px, 38vh); overflow: auto; padding: 4px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--paper);
-  box-shadow: 0 5px 20px #6944312b;
+  box-shadow: var(--pet-panel-shadow, none);
 }
 #mention-picker [role=option] {
   display: flex; align-items: center; gap: 8px; min-height: 34px; width: 100%;

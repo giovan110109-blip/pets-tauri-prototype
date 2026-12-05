@@ -57,7 +57,7 @@ fn build(app: &AppHandle, label: &str, path: &str, title: &str, width: f64, heig
     let path_guard = path.split('?').next().unwrap_or_default().to_owned();
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
         .title(title).inner_size(width, height).visible(false).focused(false).decorations(false)
-        .resizable(false).transparent(transparent).shadow(!transparent).skip_taskbar(true)
+        .resizable(false).transparent(transparent).shadow(false).skip_taskbar(true)
         .on_navigation(move |url| {
             matches!((url.scheme(), url.host_str()),
                 ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))) &&

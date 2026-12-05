@@ -17,7 +17,6 @@ body { display: flow-root; margin: 0; height: 100vh; overflow: hidden; backgroun
   display: grid; grid-template-rows: auto minmax(0,1fr); overflow: hidden;
   height: calc(100vh - 10px); margin: 5px;
   border: 1px solid #e3cdbb; border-radius: 19px; background: var(--paper);
-  box-shadow: 0 2px 5px #42241630;
 }
 h2 { margin: 0 0 8px; font-size: 13px; }
 main { padding: 16px; }

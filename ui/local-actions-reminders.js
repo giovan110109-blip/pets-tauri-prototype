@@ -3,11 +3,12 @@
 function createActionReminders({ $, api, ctx, busy, message, builtIns, renderActions, loadCommunity, refresh }) {
   const reservedRandomMotions = new Set(['idle','runLeft','runRight','typing'])
   const purpose = Object.fromEntries(['random','photo','friend'].map(key => [key,$('purpose-' + key)]))
+  let musicChoice, musicLoaded = false
   let assembly, friendDraft = [], friendDirty = false, assemblyEpoch = 0
   const friendNames = new Map(), friendDownloadable = new Set(), friendNamesMissing = new Set(), friendNamesTried = new Set()
   let friendNamesPending = new Set(), friendNamesLoading = false, friendNamesFollowup = false
-  const roleActionsUI = Object.fromEntries(['assembly','assembly-note','assembly-friends','assembly-timer',
-    'assembly-remove','assembly-try','assembly-publish','friend-settings','friend-settings-note',
+  const roleActionsUI = Object.fromEntries(['assembly-note','assembly-friends','assembly-timer','assembly-music',
+    'assembly-publish','friend-settings','friend-settings-note',
     'friend-settings-list','friend-settings-save','friend-settings-reload'].map(id=>[id.replaceAll('-', '_'),$(id)]))
   function prefItems(prefs = assembly?.preferences?.data) {
     // 先采用服务端保存的顺序，再接上还没有配置过的默认项。
@@ -15,8 +16,13 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
       .map(({id}) => ({id}))] : []
   }
   function readExtraAllowed() {
-    return ctx.selectedExtra?.publicAssetId && assembly?.preferences?.data?.items
+    return ctx.selectedExtra?.publicAssetId && !ctx.selectedExtra.publicHidden && assembly?.preferences?.data?.items
       .some(({id, hidden}) => id === 'public-action-' + ctx.selectedExtra.publicAssetId && !hidden) || false
+  }
+  let useStatus, useScope
+  function useNote(text = '') {
+    roleActionsUI.assembly_note.textContent = text
+    roleActionsUI.assembly_note.hidden = !text
   }
   function renderPurpose() {
     const action = ctx.selectedExtra || ctx.selectedAction
@@ -28,51 +34,62 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
     }
     const extra = Boolean(ctx.selectedExtra)
     const random = extra || !reservedRandomMotions.has(action.id)
-    set('random', random ? '可随机播放' : '系统专用', random)
-    set('photo', '合照可用', true)
+    set('random', random ? '可用' : '系统专用', random)
+    set('photo', '可用', true)
     const pref = assembly?.preferences
     const standardId = !extra && action.group === 'reminder' ? 'motion-' + action.id : ''
-    const id = extra && action.publicAssetId ? 'public-action-' + action.publicAssetId : standardId
-    if (!id) { set('friend', extra ? '未公开 · 不可触发' : '非提醒动作', false); return }
-    if (!pref?.ok) { set('friend', assembly ? '当前不可用' : '尚未确认', false); return }
-    const row = pref.data.items.find(item => item.id === id)
-    const allowed = extra ? Boolean(row && !row.hidden) :
-      Boolean(pref.data.defaults?.some(item => item.id === id) && !row?.hidden)
-    set('friend', allowed ? (assembly.active ? '可由好友触发' : '已授权 · 角色启用后生效') : '未开启', allowed)
+    if (extra) {
+      if (action.publicHidden || !action.publicAssetId) set('friend', '未公开', false)
+      else if (!pref?.ok) set('friend', assembly ? '暂不可用' : '读取中', false)
+      else set('friend', assembly.active ? '' : '角色未启用', false)
+      return
+    }
+    if (!standardId) { set('friend', '非提醒动作', false); return }
+    if (!pref?.ok) { set('friend', assembly ? '暂不可用' : '读取中', false); return }
+    const row = pref.data.items.find(item => item.id === standardId)
+    const allowed = Boolean(pref.data.defaults?.some(item => item.id === standardId) && !row?.hidden)
+    set('friend', allowed ? (assembly.active ? '已允许' : '角色未启用') : '未开启', allowed)
   }
 
+  function musicTarget() {
+    if (ctx.draft) return undefined
+    if (ctx.selectedExtra) return ctx.selectedExtra
+    return ctx.selectedAction?.id === 'enjoyMusic' && ctx.selectedAction.motion
+      ? {id:'enjoyMusic',frameCount:ctx.selectedAction.motion.frames.length} : undefined
+  }
   function updateAssemblyControls() {
     const form = roleActionsUI
     const pref = assembly?.preferences
-    const local = ctx.selectedExtra && assembly?.local.some((item) => item.id === ctx.selectedExtra.id)
     form.assembly_timer.disabled = ctx.locked || !assembly || !ctx.selectedExtra
-    form.assembly_publish.hidden=Boolean(ctx.selectedExtra?.publicAssetId)||!ctx.selectedExtra||typeof api.publishLocalAction!=='function';
-    form.assembly_publish.disabled=ctx.locked||!pref?.ok;
-    form.assembly_friends.disabled = ctx.locked || !ctx.selectedExtra?.publicAssetId || !pref?.ok
-    form.assembly_remove.disabled = ctx.locked || !assembly || !ctx.selectedExtra
-    form.assembly_remove.hidden = !local && !readExtraAllowed()
-    form.assembly_try.disabled = ctx.locked || !assembly?.active || !ctx.selectedExtra
-    $('open-assembly').disabled = ctx.locked || !ctx.selectedExtra || Boolean(ctx.draft)
+    const item = ctx.selectedExtra
+    const linked = Boolean(item?.publicAssetId)
+    const music = musicTarget()
+    form.assembly_music.disabled = ctx.locked || !musicLoaded || !music ||
+      (music.frameCount < 2 && music.id !== musicChoice)
+    form.assembly_publish.hidden = !item || Boolean(ctx.draft) ||
+      (linked ? (!item.canManageVisibility || typeof api.setActionVisibility !== 'function')
+        : typeof api.publishLocalAction !== 'function')
+    form.assembly_publish.textContent = linked && !item?.publicHidden ? '隐藏' : '公开'
+    form.assembly_publish.disabled = ctx.locked
+    form.assembly_friends.disabled = ctx.locked || !linked || Boolean(item?.publicHidden) || !pref?.ok
     form.friend_settings_reload.disabled = ctx.locked
     form.friend_settings_list.inert = ctx.locked
     form.friend_settings_save.disabled = ctx.locked || !pref?.ok || !friendDirty
   }
   function renderAssembly() {
-    renderPurpose()
     const form = roleActionsUI
-    const unavailable = !ctx.selectedExtra || Boolean(ctx.draft)
-    if (unavailable && form.assembly.open) form.assembly.close()
-    form.assembly.hidden = $('open-assembly').hidden = unavailable
-    if (unavailable) return
-    $('assembly-action-name').textContent = ctx.selectedExtra.name ?? ''
-    const local = assembly?.local.find((item) => item.id === ctx.selectedExtra.id)
-    const allowed = readExtraAllowed()
-    form.assembly_timer.checked = local?.forTimer ?? false
-    form.assembly_friends.checked = allowed
-    form.assembly_note.textContent = !assembly ? '装配设置暂不可用。'
-      : !assembly.preferences?.ok ? (assembly.preferences?.message || '这个角色只支持本机装配。')
-      : !ctx.selectedExtra.publicAssetId ? '公开后才可以允许好友发送。'
-      : ''
+    const item = ctx.selectedExtra
+    const show = Boolean(item && !ctx.draft)
+    const music = musicTarget()
+    const scope = show || music ? ctx.role?.id + ':' + (item || music).id : ''
+    if (scope !== useScope) { useScope = scope; useStatus = undefined }
+    $('purpose-music-row').hidden = !music || typeof api.saveMusicAction !== 'function'
+    form.assembly_music.checked = Boolean(music && music.id === musicChoice)
+    $('purpose-timer-row').hidden = form.assembly_friends.hidden = !show
+    form.assembly_timer.checked = show && Boolean(assembly?.local.some(row => row.id === item.id && row.forTimer))
+    form.assembly_friends.checked = show && readExtraAllowed()
+    renderPurpose()
+    useNote(show || music ? useStatus : '')
     updateAssemblyControls()
   }
   function renderFriendSettings(reset = false) {
@@ -155,7 +172,7 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
     const label = download ? '下载' : '试播'
     const button = Object.assign(document.createElement('button'), { type:'button', textContent:label })
     button.className = 'friend-preview-button'
-    button.setAttribute('aria-label', (download ? '下载' : '在桌面试播') + '「' + title + '」')
+    button.setAttribute('aria-label', (download ? '下载' : '试播') + '「' + title + '」')
     button.addEventListener('click', async () => {
       if (ctx.locked || ctx.draft || !ctx.role) return
       const target = ctx.role
@@ -177,7 +194,7 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
         }
       } catch (error) {
         if (downloaded) roleActionsUI.friend_settings_note.textContent = '动作已下载，但列表暂未刷新，请重新打开设置。'
-        else petFeedback.toast(message(error, download ? '下载失败，请重试。' : '未能在桌面试播。'), 'danger')
+        else petFeedback.toast(message(error, download ? '下载失败，请重试。' : '未能试播。'), 'danger')
       } finally {
         button.removeAttribute('aria-busy')
         button.textContent = label
@@ -250,7 +267,7 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
       line.querySelector('.friend-original-name').textContent = title
       line.querySelector('.friend-setting-name input').placeholder = title
       renderFriendMedia(line.querySelector('.friend-setting-media'), key, title)
-      const labels = ['在桌面试播','允许好友发送','上移','下移']
+      const labels = ['试播','允许好友发送','上移','下移']
       for (const control of line.querySelectorAll('[aria-label]')) {
         const prefix = labels.find(value => control.getAttribute('aria-label').startsWith(value))
         if (prefix) control.setAttribute('aria-label', prefix + '「' + title + '」')
@@ -259,8 +276,17 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
   }
   async function loadAssembly() {
     const target = ctx.role
-    if (!target || typeof api.assembly !== 'function') return
+    if (!target) return
     const epoch = ++assemblyEpoch
+    if (typeof api.musicSetting === 'function') {
+      void api.musicSetting(target.id).then(value => {
+        if (target !== ctx.role || epoch !== assemblyEpoch) return
+        musicChoice = value
+        musicLoaded = true
+        renderAssembly()
+      }).catch(() => {})
+    }
+    if (typeof api.assembly !== 'function') return
     roleActionsUI.friend_settings_note.textContent = '正在读取设置…'
     try {
       const next = await api.assembly(target.id)
@@ -276,7 +302,7 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
   }
   async function saveExtraFriend(target, item, enabled) {
     const pref = assembly?.preferences
-    if (!item.publicAssetId || !pref?.ok) throw new Error('当前动作不能作为好友提醒。')
+    if (!item.publicAssetId || item.publicHidden || !pref?.ok) throw new Error('当前动作不能作为好友提醒。')
     const id = 'public-action-' + item.publicAssetId
     const rows = prefItems(pref.data)
     const existing = rows.find((row) => row.id === id)
@@ -302,87 +328,76 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
     }
     const item = ctx.selectedExtra, target = ctx.role.id
     const control = which === 'friends' ? form.assembly_friends : form.assembly_timer
+    if (control.disabled) { renderAssembly(); return }
     busy(true)
-    form.assembly_note.textContent = '正在保存…'
+    useStatus = '正在保存…'
+    useNote(useStatus)
     try {
       if (which === 'friends') await saveExtraFriend(target, item, enabled)
-      else assembly.local = await api.saveLocalAssembly(target, item.id, enabled)
-      renderAssembly()
-      petFeedback.toast(which === 'friends'
-        ? enabled ? '已允许好友发送这个提醒。' : '好友已不能发送这个提醒。'
-        : enabled ? '已加入我的定时提醒动作。' : '已移出我的定时提醒动作。')
+      else assembly.local = await api.saveLocalAssembly(target, item.id, enabled ? true : null)
+      useStatus = undefined
     } catch (err) {
-      renderAssembly()
-      form.assembly_note.textContent = '没有保存：' + message(err)
+      useStatus = '没有保存：' + message(err)
     } finally {
       busy(false)
+      renderAssembly()
       if (document.activeElement === document.body && !control.disabled) control.focus({preventScroll:true})
     }
   }
-
-  async function removeExtraAssembly() {
-    if (ctx.locked || !ctx.selectedExtra || !assembly || !ctx.role) return
-    const item = ctx.selectedExtra, target = ctx.role.id, form = roleActionsUI
-    const revoke = readExtraAllowed()
-    const accepted = await petFeedback.confirm({
-      title: '移除动作装配', message: '移除「' + item.name + '」的装配？',
-      detail: '使用此动作的定时提醒会保留文字。' + (revoke ? '好友也将无法再发送这个提醒。' : ''),
-      confirmLabel: '移除装配', destructive: true,
-    })
-    if (!accepted || ctx.locked || ctx.role?.id !== target || ctx.selectedExtra !== item) return
+  roleActionsUI.assembly_music.addEventListener('change', async event => {
+    const control = event.target
+    const item = musicTarget(), target = ctx.role
+    if (control.disabled || ctx.locked || !item || !target) { renderAssembly(); return }
+    const enabled = control.checked
     busy(true)
-    form.assembly_note.textContent = '正在移除…'
-    let localSaved = false
+    useStatus = undefined
     try {
-      assembly.local = await api.saveLocalAssembly(target, item.id, null)
-      localSaved = true
-      if (revoke) await saveExtraFriend(target, item, false)
+      const saved = await api.saveMusicAction(target.id, item.id, enabled)
+      if (target === ctx.role) musicChoice = saved
+    } catch (error) {
+      if (target === ctx.role) useStatus = '没有保存：' + message(error)
+    } finally {
+      busy(false)
       renderAssembly()
-      petFeedback.toast('已移除装配。')
-    } catch (err) {
-      renderAssembly()
-      form.assembly_note.textContent = (localSaved ? '已移除本机装配。好友提醒未修改：' : '没有移除：') + message(err)
-    } finally { busy(false) }
-  }
+      if (document.activeElement === document.body && !control.disabled) control.focus({preventScroll:true})
+    }
+  })
   const publishDialog=$('publish-action-confirm')
   roleActionsUI.assembly_publish.addEventListener('click', async () => {
-    if (ctx.locked || !ctx.role || !ctx.selectedExtra || ctx.selectedExtra.publicAssetId || !assembly?.preferences?.ok) return
+    if (ctx.locked || ctx.draft || !ctx.role || !ctx.selectedExtra) return
     const item = ctx.selectedExtra, target = ctx.role.id
+    const linked = Boolean(item.publicAssetId)
+    if (linked && !item.canManageVisibility) return
+    const hide = linked && !item.publicHidden
+    const label = hide ? '隐藏' : '公开'
     const accepted = await petFeedback.confirm({
-      title: '公开此动作',
-      message: '公开「' + item.name + '」后，所有用户都能在公开动作库看到它。公开不会自动开放好友提醒。',
-      confirmLabel: '确认公开', dialog: publishDialog,
+      title: label + '此动作',
+      message: hide
+        ? '隐藏「' + item.name + '」后，别人不能再下载或用它提醒你。本机动作不会删除。'
+        : '公开「' + item.name + '」后，所有用户都能在公开动作库看到它。' +
+          (linked ? '此前的好友提醒设置保持不变。' : '不会自动允许好友提醒。'),
+      confirmLabel: '确认' + label, dialog: publishDialog,
     })
     if (!accepted || ctx.locked || ctx.role?.id !== target || ctx.selectedExtra !== item) return
     busy(true)
-    roleActionsUI.assembly_note.textContent='正在上传并公开…'
-    try{
-      const saved=await api.publishLocalAction(target,item.id)
-      if(!saved?.publicAssetId)throw new Error('未能确认公开结果，可重试。')
-      ctx.selectedExtra=saved
-      ctx.cached=ctx.cached.map(row=>row.id===saved.id?saved:row)
+    try {
+      const saved = linked ? await api.setActionVisibility(target,item.id,hide) : await api.publishLocalAction(target,item.id)
+      if (!saved?.publicAssetId || Boolean(saved.publicHidden) !== hide) throw new Error('未能确认状态，请刷新后重试。')
+      ctx.selectedExtra = saved
+      ctx.cached = ctx.cached.map(row => row.id === saved.id ? saved : row)
       renderActions()
       renderAssembly()
-      petFeedback.toast('动作已公开入库。')
-      void loadCommunity()
-    }catch(error){roleActionsUI.assembly_note.textContent=message(error,'未能公开，可重试。')}
-    finally{
+      petFeedback.toast(hide ? '已隐藏，保留本机动作。' : '动作已公开。')
+      if ($('community').open) void loadCommunity()
+    } catch (error) {
+      petFeedback.toast(message(error, label + '失败，请重试。'), 'danger')
+    } finally {
       busy(false)
-      const next=ctx.selectedExtra?.publicAssetId?roleActionsUI.assembly_friends:roleActionsUI.assembly_publish
-      next.focus({preventScroll:true})
+      if (!roleActionsUI.assembly_publish.hidden) roleActionsUI.assembly_publish.focus({preventScroll:true})
     }
   })
   roleActionsUI.assembly_friends.addEventListener('change', (event) => void saveExtraUse('friends', event.target.checked))
   roleActionsUI.assembly_timer.addEventListener('change', (event) => void saveExtraUse('timer', event.target.checked))
-  roleActionsUI.assembly_remove.addEventListener('click', () => void removeExtraAssembly())
-  roleActionsUI.assembly_try.addEventListener('click', async () => {
-    if (ctx.locked || !ctx.selectedExtra) return
-    busy(true)
-    try {
-      await api.tryOut(ctx.role.id, ctx.selectedExtra.id)
-    } catch (error) { petFeedback.toast(message(error, '未能在桌面试播。'), 'danger') }
-    finally { busy(false) }
-  })
   roleActionsUI.friend_settings_reload.addEventListener('click', async () => {
     if (ctx.locked) return
     friendNamesMissing.clear()
@@ -408,7 +423,11 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
   })
   function reset() {
     assemblyEpoch++
+    musicChoice = undefined
+    musicLoaded = false
     assembly = undefined
+    useScope = useStatus = undefined
+    useNote()
     friendDraft = []
     friendDirty = false
     friendNames.clear()
