@@ -12,7 +12,7 @@ test('the action detail offers publish, hide or republish; never lets a download
   let handler, accept = true
   const make = () => ({})
   const form = { assembly_publish:button }
-  for (const key of ['assembly_timer','assembly_friends','assembly_remove','assembly_try',
+  for (const key of ['assembly_timer','assembly_music','assembly_friends','assembly_remove','assembly_try',
     'friend_settings_reload','friend_settings_list','friend_settings_save']) form[key] = make()
   const ctx = { role:{id:'jingjing'},cached:[],locked:false }
   const api = {
@@ -25,12 +25,12 @@ test('the action detail offers publish, hide or republish; never lets a download
       return {...ctx.selectedExtra,publicHidden:hidden}
     },
   }
-  const scope = vm.createContext({ roleActionsUI:form,ctx, api,$:make, readExtraAllowed:() => false,friendDirty:false,
+  const scope = vm.createContext({ roleActionsUI:form,ctx, api,$:make, readExtraAllowed:() => false,friendDirty:false,musicLoaded:false,
     assembly:{active:true,local:[],preferences:{ok:true}}, busy:value=>ctx.locked=value,
     renderActions(){},renderAssembly(){}, loadCommunity(){},message:err=>err.message,
     petFeedback:{confirm:async()=>accept,toast(){}},
   })
-  vm.runInContext(section('  function updateAssemblyControls()', '  function renderAssembly()')+
+  vm.runInContext(section('  function musicTarget()', '  function renderAssembly()')+
     section("  const publishDialog=", "  roleActionsUI.assembly_friends.addEventListener"),scope)
   const draw = () => scope.updateAssemblyControls()
   ctx.selectedExtra={id:'local-1',name:'午休一下'}

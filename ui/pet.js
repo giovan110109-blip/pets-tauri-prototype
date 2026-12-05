@@ -20,6 +20,8 @@ let pendingHeartSheet
 const incomingText = document.querySelector('#incoming-text-effect')
 const musicNotes = document.querySelector('#music-notes')
 const MUSIC = 'enjoyMusic'
+const MUSIC_RETURN_IDLE_MS = 520
+let musicResumeTimer, musicNeedsIdle = false
 let incomingTextTimer
 
 const { motions, reminderMotions, reactionMotions, typingMotion } = globalThis.petMotionData
@@ -169,17 +171,48 @@ function reportMusicRole() {
   window.pet.musicReady?.(ready ? role.id : null, ready ? musicChoice.action.id : null)
 }
 
+function canReturnToMusic() {
+  return isVisible && isMusicActive && !dragMotion && !isTyping && pressedPointer === undefined &&
+    incomingHeart.hidden && incomingText?.hidden !== false && hasMusicMotion()
+}
+
 function restingMotion() {
   if (dragMotion) return dragMotion
   if (isTyping) return 'typing'
-  if (isVisible && isMusicActive && pressedPointer === undefined &&
-      incomingHeart.hidden && incomingText?.hidden !== false && hasMusicMotion()) return MUSIC
+  if (!musicNeedsIdle && canReturnToMusic()) return MUSIC
   return 'idle'
+}
+
+function resetMusicResume() {
+  clearTimeout(musicResumeTimer)
+  musicResumeTimer = undefined
+  musicNeedsIdle = false
+}
+
+function holdMusicResume() {
+  clearTimeout(musicResumeTimer)
+  musicResumeTimer = undefined
+  if (isMusicActive && hasMusicMotion()) musicNeedsIdle = true
+}
+
+function waitInIdleBeforeMusic() {
+  if (!musicNeedsIdle || musicResumeTimer !== undefined || !canReturnToMusic() ||
+      currentMotion !== 'idle' || isReminderMotion) return
+  const returningRole = role
+  musicResumeTimer = setTimeout(() => {
+    musicResumeTimer = undefined
+    if (role !== returningRole || currentMotion !== 'idle' || isReminderMotion || !canReturnToMusic()) return
+    musicNeedsIdle = false
+    playResting()
+  }, MUSIC_RETURN_IDLE_MS)
 }
 
 function playResting(restart = false) {
   const finishedPriorityMotion = isReminderMotion
+  if ((currentMotion !== 'idle' && currentMotion !== MUSIC) ||
+      (currentMotion === MUSIC && !canReturnToMusic())) holdMusicResume()
   play(restingMotion(), restart)
+  waitInIdleBeforeMusic()
   if (finishedPriorityMotion && isVisible) window.pet.incomingActionReady()
 }
 
@@ -255,6 +288,7 @@ function play(name, restart = false, reminderMotion = false, once = false) {
     reminderMotion = false
   }
   if (name === currentMotion && !restart && isReminderMotion === reminderMotion) return
+  if (name !== 'idle' && name !== MUSIC) holdMusicResume()
   localActionGeneration++
   currentMotion = name
   if (musicNotes) musicNotes.hidden = !(name === MUSIC && isMusicActive && isVisible && hasMusicMotion())
@@ -344,6 +378,7 @@ function applyVisual(visual, images) {
   dragMotion = undefined
   lastIdleMotion = undefined
   randomActionRetryAfter.clear()
+  resetMusicResume()
   if (role?.id !== visual.id) {
     isMusicActive = false
     if (musicNotes) musicNotes.hidden = true
@@ -385,6 +420,7 @@ async function refreshMusicChoice(roleId) {
   } catch { /* Missing or evicted assets fall back to the role's dedicated built-in motion, if any. */ }
   if (request !== musicChoiceRequest || role?.id !== roleId) return
   musicChoice = selected
+  if (!hasMusicMotion()) resetMusicResume()
   reportMusicRole()
   if (!isReminderMotion && (currentMotion === MUSIC || (currentMotion === 'idle' && isMusicActive))) playResting(true)
 }
@@ -406,6 +442,7 @@ async function playLocalAction(action, ambient = false) {
   if (generation !== localActionGeneration || !isVisible || dragMotion || (ambient && !canStartIdleMotion())) return
   clearTimeout(frameTimer)
   clearTimeout(idleTimer)
+  holdMusicResume()
   currentMotion = 'local-action'
   if (musicNotes) musicNotes.hidden = true
   isReminderMotion = !ambient
@@ -461,6 +498,7 @@ window.pet.onIncomingHeart?.((attempt, id) => {
   clearIncomingHeart()
   void canvas.offsetWidth // Restart only the small fallback motion on repeated hearts.
   incomingHeart.hidden = false
+  holdMusicResume()
   if (source?.naturalWidth) play('shy', true, true)
   else {
     canvas.classList.add('heart-received')
@@ -496,6 +534,7 @@ window.pet.onIncomingConfirmation?.((attempt) => {
   incomingText.textContent = '收到啦'
   incomingText.ariaLabel = '对方已确认提醒'
   incomingText.hidden = false
+  holdMusicResume()
   canvas.classList.add('confirmation-received')
   if (currentMotion === MUSIC) playResting(true)
   incomingTextTimer = setTimeout(() => {
@@ -513,6 +552,7 @@ window.pet.onIncomingText?.((attempt) => {
   clearIncomingText()
   void canvas.offsetWidth
   incomingText.hidden = false
+  holdMusicResume()
   const source = role?.motions ? roleSheets.get(role.motions.lookAround?.sheet) : sheet
   if (source?.naturalWidth) play('lookAround', true, false, true)
   else {
@@ -555,6 +595,7 @@ window.pet.onMusicAudio?.((event) => {
   musicRevision = event.revision
   isMusicActive = event.active === true && hasMusicMotion() && isVisible
   if (!isMusicActive) {
+    resetMusicResume()
     if (musicNotes) musicNotes.hidden = true
     if (event.immediate && currentMotion === MUSIC) playResting(true)
     return
@@ -565,7 +606,7 @@ window.pet.onMusicAudio?.((event) => {
 window.pet.onVisibility((visible) => {
   if (visible === isVisible) return
   isVisible = visible
-  if (!visible) { clearIncomingHeart(); clearIncomingText(); isMusicActive = false }
+  if (!visible) { clearIncomingHeart(); clearIncomingText(); isMusicActive = false; resetMusicResume() }
   reportMusicRole()
   playResting(true)
 })
@@ -573,6 +614,7 @@ window.pet.onVisibility((visible) => {
 canvas.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || pressedPointer !== undefined) return
   pressedPointer = event.pointerId
+  holdMusicResume()
   if (currentMotion === MUSIC) playResting(true)
   canvas.setPointerCapture(pressedPointer)
   window.pet.drag('start')

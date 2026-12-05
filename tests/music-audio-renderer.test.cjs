@@ -10,18 +10,25 @@ const part=(start,end)=>{
   return source.slice(a,b)
 }
 function setup(has=true) {
-  const log=[],notes={hidden:true}
+  const log=[],notes={hidden:true},timers=new Map()
+  let serial=0
   const ctx=vm.createContext({
+    MUSIC_RETURN_IDLE_MS:520, musicResumeTimer:undefined, musicNeedsIdle:false,
+    clearTimeout:id=>timers.delete(id), setTimeout:(fn,ms)=>{timers.set(++serial,{fn,ms});return serial},
     MUSIC:'enjoyMusic', musicChoice:has?{builtIn:true,action:{id:'enjoyMusic'}}:undefined, musicChoiceRequest:0, musicRevision:0,isVisible:true,isMusicActive:false,pressedPointer:undefined,
     dragMotion:undefined,isTyping:false,isReminderMotion:false,currentMotion:'idle',
     role:{id:'jingjing',motions:has?{enjoyMusic:{sheet:'music.webp',frames:[0,1]}}:{}},
     roleSheets:new Map([['music.webp',{naturalWidth:768}]]), musicNotes:notes,
     incomingHeart:{hidden:true}, incomingText:{hidden:true},
-    window:{pet:{musicReady:(role,action)=>log.push(['ready',role,action]),onMusicAudio:fn=>{ctx.event=fn}}},
+    window:{pet:{incomingActionReady:()=>{},musicReady:(role,action)=>log.push(['ready',role,action]),onMusicAudio:fn=>{ctx.event=fn}}},
   })
-  ctx.playResting=()=>{ctx.currentMotion=ctx.restingMotion(); notes.hidden=ctx.currentMotion!=='enjoyMusic'; log.push(['play',ctx.currentMotion])}
-  vm.runInContext(part('function hasMusicMotion()', 'function playResting(')+part('window.pet.onMusicAudio?.(', 'window.pet.onVisibility('),ctx)
-  return {ctx,log,notes}
+  ctx.play=(name,restart)=>{
+    if(name!==ctx.currentMotion||restart)log.push(['play',name])
+    ctx.currentMotion=name; ctx.isReminderMotion=false; notes.hidden=name!=='enjoyMusic'
+  }
+  vm.runInContext(part('function hasMusicMotion()', 'function legacyMotionSheet(')+part('window.pet.onMusicAudio?.(', 'window.pet.onVisibility('),ctx)
+  const runTimer=(ms)=>{const row=[...timers].find(([,value])=>value.ms===ms);assert.ok(row);timers.delete(row[0]);row[1].fn()}
+  return {ctx,log,notes,timers,runTimer}
 }
 test('only the current role with the motion starts audio playback and notes',()=>{
   const {ctx,log,notes}=setup()
@@ -125,13 +132,12 @@ test('an opted-in imported action loops for a role without native music art and 
 })
 test('incoming text without a peek motion still interrupts music and resumes only if sound remains',()=>{
   for(const stillActive of [true,false]){
-    const {ctx,notes,log}=setup()
-    let finish
+    const {ctx,notes,log,timers,runTimer}=setup()
     ctx.role.motions.lookAround=undefined
     Object.assign(ctx,{
       currentMotion:'enjoyMusic',isMusicActive:true,sheet:{},
       canvas:{classList:{add:()=>{},remove:()=>{}}},canPlayIncomingAction:()=>true,
-      incomingTextTimer:undefined,clearTimeout:()=>{},setTimeout:(fn)=>{finish=fn},
+      incomingTextTimer:undefined,
     })
     notes.hidden=false
     Object.assign(ctx.window.pet,{
@@ -144,8 +150,36 @@ test('incoming text without a peek motion still interrupts music and resumes onl
     assert.equal(notes.hidden,true)
     assert.equal(ctx.incomingText.hidden,false)
     ctx.isMusicActive=stillActive
-    finish()
+    runTimer(1400)
     assert.equal(ctx.incomingText.hidden,true)
+    assert.equal(ctx.currentMotion,'idle')
+    if (stillActive) runTimer(520)
+    else assert.equal(timers.size,0)
     assert.deepEqual(log,stillActive?[['play','idle'],['play','enjoyMusic']]:[['play','idle']])
   }
+})
+
+test('finished reminder first rests; a second interruption restarts the entire idle pause',()=>{
+  const {ctx,log,timers,runTimer}=setup()
+  Object.assign(ctx,{currentMotion:'wave',isReminderMotion:true,isMusicActive:true})
+  ctx.playResting()
+  assert.deepEqual(log,[['play','idle']])
+  assert.equal(timers.size,1)
+  ctx.holdMusicResume()
+  assert.equal(timers.size,0)
+  Object.assign(ctx,{currentMotion:'local-action',isReminderMotion:true})
+  ctx.playResting()
+  assert.equal(ctx.currentMotion,'idle')
+  runTimer(520)
+  assert.equal(ctx.currentMotion,'enjoyMusic')
+})
+
+test('stop sound during the idle pause cancels the pending return',()=>{
+  const {ctx,timers}=setup()
+  Object.assign(ctx,{currentMotion:'wave',isReminderMotion:true,isMusicActive:true})
+  ctx.playResting()
+  assert.equal(timers.size,1)
+  ctx.event({roleId:'jingjing',revision:1,active:false})
+  assert.equal(timers.size,0)
+  assert.equal(ctx.currentMotion,'idle')
 })
