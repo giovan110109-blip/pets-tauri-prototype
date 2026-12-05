@@ -460,6 +460,11 @@ async function playLocalAction(action, ambient = false) {
   return true
 }
 window.pet.onLocalAction?.((action) => void playLocalAction(action))
+window.pet.onActionPreview?.(async ({ticket,action}) => {
+  const ready = !isTyping && pressedPointer === undefined && incomingHeart.hidden && incomingText?.hidden !== false
+  const started = ready && await playLocalAction(action)
+  window.pet.actionPreviewResult(ticket,Boolean(started))
+})
 function clearIncomingHeart() {
   clearTimeout(incomingHeartTimer)
   incomingHeart.hidden = true
@@ -585,6 +590,21 @@ window.pet.onMotion((name, reminder) => {
   })
   else if (!isReminderMotion || dragMotion) playResting()
 })
+window.pet.onDragMotion?.((name) => {
+  if (!isVisible) return
+  if (name === null) {
+    if (!dragMotion) return
+    dragMotion = undefined
+    pressedPointer = undefined
+    playResting()
+    window.pet.incomingActionReady()
+    return
+  }
+  if (name !== 'runLeft' && name !== 'runRight' && name !== 'idle') return
+  if (dragMotion === name) return
+  dragMotion = name
+  playResting()
+})
 window.pet.onTyping((typing) => {
   if (typing === isTyping) return
   isTyping = typing
@@ -606,7 +626,7 @@ window.pet.onMusicAudio?.((event) => {
 window.pet.onVisibility((visible) => {
   if (visible === isVisible) return
   isVisible = visible
-  if (!visible) { clearIncomingHeart(); clearIncomingText(); isMusicActive = false; resetMusicResume() }
+  if (!visible) { clearIncomingHeart(); clearIncomingText(); dragMotion = undefined; isMusicActive = false; resetMusicResume() }
   reportMusicRole()
   playResting(true)
 })

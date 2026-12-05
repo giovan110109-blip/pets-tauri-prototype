@@ -141,8 +141,8 @@ api?.onLocalChanged((id) => {
   if (role?.id === id) void refresh().catch((error) => setStatus(message(error),true))
 })
 const community = createCommunityActions({
-  $, ui, api, getRole: () => role, getCached: () => cached,
-  isBlocked: () => locked || Boolean(draft), busy, setStatus, message, tile, refresh,
+  $, ui, api, getRole: () => role,
+  isBlocked: () => locked || Boolean(draft), busy, setStatus, message, refresh,
   onCacheRemoved: (id) => {
     if (selectedExtra?.id !== id) return
     clearPreview()
@@ -210,7 +210,7 @@ $('open-friend-settings').addEventListener('click', () => {
 $('open-community').addEventListener('click', () => {
   if (!role || locked) return
   communityPanel.showModal()
-  if (!ui['community-list'].children.length) void loadCommunity()
+  void loadCommunity()
 })
 for (const panel of [friendPanel, communityPanel]) {
   panel.querySelector('[data-close-panel]').addEventListener('click', () => panel.close())
@@ -314,7 +314,7 @@ ui.editor.addEventListener('submit', async (event) => {
   } finally { busy(false) }
 })
 ui.close.addEventListener('click', () => api?.close())
-window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !event.defaultPrevented && !assemblyPanel.open && !friendPanel.open && !communityPanel.open && !petFeedback.confirming()) api?.close() })
+window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !event.defaultPrevented && !friendPanel.open && !communityPanel.open && !petFeedback.confirming()) api?.close() })
 
 async function init() {
   busy(true)

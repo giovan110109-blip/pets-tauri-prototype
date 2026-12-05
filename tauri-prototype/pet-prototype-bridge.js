@@ -17,7 +17,7 @@
     if (!event.isPrimary || !down || moved || !(event.buttons & 1)) return
     if (Math.hypot(event.screenX - down[0], event.screenY - down[1]) < 4) return
     moved = true
-    invoke('drag_pet').catch(console.error)
+    invoke('drag_pet', {initialDx:event.screenX - down[0]}).catch(console.error)
   })
   // The original pet renderer handles pointer capture and calls this bridge.
   const subscribe = (name, callback, initial) => {
@@ -71,6 +71,7 @@
       subscribe('prototype-motion', callback)
       subscribe('prototype-reminder-motion', name => callback(name,true))
     },
+    onDragMotion: callback => subscribe('prototype-drag-motion', callback),
     onVisibility: callback => subscribe('prototype-visible', value => {
       if (!value) clearEffects()
       callback(value)
@@ -81,6 +82,8 @@
     onMusicAudio: callback => subscribe('prototype-music-audio', callback),
     musicReady: (roleId, actionId) => invoke('music_role_ready', {roleId, actionId}).catch(console.error),
     onChatUnread: callback => subscribe('prototype-chat-unread', callback, false),
+    onActionPreview: callback => subscribe('prototype-preview-action', callback),
+    actionPreviewResult: (ticket,started) => invoke('action_preview_result',{ticket,started}).catch(console.error),
     onLocalAction: callback => subscribe('prototype-play-action', callback),
     checkRole(callback) {
       let revision = 0

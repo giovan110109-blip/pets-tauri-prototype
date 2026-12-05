@@ -4,7 +4,7 @@ use reqwest::{Client,Method,Url};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
-use std::{fs,path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
+use std::{collections::{BTreeMap,BTreeSet},fs,path::PathBuf,sync::{Mutex,atomic::{AtomicU64,Ordering}},time::{Duration,Instant,SystemTime,UNIX_EPOCH}};
 use tauri_plugin_dialog::DialogExt;
 use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
 
@@ -380,13 +380,17 @@ pub fn actions_load(window:WebviewWindow,role_id:String,id:String)->Result<Value
     let (owner,_)=target(&window,&role_id)?;
     window.state::<Actions>().owned_visual(&owner,&role_id,&id)
 }
+fn action_role_shape(roles:&Roles,id:&str)->Result<Value,String>{
+    crate::roles::builtin(id).map(Ok).unwrap_or_else(||roles.cache.metadata(id).map(|(manifest,_)|manifest))
+}
+
 #[tauri::command]
 pub async fn actions_public(window:WebviewWindow,before:Option<String>)->Result<Value,String>{
     let roles=window.state::<Roles>();
     let actions=window.state::<Actions>();
     let id=actions.target().ok_or("请先选择角色。")?;
     let (owner,token)=target(&window,&id)?;
-    let active=roles.visual(&id)?;
+    let active=action_role_shape(&roles,&id)?;
     if before.as_ref().is_some_and(|cursor|!asset_id(cursor)){return Err("列表页码无效。".into());}
     let accounts=window.state::<Accounts>();
     let (client,origin)=accounts.public_http();
@@ -398,12 +402,37 @@ pub async fn actions_public(window:WebviewWindow,before:Option<String>)->Result<
         page.next.as_ref().is_some_and(|n|!asset_id(n)||Some(n)==before.as_ref()){
         return Err("公开动作列表无效。".into());
     }
-    if !target(&window,&id).is_ok_and(|record|record==(owner,token)){return Err("账号或角色已切换。".into());}
+    if !target(&window,&id).is_ok_and(|(who,secret)|who==owner&&secret==token){return Err("账号或角色已切换。".into());}
+    let desktop_id=accounts.role_identity().map(|(_,assigned)|roles.active(Some((&owner,assigned.as_deref()))))
+        .ok_or("请先登录桌宠。")?;
+    let desktop=if id==desktop_id {active.clone()}else{action_role_shape(&roles,&desktop_id)?};
+    let mut labels=BTreeMap::new();
+    let mut missing=BTreeSet::new();
+    for item in &page.items {
+        if labels.contains_key(&item.role_id){continue;}
+        if let Some(row)=crate::roles::builtin(&item.role_id) {
+            labels.insert(item.role_id.clone(), (row["displayName"].as_str().unwrap_or(&item.role_id).to_owned(),None,true));
+        } else if let Ok((row,marker))=roles.cache.metadata(&item.role_id) {
+            labels.insert(item.role_id.clone(),(row["displayName"].as_str().unwrap_or(&item.role_id).to_owned(),
+                asset_id(&marker.asset).then_some(marker.asset),false));
+        } else if role_cache::public_id(&item.role_id) {missing.insert(item.role_id.clone());}
+    }
+    if !missing.is_empty() {
+        let resolved=tokio::time::timeout(Duration::from_secs(4),crate::public_catalog::action_role_labels(client,origin,missing)).await;
+        for (key,(name,asset)) in resolved.unwrap_or_default() {labels.insert(key,(name,Some(asset),false));}
+    }
+    if !target(&window,&id).is_ok_and(|(who,secret)|who==owner&&secret==token){return Err("账号或角色已切换。".into());}
     let items:Vec<Value>=page.items.into_iter().map(|item|{
         let matched=item.compatible(&active);
-        let cached=actions.row(&id,&local_id(&item.id)).ok();
+        let cached=actions.row(&item.role_id,&local_id(&item.id)).ok();
         let mut value=serde_json::to_value(&item).unwrap();
         value["compatible"]=json!(matched);
+        value["playable"]=json!(item.compatible(&desktop));
+        if let Some((name,asset,builtin))=labels.get(&item.role_id) {
+            value["roleName"]=json!(name);
+            value["roleAvatarId"]=json!(asset);
+            value["roleBuiltin"]=json!(builtin);
+        }
         if item.role_id!=id {value["incompatibility"]=json!(if item.role_id=="unbound"{"未绑定角色"}else{"其他角色"});}
         value["cacheState"]=json!(match cached {
             Some(ref row) if item.version.is_some() && item.version!=row.cache_version=>"outdated",
@@ -417,7 +446,71 @@ pub async fn actions_public(window:WebviewWindow,before:Option<String>)->Result<
         }
         value
     }).collect();
-    Ok(json!({"items":items,"next":page.next}))
+    Ok(json!({"items":items,"next":page.next,"activeRoleId":desktop_id,"activeRoleName":desktop["displayName"]}))
+}
+
+#[tauri::command]
+pub async fn action_role_thumbnail(window:WebviewWindow,id:String)->Result<Option<String>,String>{
+    let (owner,token)=account(&window)?;
+    let accounts=window.state::<Accounts>();
+    let (client,origin)=accounts.public_http();
+    let result=crate::public_catalog::thumbnail(client,origin,&id).await?;
+    if account(&window)?!=(owner,token){return Err("账号已切换。".into());}
+    Ok(result)
+}
+
+#[derive(Default)]
+pub struct PublicPreview {
+    sequence:AtomicU64,
+    pending:Mutex<Option<(u64,tokio::sync::oneshot::Sender<bool>)>>,
+}
+
+#[tauri::command]
+pub fn action_preview_result(window:WebviewWindow,ticket:u64,started:bool){
+    if window.label()!="pet"{return;}
+    let preview=window.state::<PublicPreview>();
+    let mut pending=preview.pending.lock().unwrap_or_else(|p|p.into_inner());
+    if pending.as_ref().is_some_and(|(id,_)|*id==ticket) {
+        if let Some((_,reply))=pending.take(){let _=reply.send(started);}
+    }
+}
+
+#[tauri::command]
+pub async fn try_public_action(window:WebviewWindow,role_id:String,id:String,use_cached:bool)->Result<usize,String>{
+    let auth=account(&window)?;
+    let accounts=window.state::<Accounts>();
+    let roles=window.state::<Roles>();
+    let active=|| accounts.role_identity().is_some_and(|(owner,assigned)|owner==auth.0 &&
+        roles.active(Some((&owner,assigned.as_deref())))==role_id);
+    let pet=window.app_handle().get_webview_window("pet").ok_or("请先显示桌宠。")?;
+    if !active() || !pet.is_visible().unwrap_or(false) {return Err("请先在桌面启用并显示这个角色。".into());}
+    let library=window.state::<Actions>();
+    let (client,origin)=accounts.public_http();
+    if !asset_id(&id){return Err("无效的动作编号。".into());}
+    let action=if use_cached {
+        let visual=offline_public_photo(&library,&role_id,&id)?;
+        let selected=action_role_shape(&roles,&role_id)?;
+        if visual["frameWidth"].as_u64()!=Some(selected["cellWidth"].as_u64().unwrap_or(192)) ||
+            visual["frameHeight"].as_u64()!=Some(selected["cellHeight"].as_u64().unwrap_or(208)) {
+            return Err("动作与当前角色不匹配。".into());
+        }
+        visual
+    }else{
+        let (row,bytes,_)=fetch_for_play(client,origin,&library,&action_role_shape(&roles,&role_id)?,&id,None).await?;
+        visual(&row,&bytes)
+    };
+    if account(&window)?!=auth || !active() || !pet.is_visible().unwrap_or(false){return Err("桌面角色已切换。".into());}
+    let preview=window.state::<PublicPreview>();
+    let ticket=preview.sequence.fetch_add(1,Ordering::Relaxed)+1;
+    let (send,receive)=tokio::sync::oneshot::channel();
+    *preview.pending.lock().unwrap_or_else(|p|p.into_inner())=Some((ticket,send));
+    let duration=action["frameCount"].as_u64().unwrap_or(1)*action["frameMs"].as_u64().unwrap_or(90);
+    let sent=pet.emit("prototype-preview-action",json!({"ticket":ticket,"action":action})).is_ok();
+    let started=sent && matches!(tokio::time::timeout(Duration::from_secs(3),receive).await,Ok(Ok(true)));
+    let mut pending=preview.pending.lock().unwrap_or_else(|p|p.into_inner());
+    if pending.as_ref().is_some_and(|(id,_)|*id==ticket){pending.take();}
+    if !started {return Err("桌宠正在忙，稍后再试。".into());}
+    Ok(duration as usize)
 }
 #[tauri::command]
 pub async fn stage_action(window:WebviewWindow,role_id:String)->Result<Option<Value>,String>{

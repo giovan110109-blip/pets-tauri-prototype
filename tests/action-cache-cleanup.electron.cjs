@@ -15,7 +15,7 @@ app.whenReady().then(async()=>{
     .replace(/<script\b[^>]*\bsrc="[^"]+"[^>]*><\/script>/g,'')
   const file=path.join(tmp,'local-actions.html')
   fs.writeFileSync(file,html)
-  win=new BrowserWindow({width:350,height:406,useContentSize:true,show:false,webPreferences:{sandbox:true,contextIsolation:true,backgroundThrottling:false}})
+  win=new BrowserWindow({width:350,height:406,useContentSize:true,show:false,webPreferences:{contextIsolation:false,backgroundThrottling:false}})
   await win.loadFile(file)
   const { outputFiles } = require('esbuild').buildSync({
     entryPoints:[path.join(root,'ui','chat-components.mjs')], bundle:true, format:'iife', outfile:path.join(tmp,'chat-controls.js'), write:false,
@@ -38,7 +38,7 @@ app.whenReady().then(async()=>{
       list:async()=>downloaded.map(id=>({id:'download-'+id,publicAssetId:id,name:'另一动作',frameCount:8})),
       installPublic:async id=>{downloaded.push(id);return {id:'download-'+id,cacheBytes:2048,cacheDownloaded:true}},
       load:async (roleId,id)=>{previewCalls.push([roleId,id]);throw Error('unexpected automatic preview')},
-      tryOut:async(roleId,id)=>{trialCalls.push([roleId,id])},
+      tryPublic:async(roleId,id,useCached)=>{trialCalls.push([roleId,id,useCached]);return 300},
       clearPublicCache:async(id,size)=>{removed.push([id,size]);return {cleanupPending:false}}
     }
     void 0
@@ -53,7 +53,7 @@ app.whenReady().then(async()=>{
     await loadCommunity()
     const labels=[...document.querySelectorAll('#community-list .count')].map(x=>x.textContent)
     const buttons=[...document.querySelectorAll('#community-list .cache-clear-button')]
-    const protectedOthers=buttons[1].hidden&&buttons[2].hidden
+    const protectedOthers=buttons.length===1 && buttons[0].dataset.asset==="one"
     buttons[0].click()
     const dialog=document.querySelector('#clear-action-cache'), warning=document.querySelector('#clear-cache-detail').textContent
     async function until(pred,label){for(let i=0;i<400;i++){if(pred())return;await new Promise(r=>setTimeout(r,10))}throw Error(label || '动作库确认未结束')}
@@ -67,12 +67,12 @@ app.whenReady().then(async()=>{
     await until(()=>document.querySelector('wa-toast')?.textContent.includes('下载缓存已清理。'))
     const community=document.querySelector('#community')
     community.showModal()
-    const tile=document.querySelectorAll('#community-list button.tile')[2]
-    tile.click()
-    await until(()=>!locked && tile.querySelector('.count').textContent==='可离线')
+    document.querySelector('.community-download[data-asset="three"]').click()
+    await until(()=>!locked && document.querySelector('.community-play[data-asset="three"]').closest('li').querySelector('.count').textContent.endsWith('已下载'))
     const silentDownload=trialCalls.length===0
-    tile.click()
+    document.querySelector('.community-play[data-asset="three"]').click()
     await until(()=>!locked && trialCalls.length===1)
+    const tile=document.querySelector('.community-play[data-asset="three"]')
     const downloadResult={silentDownload,trialCalls,labels,protectedOthers,warning,canceled,removed,current:document.querySelector('#community-list .count').textContent,
       downloaded,previewCalls,dialogStillOpen:community.open,focusPreserved:document.activeElement===tile}
     const stack=()=>document.querySelector('wa-toast')
@@ -90,14 +90,14 @@ app.whenReady().then(async()=>{
     const rect=toast.getBoundingClientRect()
     if (rect.left<0 || rect.right>innerWidth) throw Error('toast does not fit the narrow window')
     const button=document.createElement('button')
-    button.style.cssText='position:fixed; left:'+rect.left+'px; top:'+rect.top+'px; width:'+rect.width+'px; height:'+rect.height+'px'
+    button.style.cssText='position:fixed; z-index:6; left:'+rect.left+'px; top:'+rect.top+'px; width:'+rect.width+'px; height:'+rect.height+'px'
     document.body.append(button)
     const hit=document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2)
     button.remove()
     if (hit!==button) throw Error('toast blocks the control under it: '+(hit?.outerHTML.slice(0,180) || 'no hit')+' '+JSON.stringify(rect)+' viewport '+innerWidth+'×'+innerHeight)
 
     community.showModal()
-    const assembly=document.querySelector('#assembly')
+    const assembly=document.querySelector('#standard-assembly')
     assembly.hidden=false
     assembly.showModal()
     const warningStarted=performance.now()
@@ -121,17 +121,17 @@ app.whenReady().then(async()=>{
     if (stack().children.length!==1) throw Error('old toasts were revived')
     return downloadResult
   })()`)
-  assert.deepEqual(result.labels,['有新版','可离线','未下载'])
+  assert.deepEqual(result.labels,['jingjing · 有新版','jingjing · 已下载','jingjing · 未下载'])
   assert.equal(result.protectedOthers,true)
   assert.match(result.warning,/2 KB/)
   assert.match(result.warning,/不能离线预览/)
   assert.equal(result.canceled,true)
   assert.deepEqual(result.removed,[['one',2048]])
-  assert.equal(result.current,'未下载')
+  assert.equal(result.current,'jingjing · 未下载')
   assert.deepEqual(result.downloaded,['three'])
   assert.deepEqual(result.previewCalls,[])
   assert.equal(result.silentDownload,true)
-  assert.deepEqual(result.trialCalls,[['jingjing','download-three']])
+  assert.deepEqual(result.trialCalls,[['jingjing','three',true]])
   assert.equal(result.dialogStillOpen,true)
   assert.equal(result.focusPreserved,true)
   console.log('Action cache Chromium: cache controls, nested modal placement, download feedback, click-through and expiry passed.')

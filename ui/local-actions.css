@@ -169,3 +169,22 @@ canvas { max-height:99px; }
 .action-info-pane:has(#purpose-music-row:not([hidden])) .preview-area { min-height:100px; }
 .action-info-pane:has(#purpose-music-row:not([hidden])) .preview-area canvas { max-height:88px; }
 .action-purpose-list:has(#purpose-music-row:not([hidden])) div { min-height:24px; padding-block:2px; }
+
+#community { width:min(404px,calc(100% - 22px)); }
+#community .community-tools { position:sticky; top:0; z-index:1; background:var(--paper); padding:2px 0 7px; }
+.community-filters { display:flex; gap:6px; margin-bottom:7px; }
+.community-filters button { border-radius:16px; padding:3px 9px; min-height:28px; font-size:12px; overflow-wrap:anywhere; }
+.community-filters button[aria-pressed=true] { background:#f6e1d4; border-color:#eac5b2; color:var(--accent); }
+#community-search { display:block; width:100%; min-height:31px; padding:4px 9px; border:1px solid var(--line); border-radius:8px; background:#fffdfb; }
+#community-note:empty { display:none; }
+#community-list { grid-template-columns:minmax(0,1fr); gap:5px; }
+#community-list .community-row { min-height:51px; padding:6px 8px; display:flex; gap:8px; align-items:center; }
+.community-avatar { flex:0 0 34px; height:34px; display:grid; place-items:center; border-radius:8px; overflow:hidden; color:var(--accent); background:#f1e1d4; }
+.community-avatar img { display:block; width:100%; height:34px; object-fit:contain; }
+.community-asset-meta { flex:1; min-width:0; display:grid; gap:1px; overflow-wrap:anywhere; }
+.community-asset-meta strong { font-size:12px; }
+.community-asset-meta .count,.community-unavailable { color:var(--muted); font-size:11px; }
+.community-asset-controls { display:flex; align-items:center; flex-wrap:wrap; justify-content:flex-end; gap:4px; max-width:46%; text-align:right; }
+.community-asset-controls button { min-height:27px; padding:3px 7px; font-size:11px; white-space:nowrap; }
+.community-asset-controls .community-play { color:var(--accent); background:#fff9f2; }
+#community-more { margin-top:6px; }

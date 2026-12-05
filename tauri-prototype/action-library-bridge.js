@@ -10,6 +10,8 @@
     downloadReference: id => invoke('download_role_reference',{source:'local',id}),
     downloadSkill: () => invoke('download_action_skill'),
     listPublic: before => invoke('actions_public',{before}),
+    tryPublic: (roleId,id,useCached) => invoke('try_public_action',{roleId,id,useCached}),
+    communityRoleThumbnail: id => invoke('action_role_thumbnail',{id}),
     installPublic: id => invoke('install_action',{id}),
     clearPublicCache: (id,bytes) => invoke('clear_action',{id,bytes}),
     tryOut: (roleId,id) => invoke('try_action',{roleId,id}),

@@ -113,7 +113,13 @@
     <dialog id="community" class="community" aria-labelledby="community-title">
       <header class="subpanel-header"><h2 id="community-title">公开动作库</h2><button id="community-refresh" type="button">刷新</button><button data-close-panel type="button" aria-label="关闭公开动作库">×</button></header>
       <div class="pet-window-body">
-        <p class="quiet">下载后，可在动作详情开启好友提醒。</p>
+        <div class="community-tools">
+          <div id="community-filters" class="community-filters" aria-label="角色筛选">
+            <button type="button" data-scope="active" aria-pressed="true">当前角色</button>
+            <button type="button" data-scope="all" aria-pressed="false">全部角色</button>
+          </div>
+          <input id="community-search" type="search" placeholder="搜索动作或角色" aria-label="搜索动作或角色">
+        </div>
         <p id="community-note" class="quiet" role="status"></p>
         <ul id="community-list" class="motion-grid"></ul>
         <button id="community-more" type="button" hidden>加载更多</button>

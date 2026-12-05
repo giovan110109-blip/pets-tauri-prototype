@@ -183,3 +183,23 @@ test('stop sound during the idle pause cancels the pending return',()=>{
   assert.equal(timers.size,0)
   assert.equal(ctx.currentMotion,'idle')
 })
+
+test('native drag runs both directions, settles on release and waits before resuming music',()=>{
+  const {ctx,log,runTimer}=setup()
+  ctx.currentMotion='enjoyMusic'
+  ctx.isMusicActive=true
+  ctx.pressedPointer=4
+  ctx.window.pet.onDragMotion=fn=>{ctx.nativeDrag=fn}
+  vm.runInContext(part('window.pet.onDragMotion?.(', 'window.pet.onTyping('),ctx)
+  ctx.nativeDrag('runRight')
+  ctx.nativeDrag('runLeft')
+  ctx.nativeDrag('idle')
+  assert.equal(ctx.dragMotion,'idle')
+  assert.equal(ctx.currentMotion,'idle')
+  ctx.nativeDrag(null)
+  assert.equal(ctx.dragMotion,undefined)
+  assert.equal(ctx.pressedPointer,undefined)
+  assert.deepEqual(log,[['play','runRight'],['play','runLeft'],['play','idle']])
+  runTimer(520)
+  assert.equal(ctx.currentMotion,'enjoyMusic')
+})

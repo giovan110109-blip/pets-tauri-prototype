@@ -70,6 +70,23 @@ pub async fn page(client: &Client, origin: &Url, before: Option<&str>) -> Result
     Ok(value.data)
 }
 
+pub(crate) async fn action_role_labels(client:&Client,origin:&Url,mut missing:BTreeSet<String>)
+    -> BTreeMap<String,(String,String)> {
+    let mut result=BTreeMap::new();
+    let mut before=None;
+    // Public assets are paginated; only resolve roles needed by the displayed action page.
+    for _ in 0..8 {
+        if missing.is_empty(){break;}
+        let Ok(current)=page(client,origin,before.as_deref()).await else {break;};
+        for item in current.items {
+            if missing.remove(&item.role_id) {result.insert(item.role_id,(item.name,item.id));}
+        }
+        before=current.next;
+        if before.is_none(){break;}
+    }
+    result
+}
+
 pub async fn thumbnail(client: &Client, origin: &Url, id: &str) -> Result<Option<String>, String> {
     if !asset_id(id) { return Err("素材 ID 无效。".into()); }
     let url = origin.join(&format!("/api/pets/assets/{id}/thumbnail")).map_err(|_| "缩略图地址无效。")?;

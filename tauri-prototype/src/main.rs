@@ -32,6 +32,7 @@ mod placement;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 mod typing_activity;
 mod music_audio;
+mod drag_motion;
 mod audio_capture;
 #[cfg(target_os = "macos")]
 mod mac_spaces;
@@ -41,10 +42,14 @@ mod windows_typing;
 use tauri::{Manager, WebviewWindow};
 
 #[tauri::command]
-fn drag_pet(window: WebviewWindow) -> Result<(), String> {
+fn drag_pet(window: WebviewWindow, initial_dx: f64) -> Result<(), String> {
     if window.label()!="pet"{return Err("请从桌宠窗口拖动。".into());}
     window_position::user_drag(window.app_handle());
-    window.start_dragging().map_err(|err| err.to_string())
+    let run = drag_motion::track(window.clone(), initial_dx);
+    window.start_dragging().map_err(|err| {
+        drag_motion::stop(&window, run);
+        err.to_string()
+    })
 }
 
 fn main() {
@@ -73,7 +78,7 @@ fn main() {
             role_import::stage_role_import,role_import::confirm_role_import,role_reference::download_action_skill,
             action_assets::open_role_actions,action_assets::actions_roles,action_assets::actions_role,
             action_assets::actions_motion_asset,action_assets::actions_list,action_assets::actions_load,
-            action_assets::actions_public,action_assets::install_action,action_assets::clear_action,action_assets::try_action,
+            action_assets::actions_public,action_assets::try_public_action,action_assets::action_preview_result,action_assets::action_role_thumbnail,action_assets::install_action,action_assets::clear_action,action_assets::try_action,
             action_assets::close_actions,action_assets::stage_action,action_assets::save_action,
             action_assets::publish_local_action,action_assets::set_action_visibility,
             action_preferences::action_assembly,action_preferences::save_local_assembly,
@@ -99,6 +104,7 @@ fn main() {
             app.manage(roles::Roles::new(role_path).map_err(std::io::Error::other)?);
             app.manage(action_assets::Actions::new(action_path).map_err(std::io::Error::other)?);
             app.manage(music_audio::MusicAudio::default());
+            app.manage(action_assets::PublicPreview::default());
             app.manage(accounts);
             app.manage(mcp_local::Mcp::new(mcp_path));
             app.manage(mcp_import::Confirm::default());
