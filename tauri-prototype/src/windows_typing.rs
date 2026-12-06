@@ -1,6 +1,6 @@
 // Handle only the count of keyboard make events. The renderer receives a boolean,
 // never a key, device identifier, or timestamp. Nothing is persisted.
-use crate::typing_activity::TypingActivity;
+use crate::typing_activity::{self, TypingActivity};
 use std::{
     ffi::c_void,
     mem::{size_of, MaybeUninit},
@@ -178,19 +178,24 @@ impl Drop for InputWindow {
 }
 
 pub fn start<R: Runtime>(window: WebviewWindow<R>) {
-    thread::spawn(move || {
+    thread::spawn(move || loop {
+        let epoch = typing_activity::wait_active();
         let Some(input) = InputWindow::open() else {
             eprintln!("prototype: Unable to register keyboard activity");
             return;
         };
         let mut activity = TypingActivity::default();
-        loop {
+        while typing_activity::current(epoch) {
             if let Some(next) = activity.update(Instant::now(), true, input.drain()) {
                 if window.emit("prototype-typing", next).is_err() {
-                    break;
+                    return;
                 }
             }
-            thread::sleep(Duration::from_millis(40));
+            typing_activity::wait_poll(epoch, Duration::from_millis(40));
+        }
+        drop(input);
+        if window.emit("prototype-typing", false).is_err() {
+            return;
         }
     });
 }

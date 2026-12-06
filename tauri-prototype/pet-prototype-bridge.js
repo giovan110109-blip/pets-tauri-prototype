@@ -76,6 +76,15 @@
       if (!value) clearEffects()
       callback(value)
     }, true),
+    onDesktopSystem(callback) {
+      let received = false
+      listen('prototype-desktop-system', ({payload}) => {
+        received = true
+        callback(payload)
+      }).then(() => invoke('desktop_system_state')).then(value => {
+        if (!received) callback(value)
+      }).catch(console.error)
+    },
     onTyping: callback => subscribe('prototype-typing', callback, false),
     onMusicChoice: callback => subscribe('prototype-music-choice', callback),
     musicAction: roleId => invoke('active_music_action',{roleId}),

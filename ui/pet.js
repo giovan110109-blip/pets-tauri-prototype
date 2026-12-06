@@ -34,6 +34,7 @@ const heartLitDuration = 3_500
 let currentMotion = 'idle'
 let isReminderMotion = false
 let isVisible = false
+let windowVisible = false, systemAsleep = false, lowPower = false
 let isTyping = false
 let isMusicActive = false
 let musicRevision = 0
@@ -271,6 +272,7 @@ async function playRandomMotion() {
 }
 
 function scheduleIdleMotion() {
+  if (lowPower) return
   const first = lastIdleMotion === undefined
   idleTimer = setTimeout(async () => {
     if (currentMotion !== 'idle' || !isVisible || idleTimer !== pendingTimer) return
@@ -328,7 +330,7 @@ function play(name, restart = false, reminderMotion = false, once = false) {
     } else if (name === 'idle' && !once && index === 1) {
       nextIdleBlink = performance.now() + idleBlinkInterval
     }
-    if (name === 'idle' && frames.length === 1 && !once) return
+    if (name === 'idle' && !once && (frames.length === 1 || lowPower)) return
     index++
     if ((name === MUSIC ? isMusicActive && pressedPointer === undefined : loop) &&
         !reminderMotion && !once && index === frames.length) index = 0
@@ -606,7 +608,7 @@ window.pet.onDragMotion?.((name) => {
   playResting()
 })
 window.pet.onTyping((typing) => {
-  if (typing === isTyping) return
+  if (!isVisible || typing === isTyping) return
   isTyping = typing
   if (!isReminderMotion) playResting()
 })
@@ -623,12 +625,30 @@ window.pet.onMusicAudio?.((event) => {
   if (currentMotion === 'idle' && !isReminderMotion) playResting()
   else if (currentMotion === MUSIC && musicNotes) musicNotes.hidden = false
 })
-window.pet.onVisibility((visible) => {
+function updateVisibility() {
+  const visible = windowVisible && !systemAsleep
   if (visible === isVisible) return
   isVisible = visible
-  if (!visible) { clearIncomingHeart(); clearIncomingText(); dragMotion = undefined; isMusicActive = false; resetMusicResume() }
+  if (!visible) {
+    clearIncomingHeart(); clearIncomingText()
+    dragMotion = undefined; pressedPointer = undefined; isTyping = false
+    isMusicActive = false; resetMusicResume()
+  }
   reportMusicRole()
   playResting(true)
+}
+window.pet.onVisibility((visible) => {
+  windowVisible = visible
+  updateVisibility()
+})
+window.pet.onDesktopSystem?.((state) => {
+  if (!state) return
+  const wasVisible = isVisible, changedPower = lowPower !== (state.lowPower === true)
+  lowPower = state.lowPower === true
+  systemAsleep = state.asleep === true
+  updateVisibility()
+  // Do not interrupt a reminder, an explicit action, or music to save power.
+  if (changedPower && wasVisible && isVisible && currentMotion === 'idle') playResting(true)
 })
 
 canvas.addEventListener('pointerdown', (event) => {

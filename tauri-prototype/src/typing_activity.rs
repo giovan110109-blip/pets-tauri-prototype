@@ -41,10 +41,83 @@ impl TypingActivity {
     }
 }
 
+// When hidden or asleep, park the worker with no timed wakeups.
+#[derive(Clone, Copy, Debug)]
+struct Gate {
+    visible: bool,
+    awake: bool,
+    epoch: u64,
+}
+impl Gate {
+    fn active(self) -> bool {
+        self.visible && self.awake
+    }
+    fn change(&mut self, visible: Option<bool>, awake: Option<bool>) -> bool {
+        let before = self.active();
+        if let Some(value) = visible {
+            self.visible = value;
+        }
+        if let Some(value) = awake {
+            self.awake = value;
+        }
+        if before == self.active() {
+            return false;
+        }
+        self.epoch = self.epoch.wrapping_add(1);
+        true
+    }
+}
+static GATE: std::sync::Mutex<Gate> = std::sync::Mutex::new(Gate {
+    visible: true,
+    awake: true,
+    epoch: 0,
+});
+static SIGNAL: std::sync::Condvar = std::sync::Condvar::new();
+fn change(visible: Option<bool>, awake: Option<bool>) {
+    if GATE.lock().unwrap().change(visible, awake) {
+        SIGNAL.notify_one();
+    }
+}
+pub fn visible(value: bool) {
+    change(Some(value), None);
+}
+pub fn awake(value: bool) {
+    change(None, Some(value));
+}
+pub fn wait_active() -> u64 {
+    SIGNAL
+        .wait_while(GATE.lock().unwrap(), |gate| !gate.active())
+        .unwrap()
+        .epoch
+}
+pub fn current(epoch: u64) -> bool {
+    let gate = GATE.lock().unwrap();
+    gate.active() && gate.epoch == epoch
+}
+pub fn wait_poll(epoch: u64, delay: Duration) {
+    let _ = SIGNAL.wait_timeout_while(GATE.lock().unwrap(), delay, |gate| {
+        gate.active() && gate.epoch == epoch
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn gate_requires_both_signals_and_invalidates_a_stale_poll() {
+        let mut gate = Gate {
+            visible: true,
+            awake: true,
+            epoch: 0,
+        };
+        assert!(gate.change(None, Some(false)));
+        assert!(!gate.change(Some(false), None));
+        assert!(!gate.change(None, Some(true)));
+        assert!(gate.change(Some(true), None));
+        assert!(gate.active());
+        assert_eq!(gate.epoch, 2);
+    }
     #[test]
     fn starts_after_three_recent_presses_and_stops_after_silence() {
         let mut activity = TypingActivity::default();

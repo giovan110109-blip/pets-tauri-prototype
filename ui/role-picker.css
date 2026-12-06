@@ -49,6 +49,7 @@ button:hover:not(:disabled) { border-color:var(--active-edge); }
 .toolbar button,.role-footer-actions button { font-size:12px; white-space:nowrap; font-weight:650; }
 #import,.primary { background:#9c351f; color:#fff; border-color:transparent; }
 #download-role-skill,#focused-reference,#selected-actions { color:var(--accent); }
+#focused-use,#focused-install { min-inline-size:76px; }
 .search-row { display:flex; gap:6px; margin:8px 11px 0; }
 #role-search { min-width:0; flex:1; min-height:32px; padding:5px 9px; border:1px solid var(--edge); border-radius:8px; background:var(--card); }
 #role-scroll { overscroll-behavior:contain; padding:9px 11px 12px; }

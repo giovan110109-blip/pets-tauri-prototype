@@ -4,7 +4,7 @@ use crate::{accounts::Accounts,action_assets::{self,Actions,Saved},public_catalo
 use serde::{Serialize,Deserialize};
 use serde_json::Value;
 use sha2::{Digest,Sha256};
-use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::{Path,PathBuf},sync::Mutex,time::{Duration,Instant}};
+use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::{Path,PathBuf},sync::Mutex,time::{Duration,Instant,SystemTime}};
 use tauri::{AppHandle,Manager,WebviewWindow};
 const ROLE_CAP:usize=128*1024*1024;
 const INDEX_CAP:usize=1024*1024;
@@ -35,10 +35,11 @@ fn folder_ok(parent:&Path)->bool{
     [Some(parent),parent.parent(),parent.parent().and_then(Path::parent)].into_iter().flatten()
         .all(|path|fs::symlink_metadata(path).is_ok_and(|m|m.is_dir()))
 }
-fn index(root:&Path,role:&str)->Index{
-    if !folder_ok(root){return Index::default();}
-    let Some(mut index)=role_cache::read_regular(&root.join("index.json"),INDEX_CAP).ok()
-        .and_then(|raw|serde_json::from_slice::<Index>(&raw).ok())else{return Index::default();};
+fn index(root:&Path,role:&str)->Index{load_index(root,role).0}
+fn load_index(root:&Path,role:&str)->(Index,Vec<u8>){
+    if !folder_ok(root){return (Index::default(),vec![]);}
+    let Ok(raw)=role_cache::read_regular(&root.join("index.json"),INDEX_CAP) else{return (Index::default(),vec![]);};
+    let Ok(mut index)=serde_json::from_slice::<Index>(&raw) else{return (Index::default(),raw);};
     let mut sum=0;
     let mut seen=BTreeSet::new();
     index.items.retain(|row|{
@@ -48,7 +49,7 @@ fn index(root:&Path,role:&str)->Index{
         if val["publicAssetId"]!=row.id||val["roleId"]!=role||val["sourceRoleId"]!=role||val["cacheBytes"]!=row.bytes{return false;}
         sum+=row.bytes;sum<=ROLE_CAP
     });
-    index
+    (index,raw)
 }
 fn verified(root:&Path,entry:&Cached)->Option<Vec<u8>>{
     let bytes=role_cache::read_regular(&root.join(location(entry)),entry.bytes).ok()?;
@@ -69,8 +70,31 @@ fn atomic(path:&Path,body:&[u8])->Result<(),String>{
 fn eligible(available:Option<&BTreeSet<String>>,public:Option<&str>)->bool{
     match (available,public){(Some(catalog),Some(id))=>catalog.contains(id),_=>true}
 }
+// This stamp only skips repeat hashing in background refresh, never playback validation.
+#[derive(Clone,Debug,PartialEq,Eq)]
+struct Stamp{
+    bytes:u64, modified:SystemTime, created:Option<SystemTime>,
+    #[cfg(unix)]
+    unix:(u64,u64,i64,i64),
+}
+fn stamp(path:&Path)->Option<Stamp>{
+    let m=fs::symlink_metadata(path).ok()?;
+    if !m.is_file(){return None;}
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(Stamp{bytes:m.len(),modified:m.modified().ok()?,created:m.created().ok(),
+        #[cfg(unix)]
+        unix:(m.dev(),m.ino(),m.ctime(),m.ctime_nsec()),
+    })
+}
+fn unchanged<T:PartialEq>(previous:Option<&T>,observed:Option<&T>)->bool{
+    previous.zip(observed).is_some_and(|(p,o)|p==o)
+}
 #[derive(Default)]
-pub struct Warm{last:Mutex<Option<(Scope,Instant)>>}
+pub struct Warm{
+    last:Mutex<Option<(Scope,Instant)>>,
+    stamps:Mutex<BTreeMap<PathBuf,Stamp>>,
+}
 async fn refresh(app:&AppHandle,scope:&Scope)->Result<(),String>{
     let still=||current(app).as_ref()==Some(scope)&&app.get_webview_window("pet").is_some_and(|pet|pet.is_visible().unwrap_or(false));
     if !still(){return Ok(());}
@@ -96,15 +120,28 @@ async fn refresh(app:&AppHandle,scope:&Scope)->Result<(),String>{
     let folder=dir(&assets,&scope.role);
     fs::create_dir_all(&folder).map_err(|_|"后台素材目录不可用。")?;
     if !folder_ok(&folder){return Err("后台素材目录不安全。".into());}
-    let previous=index(&folder,&scope.role).items.into_iter().map(|row|(row.id.clone(),row)).collect::<BTreeMap<_,_>>();
+    let (old_index, old_encoded)=load_index(&folder,&scope.role);
+    let previous=old_index.items.into_iter().map(|row|(row.id.clone(),row)).collect::<BTreeMap<_,_>>();
+    let store=app.state::<Warm>();
+    let mut new_stamps=BTreeMap::new();
     let mut output=Index{available:Some(catalog.keys().cloned().collect()),items:vec![]};
     let mut total=0;
     for (id,data) in catalog{
         if !still(){return Ok(());}
         if total>=ROLE_CAP{break;}
         let old=previous.get(&id);
-        let old_bytes=old.and_then(|entry|verified(&folder,entry));
-        let mut entry=old.filter(|_|old_bytes.is_some()).cloned();
+        let old_path=old.map(|entry|folder.join(location(entry)));
+        let current_stamp=old_path.as_deref().and_then(stamp);
+        let known=old_path.as_ref().is_some_and(|p|unchanged(store.stamps.lock().unwrap().get(p),current_stamp.as_ref()));
+        let mut old_bytes=None;
+        if !known {old_bytes=old.and_then(|entry|verified(&folder,entry));}
+        let verified_old=known || old_bytes.is_some();
+        if verified_old {
+            if let Some((path,observed))=old_path.as_ref().zip(current_stamp.as_ref()) {
+                if known || unchanged(Some(observed),stamp(path).as_ref()) {new_stamps.insert(path.clone(),observed.clone());}
+            }
+        }
+        let mut entry=old.filter(|_|verified_old).cloned();
         if let Some(cached)=entry.as_ref().filter(|entry|entry.version==data.version){
             let row=serde_json::to_value(&cached.row).unwrap_or(Value::Null);
             if row["frameCount"]==data.frame_count&&row["frameMs"]==data.frame_ms&&row["name"]==data.name{
@@ -112,10 +149,14 @@ async fn refresh(app:&AppHandle,scope:&Scope)->Result<(),String>{
                 continue;
             }
         }
+        // A changed catalogue version may still reference identical bytes.
+        if known {old_bytes=old.and_then(|entry|verified(&folder,entry));}
         if let Ok((row,bytes,digest))=action_assets::fetch_for_play(client,origin,&assets,&selected,&id,old_bytes).await{
             if !still(){return Ok(());}
             let candidate=Cached{id,row,digest,bytes:bytes.len(),version:data.version};
             if total+candidate.bytes<=ROLE_CAP&&atomic(&folder.join(location(&candidate)),&bytes).is_ok(){
+                let path=folder.join(location(&candidate));
+                if let Some(observed)=stamp(&path){new_stamps.insert(path,observed);}
                 entry=Some(candidate);
             }
         }
@@ -124,7 +165,17 @@ async fn refresh(app:&AppHandle,scope:&Scope)->Result<(),String>{
     if !still(){return Ok(());}
     let encoded=serde_json::to_vec(&output).map_err(|_|"索引不可写。")?;
     if encoded.len()>INDEX_CAP{return Err("索引过大。".into());}
-    atomic(&folder.join("index.json"),&encoded)?;
+    let dirty=encoded!=old_encoded;
+    if dirty {atomic(&folder.join("index.json"),&encoded)?;}
+    // Only keep verification stamps for the active role's retained index entries.
+    let mut stamps=store.stamps.lock().unwrap();
+    stamps.clear();
+    for entry in &output.items{
+        let path=folder.join(location(entry));
+        if let Some(observed)=new_stamps.remove(&path){stamps.insert(path,observed);}
+    }
+    drop(stamps);
+    if !dirty{return Ok(());}
     let keep=output.items.iter().map(location).collect::<BTreeSet<_>>();
     if let Ok(entries)=fs::read_dir(&folder){
         for entry in entries.flatten(){
@@ -184,6 +235,19 @@ pub async fn ambient_visual(window:WebviewWindow,role:String,id:String)->Option<
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn background_verification_skips_only_matching_file_stamps(){
+        let dir=tempfile::tempdir().unwrap();
+        let file=dir.path().join("test.webp");
+        assert!(!unchanged(stamp(&file).as_ref(),stamp(&file).as_ref()));
+        fs::write(&file,b"old bytes").unwrap();
+        let original=stamp(&file).unwrap();
+        assert!(unchanged(Some(&original),stamp(&file).as_ref()));
+        atomic(&file,b"different").unwrap();
+        assert!(!unchanged(Some(&original),stamp(&file).as_ref()));
+        fs::remove_file(&file).unwrap();
+        assert!(!unchanged(Some(&original),stamp(&file).as_ref()));
+    }
     #[test]
     fn a_complete_catalogue_disables_delisted_cached_actions_but_offline_does_not_hide_them(){
         let catalog=BTreeSet::from(["listed".to_owned()]);

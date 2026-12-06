@@ -203,3 +203,49 @@ test('native drag runs both directions, settles on release and waits before resu
   runTimer(520)
   assert.equal(ctx.currentMotion,'enjoyMusic')
 })
+
+function systemFixture() {
+  const {ctx,log,timers}=setup()
+  Object.assign(ctx,{
+    windowVisible:true,systemAsleep:false,lowPower:false,
+    clearIncomingHeart:()=>{},clearIncomingText:()=>{},
+    idleTimer:undefined,lastIdleMotion:undefined,
+  })
+  Object.assign(ctx.window.pet,{
+    onVisibility: fn=>{ctx.visibility=fn},
+    onDesktopSystem: fn=>{ctx.system=fn},
+  })
+  vm.runInContext(part('function updateVisibility()', "canvas.addEventListener('pointerdown'")+
+    part('function scheduleIdleMotion()', 'function play(name,'),ctx)
+  return {ctx,log,timers}
+}
+
+test('sleep pauses audio readiness; wake respects a manually hidden pet',()=>{
+  const {ctx,log}=systemFixture()
+  ctx.currentMotion='enjoyMusic'
+  ctx.isMusicActive=true
+  ctx.system({asleep:true,lowPower:false})
+  assert.equal(ctx.isVisible,false)
+  assert.equal(ctx.isMusicActive,false)
+  assert.deepEqual(log[0],['ready',null,null])
+  ctx.visibility(false)
+  ctx.system({asleep:false,lowPower:false})
+  assert.equal(ctx.isVisible,false)
+  ctx.visibility(true)
+  assert.equal(ctx.isVisible,true)
+  assert.equal(ctx.currentMotion,'idle')
+  assert.ok(log.some(line=>line.join(',')==='ready,jingjing,enjoyMusic'))
+})
+
+test('low battery suppresses only background idle scheduling without interrupting a reminder',()=>{
+  const {ctx,log,timers}=systemFixture()
+  ctx.currentMotion='wave'
+  ctx.isReminderMotion=true
+  ctx.system({asleep:false,lowPower:true})
+  assert.deepEqual(log,[])
+  ctx.scheduleIdleMotion()
+  assert.equal(timers.size,0)
+  ctx.system({asleep:false,lowPower:false})
+  ctx.scheduleIdleMotion()
+  assert.equal(timers.size,1)
+})

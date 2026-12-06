@@ -390,6 +390,8 @@ fn view(app:&AppHandle)->Value{
     json!({"enabled":enabled,"status":status,"name":NAME,"shell":if cfg!(windows){"PowerShell"}else{"终端"}})
 }
 pub async fn watch(app:AppHandle){
+    use futures_util::future::select;
+    let mut session=app.state::<Accounts>().session_changes();
     let store=app.state::<Mcp>();let mut previous=Value::Null;let mut attempted=None;
     loop{
         let auth=current(&app).filter(|acc|store.enabled(&acc.owner));
@@ -404,18 +406,23 @@ pub async fn watch(app:AppHandle){
                 }
             }
         }
-        let status=view(&app);
-        if status!=previous{
-            if let Some(window)=app.get_webview_window("mcp-settings"){let _=window.emit("prototype-mcp-state",&status);}
-            previous=status;
+        let wake=select(Box::pin(store.wake.notified()),Box::pin(session.changed()));
+        if let Some(window)=app.get_webview_window("mcp-settings"){
+            let status=view(&app);
+            if status!=previous{let _=window.emit("prototype-mcp-state",&status);previous=status;}
+            // Detect out-of-band endpoint or file changes only while the panel is open.
+            let _=timeout(Duration::from_secs(5),wake).await;
+        }else{
+            previous=Value::Null;
+            let _=wake.await;
         }
-        let _=timeout(Duration::from_millis(500),store.wake.notified()).await;
     }
 }
 pub fn clear(app:&AppHandle){
     let store=app.state::<Mcp>();
     *store.active.lock().unwrap()=None;
     if let Some(window)=app.get_webview_window("mcp-settings"){let _=window.close();}
+    store.wake.notify_one();
 }
 pub fn open(app:&AppHandle)->tauri::Result<()>{
     if current(app).is_none(){return crate::account_windows::open_account(app,None);}
@@ -426,7 +433,9 @@ pub fn open(app:&AppHandle)->tauri::Result<()>{
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
             url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/mcp-settings.html")
         .build()?;
-    crate::placement::show(app,&window)
+    let result=crate::placement::show(app,&window);
+    app.state::<Mcp>().wake.notify_one();
+    result
 }
 fn config_command(path:&Path)->String{
     let path=path.to_string_lossy();

@@ -122,6 +122,30 @@ fn cloud_url(raw:&str,release:&Release)->Option<Url>{
         !signature.strip_suffix('=').is_some_and(|s|s.len()==27&&safe(s)){return None;}
     Some(url)
 }
+const GITHUB_RELEASES:&str="https://github.com/giovan110109-blip/pets-releases/releases/download/";
+const GITHUB_ASSETS:&str="https://release-assets.githubusercontent.com";
+fn github_release_url(raw:&str,release:&Release)->Option<Url>{
+    let expected=format!("{GITHUB_RELEASES}v{}/{}",release.version,release.file);
+    (raw==expected).then(||Url::parse(raw).ok()).flatten()
+}
+fn github_asset_redirect(raw:&str)->Option<Url>{
+    if raw.len()>8192{return None;}
+    let url=Url::parse(raw).ok()?;
+    (url.origin().ascii_serialization()==GITHUB_ASSETS&&url.username().is_empty()
+        &&url.password().is_none()&&url.fragment().is_none()).then_some(url)
+}
+async fn github_installer(client:&Client,url:Url)->Result<reqwest::Response,String>{
+    let unavailable=||"暂时无法从 GitHub 下载安装包，请检查网络后重试。".to_string();
+    let request=|url|client.get(url).header("accept-encoding","identity").timeout(Duration::from_secs(600));
+    let first=request(url).send().await.map_err(|_|unavailable())?;
+    if first.status()==reqwest::StatusCode::OK{return Ok(first);}
+    if !matches!(first.status().as_u16(),301|302|303|307|308){return Err(unavailable());}
+    let target=first.headers().get(reqwest::header::LOCATION).and_then(|s|s.to_str().ok())
+        .and_then(github_asset_redirect).ok_or_else(unavailable)?;
+    let response=request(target).send().await.map_err(|_|unavailable())?;
+    if response.status()!=reqwest::StatusCode::OK{return Err(unavailable());}
+    Ok(response)
+}
 fn auth_error(status:reqwest::StatusCode)->bool{matches!(status.as_u16(),401|403)}
 const SIGN_IN:&str="请先登录有桌宠权限的账号，再检查更新。";
 async fn check_feed(client:&Client,feed:&Feed)->Result<Option<Release>,String>{
@@ -148,6 +172,12 @@ async fn open_installer(client:&Client,feed:&Feed,release:&Release)->Result<reqw
             .header("X-Pets-Download","qiniu").send().await;
         if let Ok(head)=head {
             if auth_error(head.status()){return Err(SIGN_IN.into());}
+            if let Some(raw)=head.headers().get("X-Pets-GitHub-Url").filter(|_|head.status().is_success()){
+                let url=raw.to_str().ok().and_then(|raw|github_release_url(raw,release))
+                    .ok_or_else(||"GitHub 发布链接和更新清单不一致。".to_string())?;
+                // 登录凭据只用于官方服务认证，不跟随附件请求。
+                return github_installer(client,url).await;
+            }
             let url=head.status().is_success().then(||head.headers().get("X-Pets-Download-Url")?.to_str().ok())
                 .flatten().and_then(|raw|cloud_url(raw,release));
             if let Some(url)=url{
@@ -378,6 +408,22 @@ mod tests{
         assert!(!req.headers().contains_key("authorization"));
         assert!(cloud_url(&raw.replace("pets-updates.giovan.cn","example.test"),&r).is_none());
         assert!(cloud_url(&raw.replace("0.2.15","0.2.99"),&r).is_none());
+    }
+    #[test]
+    fn github_download_only_accepts_the_official_release_and_github_asset_origin(){
+        let r=Release{version:"0.2.17".into(),file:"Pets-Setup-0.2.17-x64.exe".into(),digest:[0;64],size:1,notes:String::new()};
+        let raw=format!("{GITHUB_RELEASES}v{}/{}",r.version,r.file);
+        let first=github_release_url(&raw,&r).unwrap();
+        let redirect=github_asset_redirect("https://release-assets.githubusercontent.com/github-production-release-asset/a?sig=fixture").unwrap();
+        let c=client().unwrap();
+        assert!(!c.get(first).build().unwrap().headers().contains_key("authorization"));
+        assert!(!c.get(redirect).build().unwrap().headers().contains_key("authorization"));
+        for bad in [raw.replace("giovan110109-blip","other"),raw.replace("0.2.17","0.2.18"),raw.replace("x64.exe","arm64.dmg"),raw.clone()+"?untrusted=1"]{
+            assert!(github_release_url(&bad,&r).is_none());
+        }
+        for bad in ["https://evil.example/a","https://release-assets.githubusercontent.com.evil.example/a","https://user@release-assets.githubusercontent.com/a","http://release-assets.githubusercontent.com/a","https://release-assets.githubusercontent.com/a#x"]{
+            assert!(github_asset_redirect(bad).is_none());
+        }
     }
     #[test]
     fn rejects_other_channel_cross_platform_traversal_and_downgrade(){

@@ -167,6 +167,8 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
                 window.hide()?;
                 crate::music_audio::on_hide(&app);
             }
+            #[cfg(any(target_os="macos",target_os="windows"))]
+            crate::typing_activity::visible(show);
             window.emit("prototype-visible", show)?;
             refresh(&app);
         }

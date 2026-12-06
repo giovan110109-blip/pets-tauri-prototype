@@ -74,6 +74,7 @@ pub struct Accounts {
     http: Client,
     origin: Url,
     state: Mutex<Memory>,
+    session_changes:tokio::sync::watch::Sender<u64>,
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     keychain: Option<keyring::Entry>,
     isolated: bool,
@@ -139,11 +140,16 @@ impl Accounts {
         let keychain = if isolated { None } else {
             keyring::Entry::new("cn.giovan.pets-tauri-prototype", "desktop-session").ok()
         };
-        Ok(Self { http, origin, state: Mutex::new(Memory::default()),
+        Ok(Self { http, origin, state: Mutex::new(Memory::default()), session_changes:tokio::sync::watch::channel(0).0,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             keychain, isolated })
 
     }
+
+    pub(crate) fn session_changes(&self)->tokio::sync::watch::Receiver<u64>{
+        self.session_changes.subscribe()
+    }
+    fn notify_session(&self){self.session_changes.send_modify(|n|*n=n.wrapping_add(1));}
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
         self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -213,6 +219,7 @@ impl Accounts {
                 Ok(data) => {
                     if let Ok(account) = read_account(&data["account"]) {
                         state.session = Some(Session { token, account, avatar_cache: None });
+                        self.notify_session();
                     } else { self.remember_token(None); }
                 }
                 Err(error) if matches!(error.status, 401 | 403) => self.remember_token(None),
@@ -300,6 +307,7 @@ impl Accounts {
             if !token_is_current { self.revoke(&token).await; }
             return Err(Failure::invalid("登录请求已取消。"));
         }
+        self.notify_session();
         if let Some(old) = old.filter(|old| old.token != token) { self.revoke(&old.token).await; }
         Ok(())
     }
@@ -315,6 +323,7 @@ impl Accounts {
             self.remember_token(None);
             state.session.take()
         };
+        self.notify_session();
         if let Some(old) = old { self.revoke(&old.token).await; }
     }
 
@@ -359,6 +368,7 @@ impl Accounts {
                     self.remember_token(None);
                     state.session = None;
                     state.generation += 1;
+                    self.notify_session();
                 }
                 return Err(err);
             }
@@ -368,6 +378,7 @@ impl Accounts {
             self.remember_token(None);
             state.session = None;
             state.generation += 1;
+            self.notify_session();
             return Ok(Some(current.account.username));
         }
         let mut account = read_account(&data["account"])?;

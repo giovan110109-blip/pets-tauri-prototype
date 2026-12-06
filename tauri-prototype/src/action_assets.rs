@@ -459,9 +459,30 @@ pub async fn action_role_thumbnail(window:WebviewWindow,id:String)->Result<Optio
     Ok(result)
 }
 
+const TRIAL_TTL:Duration=Duration::from_secs(90);
+
+struct Trial{
+    auth:(String,String),role:String,id:String,digest:String,
+    bytes:Vec<u8>,expires:Instant,
+}
+#[derive(Default)]
+struct TrialCache(Option<Trial>);
+impl TrialCache{
+    fn expire(&mut self,now:Instant){
+        if self.0.as_ref().is_some_and(|item|item.expires<=now){self.0.take();}
+    }
+    fn take(&mut self,auth:&(String,String),role:&str,id:&str,digest:&str,len:usize,now:Instant)->Option<Vec<u8>>{
+        self.expire(now);
+        if self.0.as_ref().is_some_and(|item|&item.auth==auth&&item.role==role&&item.id==id&&
+            item.digest==digest&&item.bytes.len()==len){
+            self.0.take().map(|item|item.bytes)
+        }else{None}
+    }
+}
 #[derive(Default)]
 pub struct PublicPreview {
     sequence:AtomicU64,
+    trial:std::sync::Arc<Mutex<TrialCache>>,
     pending:Mutex<Option<(u64,tokio::sync::oneshot::Sender<bool>)>>,
 }
 
@@ -487,6 +508,7 @@ pub async fn try_public_action(window:WebviewWindow,role_id:String,id:String,use
     let library=window.state::<Actions>();
     let (client,origin)=accounts.public_http();
     if !asset_id(&id){return Err("无效的动作编号。".into());}
+    let mut loaded=None;
     let action=if use_cached {
         let visual=offline_public_photo(&library,&role_id,&id)?;
         let selected=action_role_shape(&roles,&role_id)?;
@@ -496,8 +518,10 @@ pub async fn try_public_action(window:WebviewWindow,role_id:String,id:String,use
         }
         visual
     }else{
-        let (row,bytes,_)=fetch_for_play(client,origin,&library,&action_role_shape(&roles,&role_id)?,&id,None).await?;
-        visual(&row,&bytes)
+        let (row,bytes,digest)=fetch_for_play(client,origin,&library,&action_role_shape(&roles,&role_id)?,&id,None).await?;
+        let art=visual(&row,&bytes);
+        loaded=Some((bytes,digest));
+        art
     };
     if account(&window)?!=auth || !active() || !pet.is_visible().unwrap_or(false){return Err("桌面角色已切换。".into());}
     let preview=window.state::<PublicPreview>();
@@ -510,6 +534,15 @@ pub async fn try_public_action(window:WebviewWindow,role_id:String,id:String,use
     let mut pending=preview.pending.lock().unwrap_or_else(|p|p.into_inner());
     if pending.as_ref().is_some_and(|(id,_)|*id==ticket){pending.take();}
     if !started {return Err("桌宠正在忙，稍后再试。".into());}
+    if let Some((bytes,digest))=loaded.filter(|(bytes,_)|bytes.len()<=role_cache::SHEET_LIMIT) {
+        if account(&window)?!=auth || !active(){return Err("桌面角色已切换。".into());}
+        let cache=preview.trial.clone();
+        cache.lock().unwrap().0=Some(Trial{auth,role:role_id,id,digest,bytes,expires:Instant::now()+TRIAL_TTL});
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(TRIAL_TTL).await;
+            cache.lock().unwrap().expire(Instant::now());
+        });
+    }
     Ok(duration as usize)
 }
 #[tauri::command]
@@ -756,33 +789,46 @@ pub(crate) async fn fetch_for_play(client:&Client,origin:&Url,library:&Actions,s
     Ok((row,bytes,media.sha256))
 }
 
+async fn checked_action_download(client:&Client,origin:&Url,selected:&Value,id:&str,
+    local:impl FnOnce(&Media)->Result<Option<Vec<u8>>,String>)->Result<(PublicAction,Vec<u8>),String>{
+    let url=origin.join(&format!("/api/pets/assets/{id}")).map_err(|_|"动作地址无效。")?;
+    let Detail{action,mut files}=query::<Detail>(client,url).await?;
+    if !action.valid() || action.id!=id || !action.compatible(selected) || files.len()!=1 ||
+        files[0].name!="sheet.webp" || files[0].bytes==0 || files[0].bytes>role_cache::SHEET_LIMIT ||
+        files[0].sha256.len()!=64 || !role_cache::hex(&files[0].sha256) {
+        return Err("该动作不属于当前角色或帧规格不兼容。".into());
+    }
+    let media=files.pop().unwrap();
+    let candidate=local(&media)?;
+    let bytes=fetch_media(client,origin,id,&media,candidate).await?;
+    Ok((action,bytes))
+}
+
 #[tauri::command]
 pub async fn install_action(window:WebviewWindow,id:String)->Result<Saved,String>{
     if !asset_id(&id) {return Err("动作 ID 无效。".into());}
     let library=window.state::<Actions>();
     let _guard=library.pending.try_lock().map_err(|_|"请等待动作操作完成。")?;
     let role=library.target().ok_or("请先选择角色。")?;
-    let (owner,token)=target(&window,&role)?;
+    let auth=target(&window,&role)?;
     let selected=window.state::<Roles>().visual(&role)?;
     let accounts=window.state::<Accounts>();
     let (client,origin)=accounts.public_http();
-    let url=origin.join(&format!("/api/pets/assets/{id}")).map_err(|_|"动作地址无效。")?;
-    let Detail{action,mut files}=query::<Detail>(client,url).await?;
-    if !action.valid() || action.id!=id || !action.compatible(&selected) || files.len()!=1 ||
-        files[0].name!="sheet.webp" || files[0].bytes==0 || files[0].bytes>role_cache::SHEET_LIMIT ||
-        files[0].sha256.len()!=64 || !role_cache::hex(&files[0].sha256) {
-        return Err("该动作不属于当前角色或帧规格不兼容。".into());
-    }
-    let media=files.pop().unwrap();
     let cached=library.row(&role,&local_id(&id)).ok();
-    let bytes=fetch_media(client,origin,&id,&media,cached.as_ref().and_then(|row|library.read_sheet(row).ok())).await?;
+    let (action,bytes)=checked_action_download(client,origin,&selected,&id,|media|{
+        // The server detail has been rechecked before considering a local copy.
+        if target(&window,&role)?!=auth{return Err("账号或角色已切换，未保存。".into());}
+        let trial=window.state::<PublicPreview>().trial.lock().unwrap()
+            .take(&auth,&role,&id,&media.sha256,media.bytes,Instant::now());
+        Ok(trial.or_else(||cached.as_ref().and_then(|row|library.read_sheet(row).ok())))
+    }).await?;
     let expected=action.frame_count;
     let (width,height)=(action.frame_width,action.frame_height);
     let bytes=tauri::async_runtime::spawn_blocking(move||{
         if inspect(&bytes,width,height)?!=expected{return Err("公开动作帧数不匹配。".into());}
         Ok::<_,String>(bytes)
     }).await.map_err(|_|"无法验证动作图集。")??;
-    if !target(&window,&role).is_ok_and(|record|record==(owner,token)){return Err("账号或角色已切换，未保存。".into());}
+    if !target(&window,&role).is_ok_and(|record|record==auth){return Err("账号或角色已切换，未保存。".into());}
     let row=Saved{id:local_id(&id), role_id:role.clone(), name:action.name, public_asset_id:id,source_role_id:role,
         frame_width:width,frame_height:height,frame_count:expected,frame_ms:action.frame_ms, cache_version:action.version,
         cache_bytes:bytes.len(),cache_downloaded:cached.is_none_or(|r|r.cache_downloaded)};
@@ -838,6 +884,93 @@ pub fn close_actions(window:WebviewWindow)->Result<(),String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn download_after_preview_refreshes_visibility_reuses_bytes_and_fetches_changed_art(){
+        use std::{io::{BufRead,BufReader,Write},net::TcpListener,thread};
+        const ID:&str="abcdefabcdefabcdefabcdef";
+        let mut stream=Vec::new();
+        let media_path=format!("/uploads/pet-community-{ID}-0.webp");
+        let digest=|bytes:&[u8]|Sha256::digest(bytes).iter().map(|n|format!("{n:02x}")).collect::<String>();
+        let detail=|bytes:&[u8]|serde_json::to_vec(&json!({"success":true,"data":{
+            "id": ID,"kind":"action","roleId":"jingjing","name":"试播测试",
+            "frameWidth":192,"frameHeight":208,"frameCount":1,"frameMs":80,
+            "files":[{"name":"sheet.webp","path":media_path,"bytes":bytes.len(),"sha256":digest(bytes)}]
+        }})).unwrap();
+        let route=format!("/api/pets/assets/{ID}");
+        stream.push((route.clone(),200,detail(b"first")));
+        stream.push((route.clone(),404,vec![]));
+        stream.push((route,200,detail(b"other")));
+        stream.push((media_path,200,b"other".to_vec()));
+        let listener=TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let origin=Url::parse(&format!("http://{}",listener.local_addr().unwrap())).unwrap();
+        let worker=thread::spawn(move||{
+            for (path,status,body) in stream{
+                let began=Instant::now();
+                let mut socket=loop{
+                    match listener.accept(){
+                        Ok((socket,_))=>break socket,
+                        Err(err) if err.kind()==std::io::ErrorKind::WouldBlock && began.elapsed()<Duration::from_secs(3)=>{
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        Err(err)=>panic!("request {path}: {err}"),
+                    }
+                };
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut reader=BufReader::new(&mut socket);
+                let mut line=String::new();
+                reader.read_line(&mut line).unwrap();
+                assert!(line.starts_with(&format!("GET {path} HTTP/1.1")), "{line:?}");
+                while !matches!(line.as_str(),"\r\n"|""){
+                    line.clear();reader.read_line(&mut line).unwrap();
+                }
+                write!(socket,"HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).unwrap();
+                socket.write_all(&body).unwrap();
+            }
+        });
+        let auth=("owner".into(),"session".into());
+        let fresh=||TrialCache(Some(Trial{auth:auth.clone(),role:"jingjing".into(),id:ID.into(),
+            digest:digest(b"first"),bytes:b"first".to_vec(),expires:Instant::now()+TRIAL_TTL}));
+        let role=json!({"id":"jingjing","cellWidth":192,"cellHeight":208});
+        tauri::async_runtime::block_on(async{
+            let client=Client::builder().no_proxy().timeout(Duration::from_secs(3)).build().unwrap();
+            let mut cache=fresh();
+            let (_,bytes)=checked_action_download(&client,&origin,&role,ID,|file|
+                Ok(cache.take(&auth,"jingjing",ID,&file.sha256,file.bytes,Instant::now()))).await.unwrap();
+            assert_eq!(bytes,b"first");
+            let hidden=checked_action_download(&client,&origin,&role,ID,|_|panic!("must not consult a trial for a hidden action")).await;
+            assert!(hidden.is_err());
+            let mut cache=fresh();
+            let (_,bytes)=checked_action_download(&client,&origin,&role,ID,|file|
+                Ok(cache.take(&auth,"jingjing",ID,&file.sha256,file.bytes,Instant::now()))).await.unwrap();
+            assert_eq!(bytes,b"other");
+        });
+        worker.join().unwrap();
+    }
+    #[test]
+    fn preview_cache_requires_matching_session_role_asset_digest_and_length(){
+        let now=Instant::now();
+        let auth=("owner".to_owned(),"session".to_owned());
+        let mut cache=TrialCache(Some(Trial{auth:auth.clone(),role:"role".into(),id:"id".into(),digest:"same".into(),
+            bytes:vec![1,2],expires:now+TRIAL_TTL}));
+        assert!(cache.take(&("owner".into(),"other".into()),"role","id","same",2,now).is_none());
+        assert!(cache.take(&auth,"other","id","same",2,now).is_none());
+        assert!(cache.take(&auth,"role","other","same",2,now).is_none());
+        assert!(cache.take(&auth,"role","id","changed",2,now).is_none());
+        assert!(cache.take(&auth,"role","id","same",1,now).is_none());
+        assert_eq!(cache.take(&auth,"role","id","same",2,now),Some(vec![1,2]));
+        assert!(cache.take(&auth,"role","id","same",2,now).is_none());
+    }
+    #[test]
+    fn preview_cache_releases_expired_bytes(){
+        let now=Instant::now();
+        let auth=("owner".to_owned(),"session".to_owned());
+        let mut cache=TrialCache(Some(Trial{auth:auth.clone(),role:"role".into(),id:"id".into(),digest:"same".into(),
+            bytes:vec![1],expires:now+TRIAL_TTL}));
+        assert!(cache.take(&auth,"role","id","same",1,now+TRIAL_TTL).is_none());
+        assert!(cache.0.is_none());
+    }
+
     #[test]
     fn action_publication_stops_at_failed_catalog_probe() {
         use std::{io::{Read,Write},net::TcpListener,thread};

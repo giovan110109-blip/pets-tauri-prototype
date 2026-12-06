@@ -24,6 +24,7 @@ mod mcp_import;
 mod lifecycle;
 mod updates;
 mod window_position;
+mod system_state;
 mod ambient;
 mod quick_settings;
 mod webp;
@@ -68,7 +69,7 @@ fn main() {
             .build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .invoke_handler(tauri::generate_handler![drag_pet,desktop_menu::pet_context_menu,ambient::ambient_ids,ambient::ambient_visual, account_windows::account_window,
+        .invoke_handler(tauri::generate_handler![drag_pet,system_state::desktop_system_state,desktop_menu::pet_context_menu,ambient::ambient_ids,ambient::ambient_visual, account_windows::account_window,
             account_windows::account_login, account_windows::account_register, account_windows::profile_get,
             account_windows::profile_update, roles::current_role, roles::list_roles,
             roles::preview_role, roles::select_role, roles::role_picker_window,
@@ -99,6 +100,7 @@ fn main() {
             let action_path = role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("action-cache"));
             let position_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("pet-position.json"));
             app.manage(window_position::WindowPosition::new(position_path));
+            app.manage(system_state::Desktop::default());
             let mcp_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("mcp-prefs"));
             let role_path_for_timers=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("personal-reminders"));
             app.manage(roles::Roles::new(role_path).map_err(std::io::Error::other)?);
@@ -134,6 +136,7 @@ fn main() {
             mac_spaces::configure_pet(&window);
             window_position::restore(&window);
             desktop_menu::setup(app, &window, lifecycle.clone())?;
+            system_state::start(window);
             let restoring = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 restoring.state::<accounts::Accounts>().restore().await;
@@ -148,7 +151,7 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod mac_typing {
-    use crate::typing_activity::TypingActivity;
+    use crate::typing_activity::{self,TypingActivity};
     use std::{thread, time::{Duration, Instant}};
     use tauri::{Emitter, Runtime, WebviewWindow};
 
@@ -159,16 +162,21 @@ mod mac_typing {
 
     pub fn start<R: Runtime>(window: WebviewWindow<R>) {
         thread::spawn(move || {
-            let mut previous = None::<u32>;
-            let mut activity = TypingActivity::default();
             loop {
-                // The system exposes a single cumulative counter, not keys or text.
-                let count = unsafe { CGEventSourceCounterForEventType(1, 10) };
-                let delta = previous.replace(count).and_then(|old| count.checked_sub(old)).unwrap_or(0);
-                if let Some(next) = activity.update(Instant::now(), true, delta as usize) {
-                    if window.emit("prototype-typing", next).is_err() { break; }
+                let epoch=typing_activity::wait_active();
+                let mut previous = unsafe { CGEventSourceCounterForEventType(1, 10) };
+                let mut activity = TypingActivity::default();
+                while typing_activity::current(epoch) {
+                    typing_activity::wait_poll(epoch,Duration::from_millis(150));
+                    if !typing_activity::current(epoch){break;}
+                    let count = unsafe { CGEventSourceCounterForEventType(1, 10) };
+                    let delta = count.checked_sub(previous).unwrap_or(0);
+                    previous = count;
+                    if let Some(next) = activity.update(Instant::now(), true, delta as usize) {
+                        if window.emit("prototype-typing", next).is_err() { return; }
+                    }
                 }
-                thread::sleep(Duration::from_millis(150));
+                if window.emit("prototype-typing",false).is_err(){return;}
             }
         });
     }

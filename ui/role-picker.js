@@ -45,8 +45,9 @@ function filter() {
 }
 function currentLocal() { return localRoles.find(role => role.id === localFocusId) }
 function currentPublic() { return publicRoles.find(role => role.id === publicFocusId) }
+function cachedPublicRole(role) { return localRoles.find(local => local.id === role?.roleId) }
 function cacheState(role) {
-  if (!localRoles.some(local => local.id === role.roleId)) return 'missing'
+  if (!cachedPublicRole(role)) return 'missing'
   if (role.cacheState === 'outdated') return 'outdated'
   return 'offline'
 }
@@ -62,10 +63,11 @@ function buttonState(button, visible, disabled = false) {
 function drawFooter() {
   const isPublic = library === 'public'
   const role = isPublic ? currentPublic() : currentLocal()
-  const local = !isPublic ? role : localRoles.find(r => r.id === role?.roleId)
+  const local = !isPublic ? role : cachedPublicRole(role)
   const state = isPublic && role ? cacheState(role) : ''
   const name = role?.displayName ?? role?.name ?? ''
-  const isActive = local?.id === activeRoleId
+  const isActive = Boolean(local && local.id === activeRoleId)
+  const retry = isActive && roleSyncRetry === local.id
   $('focused-name').textContent = name
   $('focused-caption').textContent = !role ? '' : isPublic
     ? state === 'offline' ? '已下载' : state === 'outdated' ? '有新版' : '公开角色'
@@ -77,9 +79,11 @@ function drawFooter() {
   remove.title = isActive ? '请先切换角色，再清理本机副本' : '仅移除本机副本'
   remove.setAttribute('aria-label', '从本机移除「' + name + '」')
   buttonState(selectedActions, Boolean(local && window.pet.openActions))
-  buttonState(use, Boolean(!isPublic && role && (!isActive || roleSyncRetry === role.id)))
-  use.textContent = local && roleSyncRetry === local.id && isActive ? '重试同步' : '使用'
+  buttonState(use, Boolean(local && (isPublic || !isActive || retry)), isActive && !retry)
+  use.textContent = retry ? '重试同步' : isPublic && isActive ? '使用中' : '使用'
+  use.classList.toggle('primary', !isActive || retry)
   buttonState(install, Boolean(isPublic && role && state !== 'offline'))
+  install.classList.toggle('primary', !local || (isActive && !retry))
   install.textContent = state === 'outdated' ? '更新角色' : '下载角色'
 }
 function drawSelection() {
@@ -237,8 +241,10 @@ $('cloud-refresh').addEventListener('click',()=>void loadPublic())
 cloudMore.addEventListener('click',()=>void loadPublic(true))
 
 use.addEventListener('click', async () => {
-  const role = currentLocal()
-  if (busy || library !== 'local' || !role) return
+  const source = library
+  const publicRole = source === 'public' ? currentPublic() : undefined
+  const role = source === 'local' ? currentLocal() : cachedPublicRole(publicRole)
+  if (busy || !role) return
   const retry = role.id === activeRoleId && roleSyncRetry === role.id
   if (role.id === activeRoleId && !retry) return
   setBusy(true)
@@ -254,7 +260,11 @@ use.addEventListener('click', async () => {
     if (text.includes('好友看到的角色未更新')) roleSyncRetry = role.id
     await render().catch(()=>{})
     failure(error)
-  } finally { setBusy(false); focusCard(role.id) }
+  } finally {
+    setBusy(false)
+    if (source === 'public') focusCard(publicRole.id, cloud)
+    else focusCard(role.id)
+  }
 })
 reference.addEventListener('click', async () => {
   const source = library, role = source === 'local' ? currentLocal() : currentPublic()
@@ -311,12 +321,15 @@ install.addEventListener('click', async () => {
     previews.delete('public:' + role.id)
     await render()
     say()
-    petFeedback.toast('已下载，可在「我的角色」中使用。')
   } catch (error) { failure(error) }
-  finally { setBusy(false); focusCard(role.id, cloud) }
+  finally {
+    setBusy(false)
+    if (!use.hidden && !use.disabled) use.focus({preventScroll:true})
+    else focusCard(role.id, cloud)
+  }
 })
 selectedActions.addEventListener('click', async () => {
-  const role = library === 'local' ? currentLocal() : localRoles.find(item=>item.id === currentPublic()?.roleId)
+  const role = library === 'local' ? currentLocal() : cachedPublicRole(currentPublic())
   if (!busy && role) {
     try { await window.pet.openActions(role.id) }
     catch (error) { failure(error) }
