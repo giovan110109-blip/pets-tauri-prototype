@@ -452,3 +452,26 @@ test('extra-wide role and action frames both fit inside the canvas and keep thei
   f.read('drawLocalFrame({ src: "ordinary action" }, {frameWidth:118,frameHeight:208}, 1, 0)')
   assert.deepEqual(f.boxes.at(-1), [118, 0, 118, 208, 45, 0, 118, 208])
 })
+
+test('built-in 醒酒器 plays the 24-frame keyboard loop only while typing', async () => {
+  const f = fixture({ ids: [] })
+  const dir = path.join(__dirname,'../assets/roles/xingjiuqi')
+  const role = JSON.parse(fs.readFileSync(path.join(dir,'pet.json'),'utf8'))
+  const motion = role.motions.typing
+  const atlas = fs.readFileSync(path.join(dir,motion.sheet))
+  assert.equal(atlas.toString('ascii',8,16), 'WEBPVP8L')
+  const dimensions = atlas.readUInt32LE(21)
+  assert.equal((dimensions & 0x3fff)+1, role.cellWidth*24)
+  assert.equal(((dimensions>>14) & 0x3fff)+1, role.cellHeight)
+  assert.equal(motion.delayMs,50)
+  f.callbacks.role(role)
+  f.frames.length = 0
+  f.boxes.length = 0
+  f.callbacks.typing(true)
+  await f.advance(1250)
+  const draws = f.boxes.filter((_,i) => f.frames[i].endsWith('/typing-keyboard.webp'))
+  assert.deepEqual(draws.map(args=>args[0]/role.cellWidth),[...Array.from({length:24},(_,i)=>i),0,1])
+  assert.ok(draws.every(args=>args[1]===0 && args[2]===192 && args[3]===208 && args[6]===192 && args[7]===208))
+  f.callbacks.typing(false)
+  assert.equal(f.read('currentMotion'),'idle')
+})
