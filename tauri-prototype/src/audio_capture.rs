@@ -50,6 +50,13 @@ fn poll_gap(last: &mut SystemTime) -> bool {
         .is_ok_and(|elapsed| elapsed > RECHECK)
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn transient_output_error(status: i32) -> bool {
+    // The Bluetooth endpoint can become the default before HAL has finished
+    // publishing its streams. These are transport errors, not permissions.
+    [*b"stop", *b"!obj", *b"!dev", *b"!str", *b"nrdy"].map(i32::from_be_bytes).contains(&status)
+}
+
 #[cfg(target_os = "macos")]
 mod platform {
     use super::*;
@@ -69,13 +76,14 @@ mod platform {
     }
 
     struct Capture(NonNull<c_void>);
+    fn error_message(status: i32) -> String {
+        format!("无法读取系统声音。请在系统设置的「隐私与安全性」中允许醒酒器桌宠录制系统音频，并确认输出设备可用。（{status}）")
+    }
     impl Capture {
-        fn open(device: u32) -> Result<Self, String> {
+        fn open(device: u32) -> Result<Self, i32> {
             let mut status = 0;
             let handle = unsafe { pets_system_audio_open(device, &mut status) };
-            NonNull::new(handle).map(Self).ok_or_else(|| format!(
-                "无法读取系统声音。请在系统设置的「隐私与安全性」中允许醒酒器桌宠录制系统音频，并确认输出设备可用。（{status}）"
-            ))
+            NonNull::new(handle).map(Self).ok_or(status)
         }
     }
     impl Drop for Capture {
@@ -92,13 +100,11 @@ mod platform {
             return Err("系统声音联动需要 macOS 14.2 或更新版本。".into());
         }
         let mut endpoint = unsafe { pets_system_audio_default_output() };
-        let mut capture = if endpoint != 0 {
-            Some(Capture::open(endpoint)?)
-        } else {
-            None
-        };
+        let mut capture = None;
         let mut last_check = Instant::now();
         let mut last_poll = SystemTime::now();
+        let mut next_attempt = last_check;
+        let mut retries = 0u8;
         while !stopped(stop) {
             let now = Instant::now();
             let resumed = poll_gap(&mut last_poll);
@@ -109,9 +115,21 @@ mod platform {
                     sample(None);
                     drop(capture.take());
                     endpoint = current;
-                    if endpoint != 0 && !stopped(stop) {
-                        capture = Some(Capture::open(endpoint)?);
+                    retries = 0;
+                    next_attempt = now;
+                }
+            }
+            if capture.is_none() && endpoint != 0 && now >= next_attempt && !stopped(stop) {
+                match Capture::open(endpoint) {
+                    Ok(opened) => capture = Some(opened),
+                    Err(status) if transient_output_error(status) => {
+                        // Brief retry after reconnect, then wait for a different
+                        // endpoint or wake. Don't spin or retry a permission denial.
+                        retries = retries.saturating_add(1);
+                        next_attempt = now + Duration::from_millis(700);
+                        if retries >= 3 { next_attempt = now + Duration::from_secs(60); }
                     }
+                    Err(status) => return Err(error_message(status)),
                 }
             }
             sample(Some(capture.as_ref().map_or(0.0, |capture| unsafe {
@@ -252,4 +270,14 @@ mod tests {
         })
         .is_ok());
     }
+    #[test]
+    fn reconnect_only_retries_route_errors_not_permission_or_unknown_failures() {
+        for code in [*b"stop", *b"!obj", *b"!dev", *b"!str", *b"nrdy"] {
+            assert!(transient_output_error(i32::from_be_bytes(code)));
+        }
+        for code in [*b"!hog", *b"nope", *b"unop", *b"what"] {
+            assert!(!transient_output_error(i32::from_be_bytes(code)));
+        }
+    }
+
 }

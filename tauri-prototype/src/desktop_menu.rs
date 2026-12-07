@@ -60,6 +60,8 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
         "toggle",
         &format!("{}{name}", if visible { "隐藏" } else { "显示" }),
     )?)?;
+    let controls_visible = app.state::<crate::desktop_appearance::Appearance>().controls_visible();
+    root.append(&item("toggle-pet-controls", if controls_visible { "隐藏底部按钮" } else { "显示底部按钮" })?)?;
     if let Some(owner) = owner.as_deref() {
         root.append(&item("chat", "桌宠聊天")?)?;
         root.append(&item("roles", "角色选择…")?)?;
@@ -207,6 +209,12 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             #[cfg(any(target_os="macos",target_os="windows"))]
             crate::typing_activity::visible(show);
             window.emit("prototype-visible", show)?;
+            refresh(&app);
+        }
+        "toggle-pet-controls" => {
+            if let Err(error) = app.state::<crate::desktop_appearance::Appearance>().toggle_controls(&window) {
+                mcp_import::toast(&app,&error,"warning");
+            }
             refresh(&app);
         }
         "account" => account_windows::open_account(&app, None)?,

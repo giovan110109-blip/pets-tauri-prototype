@@ -40,3 +40,5 @@
 .pet-gomoku .pet-gomoku-primary:enabled:hover { opacity:.84; background:var(--accent,#a53620); }
 .pet-gomoku .pet-gomoku-button:disabled { opacity:.48; }
 .pet-gomoku .pet-gomoku-error { margin-top:5px; color:var(--accent,#a53620); font-size:12px; overflow-wrap:anywhere; }
+
+.pet-gomoku-invite-clock { font-variant-numeric: tabular-nums; }

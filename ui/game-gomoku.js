@@ -27,8 +27,12 @@
     let selected = null, nextRound = false
     let focusX = 7, focusY = 7
     const matches = (a, x, y) => a?.x === x && a.y === y
+    let deadline = null
+    let nextRefresh = 0
+    let expiredRefresh = false
+    const expiredLocally = () => deadline !== null && performance.now() >= deadline
     const moves = () => Array.isArray(game?.moves) ? game.moves : []
-    const playable = () => loaded && !pending && (!game || nextRound || (game.status === 'active' && game.turn === game.you))
+    const playable = () => loaded && !pending && (!game || nextRound || (game.status === 'active' && !expiredLocally() && game.turn === game.you))
     const inScope = () => !done && panel.parentNode === root && root.isConnected
     const targetLabel = target.label?.trim() || '好友'
     const uri = 'gomoku?peerId=' + encodeURIComponent(target.peerId)
@@ -48,6 +52,9 @@
         nextRound = false
       }
       game = incoming
+      deadline = Number.isFinite(incoming?.invite?.remainingMs) ? performance.now() + incoming.invite.remainingMs : null
+      nextRefresh = performance.now() + (deadline === null ? REFRESH_MS : 5000)
+      expiredRefresh = false
     }
     async function load() {
       if (pending || !inScope()) return
@@ -99,6 +106,30 @@
           render()
         }
       }
+    }
+    async function cancelInvite() {
+      if (pending || !game?.invite?.canCancel || expiredLocally()) return
+      const gameId = game.id
+      pending = true
+      error = ''
+      render()
+      try {
+        const reply = await api('gomoku/cancel',{peerId:target.peerId,gameId})
+        if (inScope()) apply(reply)
+      } catch (cause) {
+        if (!inScope()) return
+        error = showError(cause,'取消失败，请刷新后重试。')
+        try { const latest = await api(uri); if (inScope()) apply(latest) } catch { /* Keep the previous status. */ }
+      } finally {
+        if (inScope()) { pending = false; render() }
+      }
+    }
+    function updateClock() {
+      const clock = panel.querySelector('.pet-gomoku-invite-clock')
+      if (!clock || deadline === null) return
+      const sec = Math.max(0,Math.ceil((deadline-performance.now())/1000))
+      clock.textContent = sec ? (Math.floor(sec/60) + ':' + String(sec%60).padStart(2,'0') + ' 后失效') : '邀请已到时 · 正在同步'
+      if (!sec) panel.querySelectorAll('.pet-gomoku-invite-action').forEach(el => { el.disabled = true })
     }
     function focusCell(x,y) {
       focusX = x
@@ -195,7 +226,8 @@
       }
       panel.append(players)
       const {shell,opponentLast} = drawBoard()
-      let turn = !showingGame ? '你执黑，先下一子' : showingGame.status === 'draw' ? '平局'
+      let turn = !showingGame ? '你执黑，先下一子' : showingGame.status === 'expired' ? '邀请已超时'
+        : showingGame.status === 'cancelled' ? '邀请已取消' : showingGame.invite ? (showingGame.invite.canCancel ? '等好友应邀' : '落子即应邀') : showingGame.status === 'draw' ? '平局'
         : showingGame.status === 'won' ? (showingGame.winner === you ? '你赢了' : '好友赢了')
           : showingGame.turn === you ? '轮到你了' : '等好友落子'
       if (pending) turn = '正在同步棋局…'
@@ -203,6 +235,7 @@
       const status = node('strong','pet-gomoku-status',turn)
       status.setAttribute('role','status')
       strip.append(status)
+      if (showingGame?.invite) strip.append(node('span','pet-gomoku-invite-clock'))
       if (opponentLast) strip.append(node('span','', '好友最新一手 · '+coordinate(opponentLast.x,opponentLast.y)))
       panel.append(strip,shell)
       if (error) {
@@ -217,19 +250,32 @@
         const again = button('再来一局','pet-gomoku-button pet-gomoku-primary',()=>{nextRound=true;selected=null;render()})
         again.disabled = pending
         foot.append(again)
+      } else if (showingGame?.invite?.canCancel) {
+        const cancel = button('取消邀请','pet-gomoku-button pet-gomoku-invite-action',cancelInvite)
+        cancel.disabled = pending
+        foot.append(cancel)
       } else {
-        const confirm = button(showingGame ? '确认落子' : '落子并邀请', 'pet-gomoku-button pet-gomoku-primary',send)
+        const confirm = button(showingGame ? '确认落子' : '落子并邀请', 'pet-gomoku-button pet-gomoku-primary pet-gomoku-invite-action',send)
         confirm.disabled = !playable() || !selected
         if (selected) foot.append(button('取消选择','pet-gomoku-button',()=>{selected=null;render()}))
         foot.append(confirm)
       }
       panel.append(foot)
+      updateClock()
       if (focused && inside(focusX,focusY)) focusCell(focusX,focusY)
     }
     const timer = setInterval(() => {
       if (!inScope()) return cleanup()
-      if (document.visibilityState === 'visible' && game?.status === 'active' && game.turn !== game.you) void load()
-    },REFRESH_MS)
+      updateClock()
+      if (document.visibilityState !== 'visible' || pending || game?.status !== 'active') return
+      const now = performance.now()
+      const expired = expiredLocally()
+      if ((expired && !expiredRefresh) || (now >= nextRefresh && (game.invite || game.turn !== game.you))) {
+        expiredRefresh = expired
+        nextRefresh = now + (game.invite ? 5000 : REFRESH_MS)
+        void load()
+      }
+    },1000)
     mounted.set(root,cleanup)
     void load()
     return cleanup

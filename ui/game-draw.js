@@ -69,6 +69,22 @@
     let disposed = false
     let pending = false
     let game = null
+    let deadline = null
+    let lastSync = 0
+    let syncing = false
+    const expiredLocally = () => deadline !== null && performance.now() >= deadline
+    function applyGame(data) {
+      game = data?.game ?? null
+      deadline = Number.isFinite(game?.invite?.remainingMs) ? performance.now()+game.invite.remainingMs : null
+      lastSync = performance.now()
+    }
+    function updateClock() {
+      const clock = wrapper.querySelector('.pet-draw-invite-clock')
+      if (!clock || deadline === null) return
+      const sec = Math.max(0,Math.ceil((deadline-performance.now())/1000))
+      clock.textContent = sec ? Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0')+' 后失效' : '邀请已到时 · 正在同步'
+      if (!sec) wrapper.querySelectorAll('.pet-draw-footer button,.pet-draw-cancel').forEach(el=>{el.disabled=true})
+    }
     let terms = []
     let draft = blank()
     let writing = false
@@ -86,6 +102,7 @@
     }
     function cleanup() {
       disposed = true
+      clearInterval(inviteTimer)
       haltReplay()
     }
     const byMe = round => typeof round?.isDrawer === 'boolean'
@@ -145,7 +162,7 @@
       if (first) base('你画我猜', '正在加载…').header.append(button('重试', () => load({ replay: true })))
       return transact(() => api(query), data => {
         const before = game
-        game = data?.game ?? null
+        applyGame(data)
         const sameRound = before?.id && before.id === game?.id
         writing = Boolean(writing && (!game || game.status === 'revealed') && (!before || sameRound))
         render(replay && (!sameRound || first))
@@ -163,7 +180,7 @@
       })
     }
     function getCanvas(body, editable) {
-      const box = $('div', 'pet-draw-board')
+      const box = $('div', editable ? 'pet-draw-board' : 'pet-draw-board pet-draw-board-preview')
       const canvas = $('canvas', editable ? 'is-editable' : '')
       canvas.width = WIDTH
       canvas.height = HEIGHT
@@ -236,7 +253,7 @@
         if (!pixels.some((v, i) => i % 4 === 3 && v > 0)) { note('画板还是空的。', true); return }
         const request = { ...scope, termId: draft.termId, strokes: draft.strokes }
         transact(() => api('draw/start', request), data => {
-          game = data?.game ?? null
+          applyGame(data)
           writing = false
           draft = blank()
           render()
@@ -299,6 +316,12 @@
       const round = game
       const mine = byMe(round)
       const ended = round.status === 'revealed'
+      if (round.status === 'cancelled' || round.status === 'expired') {
+        const { header, body } = base(round.status === 'cancelled' ? '邀请已取消' : '邀请已超时')
+        header.append(button('刷新', () => load()))
+        body.append(button('再发一张画', loadingTerms, 'primary'))
+        return
+      }
       const { header, body } = base(ended ? '答案揭晓' : mine ? '等大家来猜' : '收到一张画',
         mine && ended ? '' : ended ? '' : mine ? '只有你看得到题目。' : '可以边看重播边猜。')
       header.append(button('刷新', () => load()))
@@ -308,6 +331,7 @@
       if (scope.groupId && Number.isInteger(round.eligibleCount)) {
         status.append($('span', 'pet-draw-badge', (round.correctCount || 0) + ' / ' + round.eligibleCount + ' 猜中'))
       }
+      if (round.invite) status.append($('span','pet-draw-badge pet-draw-invite-clock'))
       body.append(status)
       const { ctx } = getCanvas(body, false)
       if (!ctx) { note('画板无法加载。', true); return }
@@ -356,7 +380,14 @@
         }
         body.append(button(scope.groupId ? '画下一题' : '画一张回去', loadingTerms, 'primary'))
       } else if (mine) {
-        if (scope.groupId) body.append(button('揭晓答案', e => {
+        if (round.invite?.canCancel) {
+          const cancel = button('取消邀请', () => {
+            if (expiredLocally()) return
+            transact(() => api('draw/cancel',{ ...scope,gameId:round.id }),data=>{applyGame(data);render()},true)
+          },'soft')
+          cancel.classList.add('pet-draw-cancel')
+          body.append(cancel)
+        } else if (scope.groupId) body.append(button('揭晓答案', e => {
           if (e.currentTarget.dataset.confirm !== '1') {
             e.currentTarget.dataset.confirm = '1'
             e.currentTarget.textContent = '确认揭晓'
@@ -364,7 +395,7 @@
             return
           }
           transact(() => api('draw/reveal', { ...scope, gameId: round.id }), data => {
-            game = data?.game ?? null
+            applyGame(data)
             render()
           }, true)
         }, 'soft'))
@@ -384,10 +415,11 @@
         form.append(input, guess)
         form.onsubmit = e => {
           e.preventDefault()
+          if (expiredLocally()) return
           const answer = input.value.trim()
           if (!answer) { input.focus(); return }
           transact(() => api('draw/guess', { ...scope, gameId: round.id, answer }), data => {
-            game = data?.game ?? null
+            applyGame(data)
             if (game?.myResult === 'wrong' && game.status === 'active') {
               note('还没猜中，再看看细节。')
               input.select()
@@ -402,7 +434,34 @@
       if (writing) compose()
       else if (game) view(autoplay)
       else empty()
+      updateClock()
     }
+    const inviteTimer = setInterval(async () => {
+      if (!alive()) return cleanup()
+      updateClock()
+      if (!game?.invite || pending || syncing || document.visibilityState !== 'visible') return
+      const now = performance.now()
+      if (now-lastSync < (expiredLocally() ? 4000 : 10000)) return
+      lastSync = now
+      syncing = true
+      const before = game
+      try {
+        const data = await api(query)
+        if (!alive() || pending || game !== before) return
+        const oldInput = wrapper.querySelector('.pet-draw-footer input')
+        const focused = oldInput && document.activeElement === oldInput
+        applyGame(data)
+        if (before.version !== game?.version || before.status !== game?.status || before.id !== game?.id) {
+          render()
+          const next = wrapper.querySelector('.pet-draw-footer input')
+          if (oldInput && next && before.id === game?.id) {
+            next.value = oldInput.value
+            if (focused) next.focus({preventScroll:true})
+          }
+        }
+      } catch { /* Countdown is local; the next read can recover. */ }
+      finally { syncing = false }
+    },1000)
     load({ replay: true })
     return cleanup
   }

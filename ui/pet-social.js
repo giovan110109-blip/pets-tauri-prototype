@@ -60,7 +60,9 @@
           if (r.status !== 'fulfilled' || !r.value[1]) continue
           const [kind,game]=r.value
           let summary = '进行中'
-          if (kind === 'gomoku') summary = game.status !== 'active' ? '已结束' : game.turn === game.you ? '轮到你' : '等好友'
+          const closedInvite = ['expired','cancelled'].includes(game.status)
+          if (closedInvite) summary = game.status === 'expired' ? '邀请已超时' : '邀请已取消'
+          else if (kind === 'gomoku') summary = game.status !== 'active' ? '已结束' : game.turn === game.you ? '轮到你' : '等好友'
           else summary = game.status === 'revealed' ? '已揭晓' : !game.isDrawer && game.myCanGuess !== false && game.myResult !== 'correct' ? '待猜' : '等揭晓'
           const row=button('',()=>openGame(s,kind))
           row.classList.add('pet-social-recent-row')
@@ -140,7 +142,12 @@
   note.setAttribute('role', 'status')
   const content = el('div', 'pet-social-content')
   body.append(note, content)
-  dialog.append(header, body)
+  const resize = el('button')
+  resize.type = 'button'
+  resize.dataset.desktopResize = ''
+  resize.title = '拖动调整互动窗口大小'
+  resize.setAttribute('aria-label', resize.title)
+  dialog.append(header, body, resize)
   document.body.append(dialog)
   dialog.addEventListener('close', () => {
     if (dialog.open) return

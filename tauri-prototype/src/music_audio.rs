@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -9,8 +10,11 @@ pub(crate) const MOTION: &str = "enjoyMusic";
 const START_LEVEL: f32 = 0.012;
 const STOP_LEVEL: f32 = 0.006;
 const START_AFTER: Duration = Duration::from_secs(1);
-// Let rhythmic dips through, while still rejecting separate short system sounds.
-const MAX_QUIET_DURING_START: Duration = Duration::from_millis(180);
+// Use a bounded window for rhythmic or packet-shaped dips. Sparse beeps
+// cannot build up over a long session, and an individual sample is capped.
+const START_WINDOW: Duration = Duration::from_millis(1400);
+const START_SILENCE_RESET: Duration = Duration::from_millis(350);
+const MAX_AUDIBLE_SAMPLE: Duration = Duration::from_millis(100);
 const MIN_AUDIBLE_DURING_START: Duration = Duration::from_millis(650);
 const STOP_AFTER: Duration = Duration::from_secs(2);
 const MAX_SAMPLE_GAP: Duration = Duration::from_millis(600);
@@ -18,10 +22,7 @@ const MAX_SAMPLE_GAP: Duration = Duration::from_millis(600);
 #[derive(Default)]
 struct SoundGate {
     active: bool,
-    above: Option<Instant>,
-    last_audible: Option<Instant>,
-    audible_time: Duration,
-    was_audible: bool,
+    audible: VecDeque<(Instant, Duration)>,
     quiet: Option<Instant>,
     last: Option<Instant>,
 }
@@ -33,19 +34,12 @@ impl SoundGate {
         was_active.then_some(false)
     }
 
-    fn reset_start(&mut self) {
-        self.above = None;
-        self.last_audible = None;
-        self.audible_time = Duration::ZERO;
-        self.was_audible = false;
-    }
-
     fn update(&mut self, now: Instant, level: f32) -> Option<bool> {
         let before = self.active;
         let interval = self.last.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
         if interval > MAX_SAMPLE_GAP {
             self.active = false;
-            self.reset_start();
+            self.audible.clear();
             self.quiet = None;
         }
         let level = if level.is_finite() { level.clamp(0., 1.) } else { 0. };
@@ -53,26 +47,29 @@ impl SoundGate {
             if level > STOP_LEVEL { self.quiet = None; }
             else if now.saturating_duration_since(*self.quiet.get_or_insert(now)) >= STOP_AFTER {
                 self.active = false;
-                self.reset_start();
+                self.audible.clear();
                 self.quiet = None;
             }
         } else {
-            if self.last_audible.is_some_and(|last| now.saturating_duration_since(last) > MAX_QUIET_DURING_START) {
-                self.reset_start();
+            // A poll returns the peak since the last poll. Credit the sample's
+            // own interval rather than requiring both adjacent polls to be loud.
+            while self.audible.front().is_some_and(|(at, _)| now.saturating_duration_since(*at) >= START_WINDOW) {
+                self.audible.pop_front();
+            }
+            if self.audible.back().is_some_and(|(last, _)| now.saturating_duration_since(*last) > START_SILENCE_RESET) {
+                self.audible.clear();
             }
             if level >= START_LEVEL {
-                let start = *self.above.get_or_insert(now);
-                if self.was_audible {
-                    self.audible_time += interval.min(MAX_QUIET_DURING_START);
-                }
-                self.last_audible = Some(now);
-                self.was_audible = true;
-                if now.saturating_duration_since(start) >= START_AFTER && self.audible_time >= MIN_AUDIBLE_DURING_START {
+                self.audible.push_back((now, interval.min(MAX_AUDIBLE_SAMPLE)));
+                let audible_time: Duration = self.audible.iter().map(|(at, width)| {
+                    (*width).min(START_WINDOW.saturating_sub(now.saturating_duration_since(*at)))
+                }).sum();
+                if self.audible.front().is_some_and(|(first, _)| now.saturating_duration_since(*first) >= START_AFTER)
+                    && audible_time >= MIN_AUDIBLE_DURING_START {
                     self.active = true;
+                    self.audible.clear();
                     self.quiet = None;
                 }
-            } else {
-                self.was_audible = false;
             }
         }
         (before != self.active).then_some(self.active)
@@ -259,6 +256,34 @@ mod tests{
         for ms in (0..=2200).step_by(50) {
             let peak=if ms%150==0 {0.030}else{0.002};
             assert_eq!(short.update(start+Duration::from_millis(ms),peak),None);
+        }
+    }
+    #[test]
+    fn bluetooth_like_peaks_survive_two_250ms_dips_without_accepting_silence(){
+        let start=Instant::now();
+        let mut gate=SoundGate::default();
+        let mut started=false;
+        for index in 0..45 {
+            // Match the measured ratio (35/45), not any recording. Two short
+            // dips would reset the previous continuous-start rule.
+            let level=if (8..13).contains(&index)||(23..28).contains(&index){0.002}else{0.030};
+            started|=gate.update(start+Duration::from_millis(index*50),level)==Some(true);
+            if index<20 { assert!(!started); }
+        }
+        assert!(started);
+        assert!(gate.active);
+    }
+    #[test]
+    fn old_bursts_expire_and_slow_polls_cannot_fake_sustained_audio(){
+        let mut gate=SoundGate::default();
+        let start=Instant::now();
+        for index in 0..240 {
+            let level=if index%45<8{0.05}else{0.0};
+            assert_eq!(gate.update(start+Duration::from_millis(index*50),level),None);
+        }
+        gate.reset();
+        for index in 0..24 {
+            assert_eq!(gate.update(start+Duration::from_millis(index*500),0.07),None);
         }
     }
     #[test]

@@ -331,3 +331,16 @@ dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
 .mention-directory-label, .mention-message-label { color: var(--accent); font-weight: 700; }
 .mention-message-label { font-size: 11px; padding: 1px 4px; border-radius: 5px; background: var(--accent-soft); }
 .mention-highlight { background: transparent; color: var(--accent); font-weight: 700; }
+
+[data-desktop-resize] {
+  position: fixed; right: 6px; bottom: 6px; z-index: 12;
+  width: 18px; height: 18px; border: 0; padding: 0; background: transparent;
+  color: var(--muted); cursor: nwse-resize; touch-action: none;
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+[data-desktop-resize]::after {
+  content: ''; position: absolute; right: 4px; bottom: 4px; width: 7px; height: 7px;
+  border-right: 1.5px solid; border-bottom: 1.5px solid; opacity: .45;
+}
+[data-desktop-resize]:hover::after, [data-desktop-resize]:focus-visible::after { opacity: 1; }
+body:has(dialog[open]) > [data-desktop-resize] { display: none; }

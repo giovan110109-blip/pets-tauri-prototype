@@ -25,6 +25,9 @@
   border: 1px solid var(--pet-line, #e9dfd6);
   background: radial-gradient(#e1cab8 .7px, #fffcf7 .8px) 0 0 / 12px 12px;
 }
+/* Keep a short window usable without changing the canvas aspect ratio or
+   reducing the editable drawing area. More results can still scroll below. */
+.pet-draw-board-preview { width: min(100%, clamp(150px, calc((100vh - 280px) * 1.5), 390px)); justify-self: center; }
 .pet-draw-board canvas { width: 100%; height: 100%; display: block; user-select: none; }
 .pet-draw-board canvas.is-editable { cursor: crosshair; touch-action: none; }
 .pet-draw .pet-draw-button { min-height: 31px; padding: 0 8px; flex-shrink: 0; }
@@ -51,3 +54,5 @@
   display: flex; justify-content: space-between; align-items: baseline; gap: 5px; font-size: 12px;
   border-bottom: 1px solid var(--pet-line, #eee4dc); padding: 4px 0; overflow-wrap: anywhere;
 }
+
+.pet-draw-invite-clock { font-variant-numeric: tabular-nums; }
