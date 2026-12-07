@@ -49,6 +49,32 @@ async function openSocialRecord(id) {
   if (id) window.petSocial?.openRecord(entry.conversationId, id, label, photoVersion, target)
   else window.petSocial?.open(entry.conversationId, label, photoVersion, '', target, version === 1)
 }
+// Older servers send fixed reminder copy without a game ID. The button only
+// opens the selected conversation's game, and never accepts or starts a round.
+const gameReminderActions = new Map([
+  ['邀请你下一局五子棋，到「互动」查看。', { kind: 'gomoku', button: '进入游戏', text: '邀请你下一局五子棋。' }],
+  ['五子棋轮到你了，到「互动」继续。', { kind: 'gomoku', button: '继续游戏', text: '五子棋轮到你了。' }],
+  ['发了一张你画我猜，到「互动」猜一下。', { kind: 'draw', button: '进入游戏', text: '发了一张你画我猜。' }],
+])
+function gameReminderAction(message) {
+  if (message.kind !== 'reminder' || message.localDelivery || message.social || message.preset || message.reminderId) return
+  return gameReminderActions.get(message.text)
+}
+function gameReminderTarget(message, action) {
+  if (!action || friends?.gamesVersion !== 1 || !selected || selected.conversationId !== message.conversationId) return
+  const label = conversationName(selected)
+  if (isGroup(selected)) {
+    if (action.kind === 'draw' && /^pet-group:[a-f0-9]{24}$/i.test(selected.conversationId)) return { groupId: selected.conversationId, label }
+  } else if (selected.canSend && /^[a-f0-9]{24}$/i.test(selected.peer?.id ?? '')) {
+    return { peerId: selected.peer.id, label }
+  }
+}
+function renderGameReminder(entry) {
+  if (!entry.gameButton) return
+  const available = !mode && Boolean(gameReminderTarget(entry.message, entry.gameAction))
+  entry.gameButton.hidden = !available
+  entry.content.textContent = available ? entry.gameAction.text : entry.message.text
+}
 const chatStatus = document.querySelector('#chat-status')
 const composer = document.querySelector('.composer')
 const chatList = document.querySelector('#chat-list')
@@ -280,7 +306,21 @@ function addMessages(items, position, animateHearts = false) {
     const profile = group && message.senderId
       ? profileTrigger(avatar, message.senderId, selected.conversationId, message.senderName || '群成员') : avatar
     row.append(profile, bubble)
-    const entry = { message, row, avatar, receipt }
+    const gameAction = gameReminderAction(message)
+    let gameButton
+    if (gameAction) {
+      gameButton = document.createElement('button')
+      gameButton.type = 'button'
+      gameButton.className = 'reminder-confirm-button social-message-open game-reminder-open'
+      gameButton.textContent = gameAction.button
+      gameButton.onclick = () => {
+        const target = !mode && gameReminderTarget(message, gameAction)
+        if (target) window.petSocial?.openGameFromReminder(gameAction.kind, target)
+      }
+      bubble.append(gameButton)
+    }
+    const entry = { message, row, avatar, receipt, content, gameAction, gameButton }
+    renderGameReminder(entry)
     messages.set(message.id, entry)
     renderConfirmation(entry)
     const next = [...messages.values()].filter((entry) => compareMessages(entry.message, message) > 0)
@@ -1017,6 +1057,7 @@ function updateView() {
     const canConfirm = !knock.hidden && entry.message.sender === 'admin' && entry.message.conversationId === selected?.conversationId
     if (canConfirm !== !entry.receipt.hidden) renderConfirmation(entry)
   }
+  for (const entry of messages.values()) renderGameReminder(entry)
   if (!inChat || activeGroup) toggleReminders(false)
   panel.hidden = !contacts
   chatHeading.hidden = !inChat

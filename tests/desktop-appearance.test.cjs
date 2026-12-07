@@ -98,7 +98,9 @@ test('generic popup handles are injected into both native and shadow dialogs, ne
     for(const supported of [true,false]) {
       const file=join(dir,String(supported)+'.html')
       writeFileSync(file,'<!doctype html><meta charset=utf-8><link rel=stylesheet href=desktop-popup-resize.css>'+
-        '<output id=result></output><dialog></dialog><wa-dialog></wa-dialog><script>('+popupFixture.toString()+')('+supported+
+        '<output id=result></output><header data-window-titlebar>Native window</header>'+
+        '<dialog><header data-popup-drag><button>Close</button>Native dialog</header><canvas></canvas></dialog>'+
+        '<wa-dialog></wa-dialog><script>('+popupFixture.toString()+')('+supported+
         ')</script><script src=desktop-appearance.js></script>')
       const out=spawnSync(chrome,['--headless','--no-first-run','--disable-background-networking',
         '--user-data-dir='+join(dir,'profile'+supported),'--virtual-time-budget=1000',
@@ -112,16 +114,31 @@ function popupFixture(supported){
   customElements.define('wa-dialog',class extends HTMLElement {
     constructor(){
       super()
-      this.attachShadow({mode:'open'}).append(document.createElement('dialog'))
+      this.attachShadow({mode:'open'}).innerHTML='<dialog><header part="header"><button>Close</button>Shadow dialog</header></dialog>'
     }
   })
-  window.__TAURI__={core:{invoke:async()=>[supported,false]}}
+  let moves=0
+  window.__TAURI__={core:{invoke:async(name)=>{
+    if(name==='desktop_drag_popup') moves++
+    return [supported,false]
+  }}}
   setTimeout(()=>{
     const sizes=[
       document.body.querySelectorAll(':scope > [data-desktop-resize]').length,
       document.querySelector('dialog').querySelectorAll(':scope > [data-desktop-resize]').length,
       document.querySelector('wa-dialog').shadowRoot.querySelectorAll('[data-desktop-resize]').length,
     ]
-    document.querySelector('#result').textContent=sizes.every(n=>n===(supported?4:0))?'PASS':('FAIL: '+sizes.join(','))
+    const press=(node,button=0)=>node.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,composed:true,isPrimary:true,button}))
+    const native=document.querySelector('dialog')
+    const shadow=document.querySelector('wa-dialog').shadowRoot
+    press(document.querySelector('[data-window-titlebar]'))
+    press(native.querySelector('header'))
+    press(shadow.querySelector('header'))
+    press(native.querySelector('button'))
+    press(shadow.querySelector('button'))
+    press(native.querySelector('canvas'))
+    press(native.querySelector('header'),2)
+    document.querySelector('#result').textContent=sizes.every(n=>n===(supported?4:0)) && moves===(supported?3:0)
+      ?'PASS':('FAIL: '+sizes.join(',')+' / '+moves)
   },60)
 }

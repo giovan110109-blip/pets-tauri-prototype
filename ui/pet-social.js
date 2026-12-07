@@ -108,6 +108,7 @@
   const dialog = el('dialog', 'pet-social-dialog')
   dialog.setAttribute('aria-labelledby', 'pet-social-title')
   const header = el('header', 'pet-social-header')
+  header.dataset.popupDrag = ''
   const title = el('h2', '', '桌宠互动')
   title.id = 'pet-social-title'
   title.tabIndex = -1
@@ -712,6 +713,13 @@
     if (!/^pet-group:[a-f0-9]{24}$/i.test(id)) return
     show({id,name:label,games:{groupId:id,label},canInteract:true,group:true,view:'home'})
   }
+  function openGameFromReminder(kind, target) {
+    if (!gameKinds(target).includes(kind)) return
+    if (target.groupId ? !/^pet-group:[a-f0-9]{24}$/i.test(target.groupId) : !/^[a-f0-9]{24}$/i.test(target.peerId ?? '')) return
+    show({ id: target.groupId || target.peerId, name: target.label, games: target,
+      canInteract: true, group: Boolean(target.groupId), socialEnabled: false,
+      view: 'game', gameReturn: 'home', gameKind: kind, gameTarget: target })
+  }
   function openInbox(resolveName) { show({view:'inbox',resolveName}) }
   pet.onSocialChanged?.(() => { if (active?.socialEnabled && dialog.open) void refresh(active) })
   pet.onGameNotices?.(items => {
@@ -719,6 +727,6 @@
     // The inbox updates live; never replace guessed text, drawings or a selected square.
     if (active?.view === 'inbox' && dialog.open) render(active,false)
   })
-  globalThis.petSocial = { open,openGroup,openInbox,
+  globalThis.petSocial = { open,openGroup,openInbox,openGameFromReminder,
     openRecord: (conversationId, itemId, name, photoVersion, games) => open(conversationId, name, photoVersion, itemId, games) }
 })()

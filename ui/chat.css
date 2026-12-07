@@ -140,6 +140,8 @@ button:focus-visible, input:focus-visible, summary:focus-visible, .search-box:fo
   border: 1px solid var(--line); border-radius: 8px; padding: 4px 8px;
   background: var(--accent-soft); color: var(--accent); font: inherit; cursor: pointer;
 }
+.game-reminder-open:not([hidden]) { min-height: 28px; margin-top: 5px; }
+.game-reminder-open[hidden] { display: none; }
 .reminder-send-status { color: var(--muted); }
 .reminder-send-error { color: #a52f31; margin-right: 6px; }
 .reminder-confirm-button:disabled { opacity: .6; cursor: wait; }

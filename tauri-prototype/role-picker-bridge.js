@@ -39,8 +39,4 @@
     downloadRoleSkill: () => invoke('download_role_skill'),
     downloadRoleReference: (source,id) => invoke('download_role_reference', { source,id }), openActions: id => invoke('open_role_actions', { id }),
   }
-  const heading = document.querySelector('header')
-  heading?.addEventListener('pointerdown', event => {
-    if (event.button === 0 && !event.target.closest('button, input, a, textarea')) void control('drag').catch(console.error)
-  })
 })()

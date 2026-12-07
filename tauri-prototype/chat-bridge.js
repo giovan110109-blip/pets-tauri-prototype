@@ -86,7 +86,4 @@
     onChatConfirmations: callback => subscribe('prototype-chat-confirmations',callback),
     onChatMessages: callback => subscribe('prototype-chat-messages',callback),
   }
-  document.querySelector('header')?.addEventListener('pointerdown',event=>{
-    if(event.button===0 && !event.target.closest('button, a, input, textarea, select')) void control('drag')
-  })
 })()

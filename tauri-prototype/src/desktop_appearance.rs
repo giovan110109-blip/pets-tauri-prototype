@@ -143,6 +143,14 @@ pub fn restore_popup(window: &WebviewWindow) {
 }
 
 #[tauri::command]
+pub async fn desktop_drag_popup(window: WebviewWindow) -> Result<(), String> {
+    if popup_min(window.label()).is_none() || !window.is_visible().unwrap_or(false) {
+        return Err("当前窗口不可拖动。".into());
+    }
+    window.start_dragging().map_err(|_| "无法拖动窗口。".into())
+}
+
+#[tauri::command]
 pub fn desktop_popup_resize_info(window: WebviewWindow) -> (bool,bool) {
     (popup_min(window.label()).is_some(), preferred_popup_size(&window).is_some())
 }

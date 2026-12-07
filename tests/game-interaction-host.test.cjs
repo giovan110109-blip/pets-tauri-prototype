@@ -69,6 +69,7 @@ async function run(){
     button('五子棋').click();await wait()
     check(state()==='五子棋'&&paths.includes('gomoku?peerId='+b),'friend board opens')
     check(node().scrollWidth<=node().clientWidth+1,'dialog width')
+    check(node().querySelector('.pet-social-header').hasAttribute('data-popup-drag'),'game title is a drag handle')
     node().querySelector('.pet-social-header-back').click()
     button('全部记录').click();await wait()
     check(button('五子棋轮到你'),'game history includes state')
@@ -92,6 +93,17 @@ async function run(){
     node().querySelector('.pet-social-header-back').click()
     check(state()==='好友互动','back returns to inbox')
     notice([])
+    const before = paths.length
+    window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
+    await wait()
+    check(state()==='五子棋' && paths.slice(before).join() === 'gomoku?peerId='+b,'reminder directly opens existing board without starting a round')
+    node().querySelector('.pet-social-header-back').click()
+    check(state()==='桌宠互动' && button('五子棋'),'back from reminder returns to the game list')
+    window.petSocial.openGameFromReminder('gomoku',{groupId:group,label:'摄影群'})
+    check(state()==='桌宠互动','Gomoku reminder cannot target a group')
+    window.petSocial.openGameFromReminder('draw',{groupId:group,label:'摄影群'})
+    await wait()
+    check(state()==='你画我猜' && paths.includes('draw?groupId='+encodeURIComponent(group)),'group reminder opens Draw directly')
     window.hostTest.invite=true
     window.petSocial.open('pet-friends:'+a+':'+b,'好友',2,'',{peerId:b,label:'好友'})
     await wait()
@@ -119,4 +131,37 @@ test('desktop action bar has only messages and hearts', () => {
   const html=fs.readFileSync(join(__dirname,'../ui/pet.html'),'utf8')
   const actions=html.match(/<div class="pet-actions"[^>]*>([\s\S]*?)<\/div>/)[1]
   assert.deepEqual([...actions.matchAll(/<button id="([^"]+)"/g)].map(match=>match[1]),['pet-message','pet-heart'])
+})
+
+
+test('game reminder cards keep a direct entry after confirmation and only target the current conversation', () => {
+  const vm = require('node:vm')
+  const chat = fs.readFileSync(join(__dirname,'../ui/chat.js'),'utf8')
+  const peerId = 'b'.repeat(24)
+  const groupId = 'pet-group:' + 'c'.repeat(24)
+  const ctx = { friends:{gamesVersion:1}, selected:{conversationId:'friend', canSend:true, peer:{id:peerId}},
+    conversationName:()=> '好友', isGroup: row=>row.conversationId === groupId, mode:undefined }
+  const helper = chat.slice(chat.indexOf('const gameReminderActions ='),chat.indexOf('const chatStatus ='))
+  vm.runInNewContext(helper,ctx)
+  const invite = {kind:'reminder',text:'邀请你下一局五子棋，到「互动」查看。',conversationId:'friend',confirmedAt:'now'}
+  const action = ctx.gameReminderAction(invite)
+  assert.equal(action.button,'进入游戏')
+  const entry = {message:invite,gameAction:action,gameButton:{},content:{}}
+  ctx.renderGameReminder(entry)
+  assert.equal(entry.gameButton.hidden,false)
+  assert.equal(entry.content.textContent,'邀请你下一局五子棋。')
+  assert.equal(ctx.gameReminderTarget(invite,action).peerId,peerId)
+  assert.equal(ctx.gameReminderAction({...invite,text:'五子棋轮到你了，到「互动」继续。'}).button,'继续游戏')
+  for (const invalid of [{text:'喝水啦'},{kind:'text'},{localDelivery:true},{reminderId:'custom'}]) {
+    assert.equal(ctx.gameReminderAction({...invite,...invalid}),undefined)
+  }
+  ctx.selected = {conversationId:groupId}
+  ctx.renderGameReminder(entry)
+  assert.equal(entry.gameButton.hidden,true)
+  assert.equal(entry.content.textContent,invite.text)
+  const groupNotice = {...invite,conversationId:groupId,text:'发了一张你画我猜，到「互动」猜一下。'}
+  assert.equal(ctx.gameReminderTarget(groupNotice,ctx.gameReminderAction(groupNotice)).groupId,groupId)
+  assert.equal(ctx.gameReminderTarget({...invite,conversationId:groupId},action),undefined)
+  ctx.friends.gamesVersion = 0
+  assert.equal(ctx.gameReminderTarget(groupNotice,ctx.gameReminderAction(groupNotice)),undefined)
 })

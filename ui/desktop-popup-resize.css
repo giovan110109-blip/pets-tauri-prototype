@@ -23,3 +23,10 @@ dialog[data-interaction-resized] {
   max-height: calc(100vh - 28px);
 }
 dialog[data-interaction-resized] .pet-social-body { flex: 1 1 auto; }
+
+body[data-popup-drag-enabled] [data-popup-drag], dialog [part~="header"][data-popup-drag] {
+  cursor: grab;
+  user-select: none;
+}
+body[data-popup-drag-enabled] [data-popup-drag]:active, dialog [part~="header"][data-popup-drag]:active { cursor: grabbing; }
+[data-popup-drag] :is(button, a, [role="button"], wa-button) { cursor: pointer; }

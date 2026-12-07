@@ -38,6 +38,8 @@
       const shadow=node.shadowRoot
       const dialog=shadow?.querySelector('dialog')
       if (!dialog) return
+      const heading=dialog.querySelector('[part~="header"]')
+      if (heading) heading.dataset.popupDrag=''
       if (!shadow.querySelector('link[data-popup-resize-style]')) {
         const style=document.createElement('link')
         style.rel='stylesheet'
@@ -51,6 +53,17 @@
   if (!pet) {
     invoke('desktop_popup_resize_info').then(info=>{
       if (info?.[0]!==true) return
+      document.body.dataset.popupDragEnabled=''
+      document.querySelectorAll('[data-window-titlebar]').forEach(heading=>{ heading.dataset.popupDrag='' })
+      const controls='button, a, input, textarea, select, label, [contenteditable], [role="button"], wa-button'
+      document.addEventListener('pointerdown',event=>{
+        if (!event.isPrimary || event.button!==0 || event.defaultPrevented) return
+        const path=event.composedPath()
+        const heading=path.find(node=>node.matches?.('[data-popup-drag]'))
+        if (!heading || path.slice(0,path.indexOf(heading)).some(node=>node.matches?.(controls))) return
+        event.preventDefault()
+        invoke('desktop_drag_popup').catch(console.error)
+      })
       if (info[1]===true) document.body.dataset.popupManualSize=''
       addGrips(document.body,'窗口')
       const selector='dialog,wa-dialog'

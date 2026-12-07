@@ -68,8 +68,4 @@
       },
     }
   }
-  const header = document.querySelector('[data-drag], header')
-  header?.addEventListener('pointerdown', event => {
-    if (event.button === 0 && !event.target.closest('button, input, a, textarea')) void control('drag').catch(console.error)
-  })
 })()
