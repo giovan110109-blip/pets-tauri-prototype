@@ -1,14 +1,14 @@
 {
   "productName": "醒酒器桌宠",
   "mainBinaryName": "GiovanPets",
-  "version": "0.2.18",
+  "version": "0.2.19",
   "identifier": "cn.giovan.pets-tauri-prototype",
   "build": { "frontendDist": "dist" },
   "app": {
     "withGlobalTauri": true,
     "windows": [{
       "label": "pet", "title": "醒酒器桌宠", "url": "ui/pet.html",
-      "width": 136, "height": 216, "center": true, "decorations": false, "transparent": true, "shadow": false,
+      "width": 176, "height": 216, "center": true, "decorations": false, "transparent": true, "shadow": false,
       "alwaysOnTop": true, "resizable": false, "skipTaskbar": true, "focus": false, "acceptFirstMouse": true
     }],
     "security": {

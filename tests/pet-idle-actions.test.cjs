@@ -13,15 +13,15 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
   const incoming = []
   const roleResults = []
   let imageDecode
-  const frames = []
+  const frames = [], boxes = []
   const timers = new Map()
   const classNames = new Set()
   let time = 0, nextId = 0
   const drag = [], pointer = new Map(), outside = new Map()
   const node = {
-    width: 152, height: 208, setAttribute() {}, addEventListener() {},
+    width: 208, height: 208, setAttribute() {}, addEventListener() {},
     classList: { remove: (name) => classNames.delete(name), add: (name) => classNames.add(name) },
-    getContext: () => ({ clearRect() {}, drawImage: (image) => frames.push(image.src) }),
+    getContext: () => ({ clearRect() {}, drawImage: (image, ...args) => { frames.push(image.src); boxes.push(args) } }),
   }
   const sprite = {
     ...node,
@@ -91,7 +91,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
       button: 0, buttons: type === 'pointerup' ? 0 : 1, ...args,
     })
   }
-  return { callbacks, requests, incoming, roleResults, drag, fire, messageNotice, decodeWith: (fn) => { imageDecode = fn }, frames, images, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
+  return { callbacks, requests, incoming, roleResults, drag, fire, messageNotice, decodeWith: (fn) => { imageDecode = fn }, frames, boxes, images, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
 }
 
 test('idle picks from character motions plus cached actions and returns to blinking after the clip', async () => {
@@ -430,4 +430,25 @@ test('a role without a peek sprite still moves in response, without mixing in an
   assert.equal(f.read('currentMotion'),'idle')
   assert.ok(f.classNames.has('text-received'))
   assert.deepEqual(f.incoming.at(-1),[1,true])
+})
+
+test('desktop pet draws the complete standard role cell at original height', () => {
+  const f = fixture()
+  f.callbacks.role({ ...f.role('wide-role'), cellWidth: 192, cellHeight: 208 })
+  f.read('draw({ src: "role" }, 2, 1)')
+  assert.deepEqual(f.boxes.at(-1), [192, 416, 192, 208, 8, 0, 192, 208])
+  f.callbacks.role({ id: 'chibi-glasses', displayName: '阿强' })
+  f.read('draw({ src: "builtin" }, 2, 1)')
+  assert.deepEqual(f.boxes.at(-1), [192, 416, 192, 208, 8, 0, 192, 208])
+})
+
+test('extra-wide role and action frames both fit inside the canvas and keep their feet aligned', () => {
+  const f = fixture()
+  f.callbacks.role({ ...f.role('wide-role'), cellWidth: 416, cellHeight: 208 })
+  f.read('draw({ src: "wide role" }, 0, 1)')
+  assert.deepEqual(f.boxes.at(-1), [416, 0, 416, 208, 0, 104, 208, 104])
+  f.read('drawLocalFrame({ src: "wide action" }, {frameWidth:416,frameHeight:208}, 1, 0)')
+  assert.deepEqual(f.boxes.at(-1), [416, 0, 416, 208, 0, 104, 208, 104])
+  f.read('drawLocalFrame({ src: "ordinary action" }, {frameWidth:118,frameHeight:208}, 1, 0)')
+  assert.deepEqual(f.boxes.at(-1), [118, 0, 118, 208, 45, 0, 118, 208])
 })

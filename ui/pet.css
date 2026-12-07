@@ -15,9 +15,10 @@ body {
 
 canvas {
   cursor: grab;
+  flex: none;
   height: 160px;
   touch-action: none;
-  width: 117px;
+  width: auto;
 }
 
 canvas:active {

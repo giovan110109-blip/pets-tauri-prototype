@@ -131,14 +131,20 @@ function softenHaleyFrame(source, x, y, width, height) {
   return frame
 }
 
+// Preserve the normal height. Extra-wide custom frames fit without cutting off
+// props or feet; keep their baseline aligned with the ordinary role.
+function fittedFrame(frameWidth, frameHeight) {
+  const scale = Math.min(canvas.width / frameWidth, canvas.height / frameHeight)
+  const width = frameWidth * scale, height = frameHeight * scale
+  return [(canvas.width - width) / 2, canvas.height - height, width, height]
+}
+
 function draw(source, row, column, effect) {
   const { width, height } = canvas
-  // 张开双臂时需要更宽的裁切范围，原图集仍按原宽度居中绘制。
   context.clearRect(0, 0, width, height)
   if (role?.motions) {
     const { cellWidth, cellHeight } = role
-    const scale = height / cellHeight
-    const renderWidth = cellWidth * scale
+    const destination = fittedFrame(cellWidth, cellHeight)
     let x = column * cellWidth, y = row * cellHeight
     // 打字、吃饭和喝水使用另一批已经清理过边缘的素材。
     if (role.id === 'public-21c37850bd872a367430a3fb30aeda33' && cellWidth === 192 && cellHeight === 208 &&
@@ -146,19 +152,15 @@ function draw(source, row, column, effect) {
       const softened = softenHaleyFrame(source, x, y, cellWidth, cellHeight)
       if (softened) { source = softened; x = y = 0 }
     }
-    context.drawImage(source, x, y, cellWidth, cellHeight,
-      (width - renderWidth) / 2, 0, renderWidth, height)
+    context.drawImage(source, x, y, cellWidth, cellHeight, ...destination)
     // 道具独立叠加，不改动角色原帧；没加载时基础动作照常播放。
     if (roleEffects?.naturalWidth && Number.isInteger(effect) && effect >= 0 &&
         (effect + 1) * cellWidth <= roleEffects.naturalWidth) {
-      context.drawImage(roleEffects, effect * cellWidth, 0, cellWidth, cellHeight,
-        (width - renderWidth) / 2, 0, renderWidth, height)
+      context.drawImage(roleEffects, effect * cellWidth, 0, cellWidth, cellHeight, ...destination)
     }
     return
   }
-  const frameWidth = source === reactionSheet ? width : 118
-  context.drawImage(source, column * 192 + (192 - frameWidth) / 2, row * 208,
-    frameWidth, height, (width - frameWidth) / 2, 0, frameWidth, height)
+  context.drawImage(source, column * 192, row * 208, 192, 208, ...fittedFrame(192, 208))
 }
 
 function hasMusicMotion() {
@@ -430,10 +432,9 @@ async function refreshMusicChoice(roleId) {
 window.pet.onMusicChoice?.(roleId => void refreshMusicChoice(roleId))
 
 function drawLocalFrame(image, action, column, row) {
-  const width = action.frameWidth * canvas.height / action.frameHeight
   context.clearRect(0, 0, canvas.width, canvas.height)
   context.drawImage(image, column * action.frameWidth, row * action.frameHeight, action.frameWidth, action.frameHeight,
-    (canvas.width - width) / 2, 0, width, canvas.height)
+    ...fittedFrame(action.frameWidth, action.frameHeight))
 }
 
 async function playLocalAction(action, ambient = false) {
