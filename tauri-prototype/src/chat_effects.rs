@@ -34,6 +34,7 @@ impl Effects{
                 (Some("admin"),Some("heart")) if !group=>("heart",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("text")) if row["interaction"]=="knock"&&!group=>("knock",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("text")) if row["interaction"].is_null()=>("text",&row["createdAt"],WINDOW_MS),
+                (Some("admin"),Some("reminder")) if group=>("text",&row["createdAt"],WINDOW_MS),
                 _=>continue
             };
             let Some(at)=timestamp.as_str().and_then(|value|DateTime::parse_from_rfc3339(value).ok()).map(|d|d.timestamp_millis())else{continue;};
@@ -72,6 +73,17 @@ mod tests{
         assert!(state.collect(&json!({"serverTime":NOW+1000}),&[new],true).is_empty());
         let reset=row(3,"text","2026-01-01T00:00:04.000Z");
         assert!(state.collect(&json!({"serverTime":NOW+3000,"sync":{"reset":true}}),&[reset],true).is_empty());
+    }
+    #[test]
+    fn group_reminders_use_the_normal_incoming_message_path_once(){
+        let mut reminder=row(1,"reminder","2026-01-01T00:00:01.000Z");
+        reminder["conversationId"]=json!("pet-group:0123456789abcdef01234567");
+        let mut effects=Effects::default();
+        let data=json!({"serverTime":NOW});
+        let got=effects.collect(&data,&[reminder.clone()],true);
+        assert_eq!(got.len(),1);
+        assert_eq!(got[0]["kind"],"text");
+        assert!(effects.collect(&data,&[reminder],true).is_empty());
     }
     #[test]
     fn classifies_delivery_without_group_hearts_or_own_text_and_drops_hidden_effects(){

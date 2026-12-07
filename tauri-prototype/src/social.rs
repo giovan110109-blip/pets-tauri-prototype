@@ -218,7 +218,8 @@ async fn run(window:&WebviewWindow,subject:&Scope,op:&str,input:&Value)->Result<
                         action_assets::notice_asset(client,origin,&assets,&selected,id).await.ok()
                     }else{offer.as_ref().and_then(|item|item["id"].as_str()).and_then(|id|assets.owned_visual(&subject.owner,&subject.role,id).ok())};
                     let role=subject.role.clone();let handle=window.app_handle().clone();
-                    if let Ok(Some(art))=tauri::async_runtime::spawn_blocking(move||crate::visitor::tile(&handle,&role,visual)).await{
+                    let limit=crate::visitor::advertised_art_limit(&capabilities);
+                    if let Ok(Some(art))=tauri::async_runtime::spawn_blocking(move||crate::visitor::tile(&handle,&role,visual,limit)).await{
                         data["visitVersion"]=json!(3);data["visitArt"]=json!(art);
                     }
                 }

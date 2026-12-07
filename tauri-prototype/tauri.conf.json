@@ -1,7 +1,7 @@
 {
   "productName": "醒酒器桌宠",
   "mainBinaryName": "GiovanPets",
-  "version": "0.2.20",
+  "version": "0.2.21",
   "identifier": "cn.giovan.pets-tauri-prototype",
   "build": { "frontendDist": "dist" },
   "app": {

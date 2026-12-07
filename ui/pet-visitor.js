@@ -10,6 +10,7 @@
     return Math.min(Math.max(min, Number.isFinite(n) ? n : fallback), Math.max(min, max))
   }
   const TILE = /^data:image\/webp;base64,/
+  const VISIT_ART_MAX_CHARS = 480_000 + 23
   // A visit tile can contain copies of the idle frame when the sender had no
   // usable run clip. Its dimensions alone do not make it an animation.
   function hasRunningFrames(tile) {
@@ -54,7 +55,7 @@
     const id = event.roleId, builtin = art.hasRole(id)
     const load = (source) => art.load(source).catch(() => null)
     let tile = !reduced && id && (builtin || id === 'local-custom') && typeof event.visitArt === 'string' &&
-      event.visitArt.length <= 240_023 && TILE.test(event.visitArt) ? await load(event.visitArt) : null
+      event.visitArt.length <= VISIT_ART_MAX_CHARS && TILE.test(event.visitArt) ? await load(event.visitArt) : null
     if (tile && (tile.naturalWidth !== 768 || tile.naturalHeight !== 624)) tile = null
     if (token !== active) return
     const tileRuns = Boolean(tile && hasRunningFrames(tile))

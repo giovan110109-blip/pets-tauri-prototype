@@ -7,32 +7,38 @@ use serde_json::{json,Value};
 use std::{collections::{BTreeMap,HashSet,VecDeque},sync::Mutex,time::{Duration,Instant}};
 use tauri::{AppHandle,Manager,WebviewWindow,WebviewUrl,WebviewWindowBuilder};
 use tokio::sync::Notify;
-const TILE_LIMIT:usize=180_000;
+const LEGACY_ART_LIMIT:usize=180_000;
+const VISIT_ART_LIMIT:usize=360_000;
+pub(crate) fn advertised_art_limit(capabilities:&Value)->usize{
+    capabilities["visitArtMaxBytes"].as_u64().and_then(|size|usize::try_from(size).ok())
+        .filter(|size|*size>=LEGACY_ART_LIMIT)
+        .map_or(LEGACY_ART_LIMIT, |size| size.min(VISIT_ART_LIMIT))
+}
 const PREFIX:&str="data:image/webp;base64,";
 const W:u32=192;
 const H:u32=208;
 const MAX_AGE:i64=120_000;
 
-fn webp_data(value:&Value,dims:(usize,usize))->Option<String>{
+fn webp_data(value:&Value,dims:(usize,usize),limit:usize)->Option<String>{
     let url=value.as_str()?;
     let encoded=url.strip_prefix(PREFIX)?;
-    if encoded.len()>240_000||encoded.len()%4!=0{return None;}
+    if encoded.len()>limit.div_ceil(3)*4||encoded.len()%4!=0{return None;}
     let bytes=STANDARD.decode(encoded).ok()?;
-    (bytes.len()<=TILE_LIMIT&&crate::webp::dimensions(&bytes)==Some(dims)).then(||url.into())
+    (bytes.len()<=limit&&crate::webp::dimensions(&bytes)==Some(dims)).then(||url.into())
 }
-fn encode(image:&RgbaImage)->Option<String>{
+fn encode(image:&RgbaImage,limit:usize)->Option<String>{
     let mut data=Vec::new();
     image::codecs::webp::WebPEncoder::new_lossless(&mut data).write_image(image.as_raw(),image.width(),image.height(),
         image::ExtendedColorType::Rgba8).ok()?;
-    (data.len()<=TILE_LIMIT).then(||format!("{PREFIX}{}",STANDARD.encode(data)))
+    (data.len()<=limit).then(||format!("{PREFIX}{}",STANDARD.encode(data)))
 }
 fn snapshot(value:&Value)->Option<String>{
-    if let Some(data)=webp_data(value,(192,208)){return Some(data);}
+    if let Some(data)=webp_data(value,(192,208),LEGACY_ART_LIMIT){return Some(data);}
     let url=value.as_str()?;
     if !social::valid_photo_frame(url){return None;}
     let bytes=STANDARD.decode(url.strip_prefix("data:image/png;base64,")?).ok()?;
     let image=image::load_from_memory_with_format(&bytes,image::ImageFormat::Png).ok()?.into_rgba8();
-    encode(&image)
+    encode(&image,LEGACY_ART_LIMIT)
 }
 fn is_cell_visible(image:&RgbaImage)->bool{image.pixels().any(|p|p[3]>24)&&image.pixels().any(|p|p[3]==0)}
 fn fitted(cell:RgbaImage,flip:bool)->Option<RgbaImage>{
@@ -61,7 +67,7 @@ fn load(app:&AppHandle,role:&str,name:&str)->Option<RgbaImage>{
     }else{app.state::<Roles>().cache.sheet(role,name).ok()?};
     Some(role_reference::decode(&bytes).ok()?.into_rgba8())
 }
-fn pack(idle:&RgbaImage,right:Option<Vec<RgbaImage>>,left:Option<Vec<RgbaImage>>,gesture:Option<Vec<RgbaImage>>)->Option<String>{
+fn pack(idle:&RgbaImage,right:Option<Vec<RgbaImage>>,left:Option<Vec<RgbaImage>>,gesture:Option<Vec<RgbaImage>>,limit:usize)->Option<String>{
     let right_frames=right.as_ref().or(left.as_ref());
     let left_frames=left.as_ref().or(right.as_ref());
     let mut tile=RgbaImage::new(W*4,H*3);
@@ -75,7 +81,7 @@ fn pack(idle:&RgbaImage,right:Option<Vec<RgbaImage>>,left:Option<Vec<RgbaImage>>
         let rendered=source.and_then(|(frame,mirror)|fitted(frame.clone(),mirror)).or_else(||fitted(idle.clone(),false))?;
         imageops::replace(&mut tile,&rendered,(i%4) as i64*i64::from(W),(i/4) as i64*i64::from(H));
     }
-    if let Some(data)=encode(&tile){return Some(data);}
+    if let Some(data)=encode(&tile,limit){return Some(data);}
     // Keep a small transparent tile on older services with a strict JSON size limit.
     // Only quantize the outbound clip like the previous lossy encoder, not the local sprite.
     for bits in [1_u8,2,3]{
@@ -84,7 +90,7 @@ fn pack(idle:&RgbaImage,right:Option<Vec<RgbaImage>>,left:Option<Vec<RgbaImage>>
         for pixel in candidate.pixels_mut(){
             for i in 0..3{pixel[i]&=mask;if pixel[3]==0{pixel[i]=0;}}
         }
-        if let Some(data)=encode(&candidate){return Some(data);}
+        if let Some(data)=encode(&candidate,limit){return Some(data);}
     }
     // Feature and transport compatibility: keep cells 192x208, with the same
     // screen footprint and original frame count. Only this visit copy is simplified.
@@ -92,7 +98,7 @@ fn pack(idle:&RgbaImage,right:Option<Vec<RgbaImage>>,left:Option<Vec<RgbaImage>>
     for (percent, rgb_levels, alpha_levels) in [(100,15,255),(87,15,255),(75,15,31),(62,7,15)] {
         let candidate = compact_visit_copy(&tile,percent,rgb_levels,alpha_levels);
         if original_runs && !has_distinct_run(&candidate){continue;}
-        if let Some(data)=encode(&candidate){return Some(data);}
+        if let Some(data)=encode(&candidate,limit){return Some(data);}
     }
     None
 }
@@ -126,7 +132,7 @@ fn has_distinct_run(tile:&RgbaImage)->bool{
         frames.first().is_some_and(|first|frames.iter().skip(1).any(|next|next!=first))
     })
 }
-pub fn tile(app:&AppHandle,role:&str,offer:Option<Value>)->Option<String>{
+pub fn tile(app:&AppHandle,role:&str,offer:Option<Value>,limit:usize)->Option<String>{
     let mut visual=app.state::<Roles>().visual(role).ok()?;
     let idle=role_reference::frame(&visual).ok()?;
     if role=="chibi-glasses"&&visual["motions"].is_null(){
@@ -160,7 +166,7 @@ pub fn tile(app:&AppHandle,role:&str,offer:Option<Value>)->Option<String>{
         let count=data["frameCount"].as_u64().filter(|count|(1..=60).contains(count))? as usize;
         (0..3).map(|index|crop(&image,&Frame{sheet:String::new(),width,height,x:index*count/3*width,y:0})).collect()
     });
-    pack(&frame,right,left,offered.or_else(||clip("wave",3)))
+    pack(&frame,right,left,offered.or_else(||clip("wave",3)),limit.min(VISIT_ART_LIMIT))
 }
 pub fn flower_offer(name:&str)->bool{
     let normalized:String=name.chars().filter(|ch|!ch.is_whitespace()&&*ch!='_'&&*ch!='-').flat_map(|ch|ch.to_lowercase()).collect();
@@ -168,7 +174,7 @@ pub fn flower_offer(name:&str)->bool{
 }
 fn role_vis(valid:&Value)->Option<(&str,Option<String>,Option<String>)>{
     let role=valid["roleId"].as_str()?;
-    let art=webp_data(&valid["visitArt"],(768,624));
+    let art=webp_data(&valid["visitArt"],(768,624),VISIT_ART_LIMIT);
     let frame=snapshot(&valid["roleFrame"]);
     (roles::builtin(role).is_some()||role=="local-custom"&&(art.is_some()||frame.is_some())).then_some((role,art,frame))
 }
@@ -363,13 +369,20 @@ mod tests{
     fn mirrors_only_the_same_role_and_keeps_transparent_bounds(){
         let mut idle=RgbaImage::new(W,H);idle.put_pixel(96,200,image::Rgba([90,2,1,255]));
         let mut left=RgbaImage::new(W,H);left.put_pixel(20,160,image::Rgba([255,2,1,255]));
-        let url=pack(&idle,None,Some(vec![left;4]),None).unwrap();
-        assert!(webp_data(&json!(url),(768,624)).is_some());
+        let url=pack(&idle,None,Some(vec![left;4]),None,LEGACY_ART_LIMIT).unwrap();
+        assert!(webp_data(&json!(url),(768,624),VISIT_ART_LIMIT).is_some());
         let raw=STANDARD.decode(url.strip_prefix(PREFIX).unwrap()).unwrap();
         let tile=role_reference::decode(&raw).unwrap().into_rgba8();
         assert_eq!(tile.get_pixel(171,160)[0],255);
         assert_eq!(tile.get_pixel(20,368)[0],255);
         assert_eq!(tile.get_pixel(96,616)[0],90);
+    }
+    #[test]
+    fn visit_limit_requires_server_opt_in_and_never_exceeds_the_local_cap(){
+        assert_eq!(advertised_art_limit(&json!({})),LEGACY_ART_LIMIT);
+        assert_eq!(advertised_art_limit(&json!({"visitArtMaxBytes":"360000"})),LEGACY_ART_LIMIT);
+        assert_eq!(advertised_art_limit(&json!({"visitArtMaxBytes":360_000})),VISIT_ART_LIMIT);
+        assert_eq!(advertised_art_limit(&json!({"visitArtMaxBytes":5_000_000})),VISIT_ART_LIMIT);
     }
     #[test]
     fn compact_visit_copy_keeps_frame_geometry_transparency_and_running(){
@@ -393,7 +406,7 @@ mod tests{
             assert_eq!(copy.get_pixel(0,0)[3],0);
             assert_eq!(copy.get_pixel(80,75)[3],255);
         }
-        assert!(encode(&compact_visit_copy(&full,75,15,31)).is_some());
+        assert!(encode(&compact_visit_copy(&full,75,15,31),LEGACY_ART_LIMIT).is_some());
     }
     #[test]
     fn busy_visit_is_not_consumed_and_an_old_session_cannot_replay_it() {

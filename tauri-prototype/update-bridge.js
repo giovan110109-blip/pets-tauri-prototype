@@ -11,6 +11,7 @@
       listen('prototype-update-prompt',({payload})=>render(payload))
         .then(()=>invoke('update_reply')).then(render).catch(console.error)
     },
-    resolveUpdatePrompt:choice=>invoke('update_reply',{id,choice}).catch(console.error)
+    resolveUpdatePrompt:choice=>invoke('update_reply',{id,choice}).catch(console.error),
+    backgroundUpdatePrompt:()=>invoke('update_reply',{id,background:true}).catch(console.error)
   }
 })()

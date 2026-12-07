@@ -6,9 +6,10 @@ const { join } = require('node:path')
 const { runInNewContext } = require('node:vm')
 
 const renderer = readFileSync(join(__dirname, '../ui/pet-visitor.js'), 'utf8')
-const tileUrl = 'data:image/webp;base64,AAAA'
 
-async function simulate({ role = 'jingjing', tile = 'idle', phase = 'enter', reduced = false, loadRun = true } = {}) {
+
+async function simulate({ role = 'jingjing', tile = 'idle', phase = 'enter', reduced = false, loadRun = true, artLength = 4 } = {}) {
+  const tileUrl = 'data:image/webp;base64,' + 'A'.repeat(artLength)
   let onVisit, next
   const drawn = []
   const sheet = { naturalWidth: 768, naturalHeight: 624, id: 'tile' }
@@ -79,4 +80,12 @@ test('missing built-in run assets and reduced-motion visits do not slide', async
   assert.equal(a[5], b[5])
   const [x, y] = (await simulate({ reduced: true, tile: 'run' }))([250, 650])
   assert.deepEqual(x, y)
+})
+
+test('expanded visit tile plays, while over-limit artwork safely falls back to still', async () => {
+  const [a,b] = (await simulate({role:'local-custom',tile:'run',artLength:480_000}))([150,250])
+  assert.equal(a[0],'tile')
+  assert.notEqual(a[5], b[5])
+  const [big] = (await simulate({role:'local-custom',tile:'run',artLength:480_004}))([150])
+  assert.equal(big[0], 'snapshot')
 })

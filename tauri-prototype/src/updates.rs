@@ -289,8 +289,15 @@ fn window(app:&AppHandle)->tauri::Result<WebviewWindow>{
         .build()?;
     let handle=app.clone();
     window.on_window_event(move|event|{
-        if matches!(event,tauri::WindowEvent::Destroyed){
-            let _=handle.state::<Update>().prompt.lock().unwrap().take();
+        match event {
+            tauri::WindowEvent::CloseRequested{api,..} if matches!(menu_state(&handle),MenuState::Downloading(_))=>{
+                api.prevent_close();
+                if let Some(window)=handle.get_webview_window("update-prompt"){let _=window.hide();}
+            }
+            tauri::WindowEvent::Destroyed=>{
+                let _=handle.state::<Update>().prompt.lock().unwrap().take();
+            }
+            _=>{}
         }
     });
     crate::placement::show(app,&window)?;
@@ -307,8 +314,14 @@ fn close(app:&AppHandle){
     let _=app.state::<Update>().prompt.lock().unwrap().take();
 }
 #[tauri::command]
-pub fn update_reply(window:WebviewWindow,id:Option<u64>,choice:Option<bool>)->Value{
+pub fn update_reply(window:WebviewWindow,id:Option<u64>,choice:Option<bool>,background:Option<bool>)->Value{
     if window.label()!="update-prompt"{return Value::Null;}
+    if background==Some(true){
+        let active=window.state::<Update>().prompt.lock().unwrap().as_ref()
+            .is_some_and(|prompt|Some(prompt.id)==id&&prompt.view["type"]=="progress");
+        if choice.is_none()&&active&&matches!(menu_state(window.app_handle()),MenuState::Downloading(_)){let _=window.hide();}
+        return Value::Null;
+    }
     if let (Some(id),Some(choice))=(id,choice){
         let state=window.state::<Update>();let mut prompt=state.prompt.lock().unwrap();
         if prompt.as_ref().is_some_and(|p|p.id==id){
@@ -389,7 +402,7 @@ pub async fn run(app:AppHandle){
         let _=report("warning","无法下载","找不到本机下载目录。").1.await;close(&app);return;
     };
     set_menu_state(&app, MenuState::Downloading(0));
-    let (id,mut cancel)=show(&app,contents("info","正在下载更新","0%","点关闭或按 Esc 可取消下载。","",""));
+    let (id,mut cancel)=show(&app,contents("progress","正在下载更新","0%","关闭窗口只转后台，可在桌宠右键菜单查看进度。","",""));
     let update=|percent|{
         set_menu_state(&app, MenuState::Downloading(percent));
         let mut slot=state.prompt.lock().unwrap();
@@ -399,7 +412,12 @@ pub async fn run(app:AppHandle){
     };
     let finished=match futures_util::future::select(Box::pin(download(&client,&feed,&release,&root,true,update)),Box::pin(&mut cancel)).await{
         futures_util::future::Either::Left((result,_))=>result,
-        futures_util::future::Either::Right((_cancel,pending))=>{drop(pending);close(&app);return;}
+        futures_util::future::Either::Right((_cancel,pending))=>{
+            drop(pending);
+            // Release the native hide-on-close guard only after the transfer is cancelled.
+            set_menu_state(&app,MenuState::Idle);
+            close(&app);return;
+        }
     };
     match finished{
         Ok(file)=>{
