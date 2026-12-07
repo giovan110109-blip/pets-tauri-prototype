@@ -10,6 +10,32 @@
     return Math.min(Math.max(min, Number.isFinite(n) ? n : fallback), Math.max(min, max))
   }
   const TILE = /^data:image\/webp;base64,/
+  // A visit tile can contain copies of the idle frame when the sender had no
+  // usable run clip. Its dimensions alone do not make it an animation.
+  function hasRunningFrames(tile) {
+    try {
+      const sample = document.createElement('canvas')
+      sample.width = 768
+      sample.height = 624
+      const pixels = sample.getContext('2d', { willReadFrequently: true })
+      pixels.drawImage(tile, 0, 0)
+      const frame = (col, row) => pixels.getImageData(col * 192, row * 208, 192, 208).data
+      const idle = frame(0, 2)
+      const same = (a, b) => a.every((value, i) => value === b[i])
+      return [0, 1].every(row => {
+        let first = null
+        for (let col = 0; col < 4; col++) {
+          const data = frame(col, row)
+          if (!data.some((value, i) => i % 4 === 3 && value > 24) || same(data, idle)) continue
+          if (first && !same(data, first)) return true
+          first ??= data
+        }
+        return false
+      })
+    } catch {
+      return false
+    }
+  }
   const travelIn = 1300, gestureTime = 1100, travelOut = 760
   window.pet.onSocialVisit(async (event) => {
     if (!event) return
@@ -31,10 +57,11 @@
       event.visitArt.length <= 240_023 && TILE.test(event.visitArt) ? await load(event.visitArt) : null
     if (tile && (tile.naturalWidth !== 768 || tile.naturalHeight !== 624)) tile = null
     if (token !== active) return
+    const tileRuns = Boolean(tile && hasRunningFrames(tile))
     const [snapshot, run, idle, wave] = await Promise.all([
       !tile && id === 'local-custom' && typeof event.roleFrame === 'string' &&
         event.roleFrame.length <= 240_023 && TILE.test(event.roleFrame) ? load(event.roleFrame) : null,
-      !tile && !reduced && builtin ? load('../assets/social-v1/' + id + '-run.webp') : null,
+      !tileRuns && !reduced && builtin ? load('../assets/social-v1/' + id + '-run.webp') : null,
       !tile && builtin ? load(art.source(id, 'idle')) : null,
       !tile && !reduced && builtin ? load(id === 'chibi-glasses' ? '../assets/spritesheet.webp'
         : '../assets/roles/' + id + '/spritesheet.webp') : null,
@@ -42,10 +69,11 @@
     if (token !== active) return
     if (!tile && !snapshot && !idle && !run) { window.pet.finishSocialVisit(); return }
     const leaving = event.phase === 'leave'
+    const animated = tileRuns || Boolean(run && run.naturalWidth === 1536 && run.naturalHeight === 416)
     const direction = px < width / 2 ? -1 : 1
     const edge = direction < 0 ? -90 : width + 90
     const start = performance.now()
-    const duration = reduced ? 1280 : leaving ? 1550 : travelIn + gestureTime + travelOut
+    const duration = reduced || !animated ? 1280 : leaving ? 1550 : travelIn + gestureTime + travelOut
     function cell(sheet, col, row, x) {
       ctx.drawImage(sheet, col * 192, row * 208, 192, 208, x - 67, py - 146, 134, 146)
     }
@@ -61,6 +89,11 @@
         ctx.globalAlpha = Math.min(1, elapsed / 180, (duration - elapsed) / 250)
         if (idle || snapshot) ctx.drawImage(idle || snapshot, px - 67, py - 146, 134, 146)
         art.flower(ctx, px + 38, py - 22, 38)
+      } else if (!animated) {
+        ctx.globalAlpha = Math.min(1, elapsed / 180, (duration - elapsed) / 250)
+        if (tile) cell(tile, leaving ? 0 : 1 + Math.min(2, Math.floor(elapsed / 320)), 2, px)
+        else if (idle || snapshot) ctx.drawImage(idle || snapshot, px - 67, py - 146, 134, 146)
+        art.flower(ctx, px + 38, py - 22, 38)
       } else {
         const inbound = !leaving && elapsed < travelIn
         const outbound = leaving || elapsed >= travelIn + gestureTime
@@ -73,9 +106,10 @@
         }
         const heading = inbound ? -direction : direction
         const rest = Math.max(0, elapsed - travelIn)
-        if (tile) {
-          if (running) cell(tile, Math.floor(elapsed / 105) % 4, heading > 0 ? 0 : 1, x)
-          else cell(tile, rest < 80 ? 0 : 1 + Math.min(2, Math.floor((rest - 80) / 320)), 2, x)
+        if (running && tileRuns) {
+          cell(tile, Math.floor(elapsed / 105) % 4, heading > 0 ? 0 : 1, x)
+        } else if (!running && tile) {
+          cell(tile, rest < 80 ? 0 : 1 + Math.min(2, Math.floor((rest - 80) / 320)), 2, x)
         } else if (run && (running || !idle)) {
           cell(run, Math.floor(elapsed / 75) % 8, heading > 0 ? 0 : 1, x)
         } else if (!running && wave && wave.naturalWidth >= 576 && wave.naturalHeight >= 832) {
