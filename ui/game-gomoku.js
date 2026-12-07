@@ -1,7 +1,8 @@
 (() => {
   'use strict'
   const SIZE = 15
-  const REFRESH_MS = 25_000
+  const WAIT_REFRESH_MS = 2_000
+  const IDLE_REFRESH_MS = 25_000
   const LETTERS = 'ABCDEFGHIJKLMNO'
   const mounted = new WeakMap()
   const coordinate = (x, y) => LETTERS[x] + (y + 1)
@@ -18,21 +19,23 @@
     b.addEventListener('click', click)
     return b
   }
-  function mount({root, api, target, close, refresh}) {
+  function mount({root, api, target, close, refresh, onNotice}) {
     if (!root || !target?.peerId || typeof api !== 'function') return () => {}
     mounted.get(root)?.()
     const panel = node('section', 'pet-gomoku')
     root.replaceChildren(panel)
     let done = false, pending = false, loaded = false, error = '', game = null
-    let selected = null, nextRound = false
+    let selected = null, nextRound = false, endTarget = null
     let focusX = 7, focusY = 7
     const matches = (a, x, y) => a?.x === x && a.y === y
     let deadline = null
     let nextRefresh = 0
     let expiredRefresh = false
+    let syncing = false, queuedNotice
     const expiredLocally = () => deadline !== null && performance.now() >= deadline
     const moves = () => Array.isArray(game?.moves) ? game.moves : []
     const playable = () => loaded && !pending && (!game || nextRound || (game.status === 'active' && !expiredLocally() && game.turn === game.you))
+    const canEnd = () => loaded && !pending && game?.status === 'active' && game.canResign === true && !game.invite
     const inScope = () => !done && panel.parentNode === root && root.isConnected
     const targetLabel = target.label?.trim() || '好友'
     const uri = 'gomoku?peerId=' + encodeURIComponent(target.peerId)
@@ -50,10 +53,11 @@
       if (game?.id !== incoming?.id || game?.version !== incoming?.version) {
         selected = null
         nextRound = false
+        endTarget = null
       }
       game = incoming
       deadline = Number.isFinite(incoming?.invite?.remainingMs) ? performance.now() + incoming.invite.remainingMs : null
-      nextRefresh = performance.now() + (deadline === null ? REFRESH_MS : 5000)
+      nextRefresh = performance.now() + (incoming?.invite || incoming?.canResign || incoming?.turn !== incoming?.you ? WAIT_REFRESH_MS : IDLE_REFRESH_MS)
       expiredRefresh = false
     }
     async function load() {
@@ -72,8 +76,42 @@
         if (inScope()) {
           pending = false
           render()
+          drainNotice()
         }
       }
+    }
+    async function sync(notice) {
+      if (!inScope() || document.visibilityState !== 'visible' || !loaded) return
+      if (notice && game && notice.gameId === game.id && notice.version <= game.version) return
+      if (syncing || pending) {
+        if (notice) queuedNotice = notice
+        return
+      }
+      const before = game
+      syncing = true
+      nextRefresh = performance.now() + WAIT_REFRESH_MS
+      try {
+        const reply = await api(uri)
+        if (!inScope() || pending || game !== before) return
+        const incoming = reply?.game || null
+        if (incoming && before?.id === incoming.id && incoming.version < before.version) return
+        const changed = before?.id !== incoming?.id || before?.version !== incoming?.version ||
+          before?.status !== incoming?.status || before?.canResign !== incoming?.canResign || Boolean(before?.invite) !== Boolean(incoming?.invite)
+        apply(reply)
+        if (changed) render()
+        else updateClock()
+      } catch {
+        // Keep the board and current selection usable during a transient network failure.
+      } finally {
+        syncing = false
+        drainNotice()
+      }
+    }
+    function drainNotice() {
+      if (pending || syncing || !queuedNotice) return
+      const notice = queuedNotice
+      queuedNotice = undefined
+      void sync(notice)
     }
     async function send() {
       if (!playable() || !selected || !inScope()) return
@@ -104,24 +142,50 @@
         if (inScope()) {
           pending = false
           render()
+          drainNotice()
         }
       }
     }
-    async function cancelInvite() {
-      if (pending || !game?.invite?.canCancel || expiredLocally()) return
+    async function closeInvite(declining) {
+      const allowed = declining ? game?.invite?.canDecline : game?.invite?.canCancel
+      if (!inScope() || pending || !allowed || expiredLocally()) return
       const gameId = game.id
       pending = true
       error = ''
       render()
       try {
-        const reply = await api('gomoku/cancel',{peerId:target.peerId,gameId})
+        const reply = await api(declining ? 'gomoku/decline' : 'gomoku/cancel',{peerId:target.peerId,gameId})
         if (inScope()) apply(reply)
       } catch (cause) {
         if (!inScope()) return
-        error = showError(cause,'取消失败，请刷新后重试。')
+        error = showError(cause,declining ? '拒绝失败，请刷新后重试。' : '取消失败，请刷新后重试。')
         try { const latest = await api(uri); if (inScope()) apply(latest) } catch { /* Keep the previous status. */ }
       } finally {
-        if (inScope()) { pending = false; render() }
+        if (inScope()) { pending = false; render(); drainNotice() }
+      }
+    }
+    async function endRound() {
+      if (!inScope() || !canEnd() || !endTarget || game.id !== endTarget.gameId || game.version !== endTarget.version) return
+      const body = { peerId: target.peerId, ...endTarget }
+      endTarget = null
+      pending = true
+      error = ''
+      render()
+      try {
+        const reply = await api('gomoku/resign', body)
+        if (inScope()) apply(reply)
+      } catch (cause) {
+        if (!inScope()) return
+        error = showError(cause,'未能结束对局，请刷新确认状态。')
+        try {
+          const latest = await api(uri)
+          if (inScope()) {
+            apply(latest)
+            if (game?.status !== 'active') error = ''
+          }
+        } catch { /* Don't retry a write; the outcome may already be recorded. */ }
+      } finally {
+        if (inScope()) { pending = false; render(); drainNotice() }
       }
     }
     function updateClock() {
@@ -227,7 +291,9 @@
       panel.append(players)
       const {shell,opponentLast} = drawBoard()
       let turn = !showingGame ? '你执黑，先下一子' : showingGame.status === 'expired' ? '邀请已超时'
+        : showingGame.status === 'declined' ? (you === 'white' ? '你已拒绝邀请' : '好友已拒绝邀请')
         : showingGame.status === 'cancelled' ? '邀请已取消' : showingGame.invite ? (showingGame.invite.canCancel ? '等好友应邀' : '落子即应邀') : showingGame.status === 'draw' ? '平局'
+        : showingGame.endReason === 'resigned' ? (showingGame.resignedBy === you ? '你已认输，本局结束' : '好友已认输，你赢了')
         : showingGame.status === 'won' ? (showingGame.winner === you ? '你赢了' : '好友赢了')
           : showingGame.turn === you ? '轮到你了' : '等好友落子'
       if (pending) turn = '正在同步棋局…'
@@ -251,16 +317,45 @@
         again.disabled = pending
         foot.append(again)
       } else if (showingGame?.invite?.canCancel) {
-        const cancel = button('取消邀请','pet-gomoku-button pet-gomoku-invite-action',cancelInvite)
+        const cancel = button('取消邀请','pet-gomoku-button pet-gomoku-invite-action',()=>closeInvite(false))
         cancel.disabled = pending
         foot.append(cancel)
       } else {
         const confirm = button(showingGame ? '确认落子' : '落子并邀请', 'pet-gomoku-button pet-gomoku-primary pet-gomoku-invite-action',send)
         confirm.disabled = !playable() || !selected
         if (selected) foot.append(button('取消选择','pet-gomoku-button',()=>{selected=null;render()}))
+        if (showingGame?.invite?.canDecline) {
+          const decline = button('拒绝邀请','pet-gomoku-button pet-gomoku-invite-action',()=>closeInvite(true))
+          decline.disabled = pending
+          foot.append(decline)
+        }
+        if (showingGame?.canResign === true && !showingGame.invite && !endTarget) {
+          const end = button('结束对局','pet-gomoku-button pet-gomoku-end',()=>{
+            if (!canEnd()) return
+            endTarget = { gameId: game.id, version: game.version }
+            render()
+            panel.querySelector('.pet-gomoku-keep-playing')?.focus({preventScroll:true})
+          })
+          end.disabled = pending
+          foot.append(end)
+        }
         foot.append(confirm)
       }
       panel.append(foot)
+      if (endTarget && canEnd()) {
+        const prompt = node('section','pet-gomoku-end-panel')
+        prompt.setAttribute('aria-label','确认结束对局')
+        const hint = node('p','', '结束后按认输处理，好友获胜。')
+        hint.setAttribute('role','status')
+        const keep = button('继续下棋','pet-gomoku-button pet-gomoku-keep-playing',()=>{
+          endTarget = null
+          render()
+          panel.querySelector('.pet-gomoku-end')?.focus({preventScroll:true})
+        })
+        const end = button('确认认输','pet-gomoku-button pet-gomoku-end',endRound)
+        prompt.append(hint,keep,end)
+        panel.append(prompt)
+      }
       updateClock()
       if (focused && inside(focusX,focusY)) focusCell(focusX,focusY)
     }
@@ -270,13 +365,13 @@
       if (document.visibilityState !== 'visible' || pending || game?.status !== 'active') return
       const now = performance.now()
       const expired = expiredLocally()
-      if ((expired && !expiredRefresh) || (now >= nextRefresh && (game.invite || game.turn !== game.you))) {
+      if ((expired && !expiredRefresh) || (now >= nextRefresh && (game.invite || game.canResign || game.turn !== game.you))) {
         expiredRefresh = expired
-        nextRefresh = now + (game.invite ? 5000 : REFRESH_MS)
-        void load()
+        void sync()
       }
-    },1000)
+    },500)
     mounted.set(root,cleanup)
+    onNotice?.(notice => { void sync(notice) })
     void load()
     return cleanup
   }

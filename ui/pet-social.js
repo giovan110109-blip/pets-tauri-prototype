@@ -28,7 +28,7 @@
   }
   function stopGame(s) {
     s?.stopGame?.()
-    if (s) s.stopGame = undefined
+    if (s) { s.stopGame = undefined; s.gameNotice = undefined }
   }
   function openGame(s, kind, target = s.games) {
     if (active !== s || s.busy || !gameKinds(target).includes(kind)) return
@@ -60,8 +60,8 @@
           if (r.status !== 'fulfilled' || !r.value[1]) continue
           const [kind,game]=r.value
           let summary = '进行中'
-          const closedInvite = ['expired','cancelled'].includes(game.status)
-          if (closedInvite) summary = game.status === 'expired' ? '邀请已超时' : '邀请已取消'
+          const closedInvite = ['expired','cancelled','declined'].includes(game.status)
+          if (closedInvite) summary = game.status === 'expired' ? '邀请已超时' : game.status === 'declined' ? '邀请已拒绝' : '邀请已取消'
           else if (kind === 'gomoku') summary = game.status !== 'active' ? '已结束' : game.turn === game.you ? '轮到你' : '等好友'
           else summary = game.status === 'revealed' ? '已揭晓' : !game.isDrawer && game.myCanGuess !== false && game.myResult !== 'correct' ? '待猜' : '等揭晓'
           const row=button('',()=>openGame(s,kind))
@@ -250,6 +250,7 @@
       content.append(root)
       s.stopGame = game.mount({root,api:gameApi,target:s.gameTarget,
         close:()=>{ if(active===s) historyBack.click() },
+        onNotice: callback => { s.gameNotice = callback },
         refresh:()=>{ /* Background chat sync picks up the mutation without another poll here. */ }})
       return
     }
@@ -260,19 +261,12 @@
     if (s.view === 'visit') {
       const card = el('section', 'pet-social-card')
       const p = el('p', '', '让你当前的桌宠给「' + friend(s) + '」送一朵花？')
-      const privacy = el('p', 'pet-social-state', '仅「' + friend(s) + '」可见，不公开素材。')
-      privacy.hidden = true
-      if (pet.socialVisitInfo) {
-        Promise.resolve().then(() => pet.socialVisitInfo()).then((info) => {
-          if (active === s && card.isConnected) privacy.hidden = info?.custom !== true
-        }).catch(() => {})
-      }
       const actions = el('div', 'pet-social-actions')
       actions.append(button('返回', () => back(s)), button('送花', () => {
         const pending = pendingKey(s, 'visit', '')
         void write(s, () => pet.socialVisit(s.id, pending.clientId), '花送出去了', pending)
       }, true))
-      card.append(p, privacy, actions)
+      card.append(p, actions)
       content.append(card)
       return
     }
@@ -723,9 +717,16 @@
   function openInbox(resolveName) { show({view:'inbox',resolveName}) }
   pet.onSocialChanged?.(() => { if (active?.socialEnabled && dialog.open) void refresh(active) })
   pet.onGameNotices?.(items => {
+    const previous = gameNotices
     gameNotices = Array.isArray(items) ? items.filter(row => Object.hasOwn(gameLabels,row.kind)) : []
     // The inbox updates live; never replace guessed text, drawings or a selected square.
     if (active?.view === 'inbox' && dialog.open) render(active,false)
+    else if (active?.view === 'game' && active.gameKind === 'gomoku' && dialog.open) {
+      const matchesBoard = item => item.kind === 'gomoku' && sameGameTarget(item, active.gameTarget)
+      const move = gameNotices.find(matchesBoard)
+      if (move) active.gameNotice?.(move)
+      else if (previous.some(matchesBoard)) active.gameNotice?.({}) // Game can end without a new turn notice.
+    }
   })
   globalThis.petSocial = { open,openGroup,openInbox,openGameFromReminder,
     openRecord: (conversationId, itemId, name, photoVersion, games) => open(conversationId, name, photoVersion, itemId, games) }

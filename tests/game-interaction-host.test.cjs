@@ -18,7 +18,7 @@ test('real interaction dialog opens both games for friends, Draw only for groups
       names.filter(x=>x.endsWith('.js')).map(x=>'<script src="'+x+'"></script>').join('')+
       '<script>('+run.toString()+')()</script>')
     const out=spawnSync(chrome,['--headless','--no-first-run','--disable-background-networking','--window-size=520,526',
-      '--user-data-dir='+join(dir,'profile'),'--virtual-time-budget=5000','--dump-dom',pathToFileURL(html).href],
+      '--user-data-dir='+join(dir,'profile'),'--virtual-time-budget=8000','--dump-dom',pathToFileURL(html).href],
       {encoding:'utf8',timeout:20000})
     assert.equal(out.status,0,out.stderr)
     assert.match(out.stdout,/<output id="result">PASS<\/output>/,out.stdout.slice(-3000))
@@ -30,11 +30,28 @@ function fixture(){
   window.pet={
     socialList:async ()=>({ok:true,data:{items:[],more:false,canInteract:true}}),
     onGameNotices:callback=>{window.hostTest.notice=callback},
-    gameRequest:async (path)=>{
+    gameRequest:async (path,body)=>{
       window.hostTest.paths.push(path)
       if(path==='draw/terms')return {ok:true,data:{terms:[{id:'paper-plane',label:'纸飞机'}]}}
+      if(path==='gomoku/resign'){
+        window.hostTest.resignBody=body
+        const current=window.hostTest.liveBoard
+        window.hostTest.liveBoard={...current,status:'won',version:current.version+1,turn:null,
+          canResign:false,endReason:'resigned',resignedBy:current.you,winner:current.you==='white'?'black':'white'}
+        return {ok:true,data:{game:structuredClone(window.hostTest.liveBoard)}}
+      }
+      if(path==='gomoku/decline'){
+        window.hostTest.declineBody=body
+        return {ok:true,data:{game:{id:'invite',version:2,status:'declined',moves:[],you:'white',turn:null}}}
+      }
+      if(path.startsWith('gomoku?') && window.hostTest.invite==='declinable')return {ok:true,data:{game:{
+        id:'invite',version:1,status:'active',you:'white',turn:'white',moves:[{x:7,y:7,player:'black'}],
+        invite:{canCancel:false,canDecline:true,remainingMs:240000},
+      }}}
       if(path==='gomoku/cancel')return {ok:true,data:{game:{id:'id',version:2,status:'cancelled',moves:[],you:'black',turn:null}}}
       if(path==='draw/cancel')return {ok:true,data:{game:{id:'drawing',version:2,status:'cancelled',isDrawer:true}}}
+      if(path.startsWith('gomoku?') && window.hostTest.liveBoard)
+        return {ok:true,data:{game:structuredClone(window.hostTest.liveBoard)}}
       if(path.startsWith('gomoku?') && window.hostTest.invite==='short'){
         const active=window.hostTest.expiryReads++===0
         return {ok:true,data:{game:{id:'short',version:1,status:active?'active':'expired',moves:[],you:'white',
@@ -66,6 +83,10 @@ async function run(){
     window.petSocial.open('pet-friends:'+a+':'+b,'好友',2,'',{peerId:b,label:'好友'})
     await wait()
     check(button('五子棋')&&button('你画我猜'),'friend entries')
+    button('送一朵花').click();await wait()
+    check(node().textContent.includes('让你当前的桌宠给「好友」送一朵花？') &&
+      !node().textContent.includes('不公开素材') && button('送花'),'flower confirmation remains; additional line removed')
+    button('返回').click();await wait()
     button('五子棋').click();await wait()
     check(state()==='五子棋'&&paths.includes('gomoku?peerId='+b),'friend board opens')
     check(node().scrollWidth<=node().clientWidth+1,'dialog width')
@@ -108,7 +129,7 @@ async function run(){
     window.petSocial.open('pet-friends:'+a+':'+b,'好友',2,'',{peerId:b,label:'好友'})
     await wait()
     button('五子棋').click();await wait()
-    check(button('取消邀请') && node().querySelector('.pet-gomoku-invite-clock').textContent.includes('4:00'), 'Gomoku shows waiting deadline and host cancel')
+    check(button('取消邀请') && !button('结束对局') && node().querySelector('.pet-gomoku-invite-clock').textContent.includes('4:00'), 'Gomoku shows waiting deadline and host cancel')
     button('取消邀请').click();await wait()
     check(paths.includes('gomoku/cancel') && node().textContent.includes('邀请已取消') && button('再来一局'),'Gomoku cancel and restart')
     window.petSocial.openGroup(group,'摄影群')
@@ -123,6 +144,74 @@ async function run(){
     check(!button('取消邀请')&&node().textContent.includes('落子即应邀'),'guest cannot cancel')
     await new Promise(resolve=>setTimeout(resolve,1300))
     check(node().textContent.includes('邀请已超时')&&button('再来一局'),'clock triggers expiry refresh and unlocks restart')
+    window.hostTest.invite=false
+    window.hostTest.liveBoard={id:'live',version:1,status:'active',you:'black',turn:'white',
+      moves:[{x:7,y:7,player:'black'}],winningLine:[]}
+    window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
+    await wait()
+    check(node().textContent.includes('等好友落子'),'starts with only local stone')
+    const noOtherReads=paths.length
+    notice([{kind:'gomoku',peerId:a,gameId:'other',version:2}]);await wait()
+    check(paths.length===noOtherReads,'other conversations do not reload this board')
+    const moves=window.hostTest.liveBoard.moves
+    window.hostTest.liveBoard={...window.hostTest.liveBoard,version:2,turn:'black',moves:[...moves,{x:8,y:8,player:'white'}]}
+    notice([{kind:'gomoku',peerId:b,gameId:'live',version:2}]);await wait()
+    check(paths.length===noOtherReads+1 && node().textContent.includes('好友最新一手 · I9') &&
+      node().textContent.includes('轮到你了'),'push notice reloads the matching board without waiting for its timer')
+    const beforeStale=paths.length
+    notice([{kind:'gomoku',peerId:b,gameId:'live',version:2}]);await wait()
+    check(paths.length===beforeStale,'duplicate revisions do not pull again')
+    window.hostTest.liveBoard={...window.hostTest.liveBoard,version:3,turn:'white',moves:[...window.hostTest.liveBoard.moves,
+      {x:7,y:9,player:'black'}]}
+    notice([{kind:'gomoku',peerId:b,gameId:'live',version:3}]);await wait()
+    window.hostTest.liveBoard={...window.hostTest.liveBoard,version:4,status:'won',winner:'white',turn:null,
+      moves:[...window.hostTest.liveBoard.moves,{x:9,y:9,player:'white'}]}
+    notice([])
+    await new Promise(resolve=>setTimeout(resolve,2550))
+    check(node().textContent.includes('好友赢了') && button('再来一局'),
+      'silent fallback picks up a finishing move without a turn reminder')
+    // White can end the game even while it is black's turn.
+    window.hostTest.liveBoard={id:'end',version:7,status:'active',you:'white',turn:'black',canResign:true,
+      moves:[{x:7,y:7,player:'black'},{x:8,y:8,player:'white'}],winningLine:[]}
+    window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
+    await wait()
+    check(button('结束对局')&&!button('结束对局').disabled,'either player can end out of turn')
+    button('结束对局').click()
+    check(button('确认认输') && node().textContent.includes('结束后按认输处理'),'first click just explains result')
+    check(!paths.includes('gomoku/resign'),'opening confirmation must not end the game')
+    button('继续下棋').click()
+    check(!button('确认认输') && !paths.includes('gomoku/resign'),'cancel keeps the game active')
+    button('结束对局').click()
+    button('确认认输').click();await wait()
+    check(window.hostTest.resignBody?.peerId===b && window.hostTest.resignBody?.gameId==='end' &&
+      window.hostTest.resignBody?.version===7,'resignation sends the displayed game and revision')
+    check(node().textContent.includes('你已认输，本局结束') && !button('结束对局') &&
+      !button('确认落子') && button('再来一局'),'resigning player sees result and rematch')
+    window.hostTest.liveBoard={id:'peer-ends',version:3,status:'active',you:'black',turn:'black',canResign:true,
+      moves:[{x:7,y:7,player:'black'},{x:8,y:8,player:'white'}],winningLine:[]}
+    window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
+    await wait()
+    notice([{kind:'gomoku',peerId:b,gameId:'peer-ends',version:3}])
+    window.hostTest.liveBoard={...window.hostTest.liveBoard,status:'won',version:4,turn:null,
+      endReason:'resigned',resignedBy:'white',winner:'black',canResign:false}
+    notice([]);await wait()
+    check(node().textContent.includes('好友已认输，你赢了') && !button('结束对局'),
+      'other board sees the result on push even though it was their turn')
+    window.hostTest.liveBoard=null
+    window.hostTest.invite='declinable'
+    window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
+    await wait()
+    check(button('拒绝邀请') && !button('取消邀请') && !button('结束对局'),
+      'white sees decline only for an unanswered invitation')
+    button('拒绝邀请').click();await wait()
+    check(window.hostTest.declineBody?.peerId===b && window.hostTest.declineBody?.gameId==='invite','decline targets the displayed invitation')
+    check(node().textContent.includes('你已拒绝邀请') && !button('确认落子') && button('再来一局'),
+      'declining ends only the invitation, not as a resignation')
+    window.hostTest.invite=false
+    window.hostTest.liveBoard={id:'invite',version:2,status:'declined',moves:[],you:'black',turn:null}
+    window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
+    await wait()
+    check(node().textContent.includes('好友已拒绝邀请') && button('再来一局'),'sender sees a refusal and can start again')
     el.textContent='PASS'
   }catch(e){el.textContent='FAIL: '+e.message}
 }

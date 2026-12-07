@@ -29,7 +29,7 @@ fn route(input:&str,body:Option<&Value>)->Option<(Method,String)>{
             encoded.query_pairs_mut().append_pair(&k,&id);
             Some((Method::GET,format!("{}?{}",encoded.path(),encoded.query()?)))
         },
-        ("gomoku/start"|"gomoku/move"|"gomoku/cancel"|"draw/cancel"|"draw/start"|"draw/guess"|"draw/reveal",None,Some(body))=>{
+        ("gomoku/start"|"gomoku/move"|"gomoku/cancel"|"gomoku/decline"|"gomoku/resign"|"draw/cancel"|"draw/start"|"draw/guess"|"draw/reveal",None,Some(body))=>{
             let fields=body.as_object()?;
             let mut targets=["peerId","groupId"].into_iter().filter_map(|k|fields.get(k).map(|v|(k,v)));
             let (key,id)=targets.next()?;
@@ -119,6 +119,12 @@ mod tests{
         assert!(route("gomoku/cancel",Some(&json!({"peerId":id}))).is_some());
         assert!(route("draw/cancel",Some(&json!({"groupId":id}))).is_some());
         assert!(route("gomoku/cancel",Some(&json!({"groupId":id}))).is_none());
+        assert!(route("gomoku/decline",Some(&json!({"peerId":id,"gameId":"game"}))).is_some());
+        assert!(route("gomoku/decline",Some(&json!({"groupId":id}))).is_none());
+        assert!(route("gomoku/decline",None).is_none());
+        assert!(route("gomoku/resign",Some(&json!({"peerId":id,"gameId":"game","version":2}))).is_some());
+        assert!(route("gomoku/resign",Some(&json!({"groupId":id}))).is_none());
+        assert!(route("gomoku/resign",None).is_none());
         assert!(route("draw/guess",Some(&json!({"peerId":id,"answer":"x"}))).is_some());
         for path in [format!("gomoku?groupId={id}"),format!("draw?peerId={id}&groupId={id}"),format!("draw?peerId={id}%2f"),"../auth/session".into(),"draw/guess".into()] {
             assert!(route(&path,None).is_none(),"{path}");

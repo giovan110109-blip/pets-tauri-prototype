@@ -42,3 +42,7 @@
 .pet-gomoku .pet-gomoku-error { margin-top:5px; color:var(--accent,#a53620); font-size:12px; overflow-wrap:anywhere; }
 
 .pet-gomoku-invite-clock { font-variant-numeric: tabular-nums; }
+
+.pet-gomoku .pet-gomoku-end { color:var(--pet-danger,#a52f31); }
+.pet-gomoku-end-panel { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px; margin-top:8px; padding:8px; background:var(--pet-canvas,#f8f2eb); border:1px solid var(--pet-line,#eee4dc); border-radius:9px; }
+.pet-gomoku-end-panel p { flex:1 0 100%; margin:0; font-size:12px; }
