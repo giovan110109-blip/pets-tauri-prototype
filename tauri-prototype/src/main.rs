@@ -9,6 +9,7 @@ mod role_reference;
 mod role_import;
 mod action_assets;
 mod action_preferences;
+mod incoming_actions;
 mod chat;
 mod chat_sync;
 mod chat_push;
@@ -83,6 +84,8 @@ fn main() {
             action_assets::publish_local_action,action_assets::set_action_visibility,
             action_preferences::action_assembly,action_preferences::save_local_assembly,
             action_preferences::action_music_setting,action_preferences::save_music_action,music_audio::active_music_action,
+            incoming_actions::incoming_action_settings,incoming_actions::save_incoming_action,
+            incoming_actions::active_incoming_action,incoming_actions::preview_incoming_action,
             action_preferences::save_friend_settings,action_preferences::reminder_action_names,
             desktop_appearance::desktop_resize,desktop_appearance::desktop_controls_visible,
             chat::open_pet_chat,chat::chat_window,chat::chat_request,chat::initial_chat_mode,chat::send_desktop_heart,chat::chat_avatar,
@@ -97,6 +100,8 @@ fn main() {
             app.manage(quick_settings::QuickSettings::new(quick_path));
             let assembly_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("local-action-assemblies"));
             app.manage(action_preferences::LocalPreferences::new(assembly_path));
+            let incoming_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("incoming-actions"));
+            app.manage(incoming_actions::Preferences::new(incoming_path));
             let action_path = role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("action-cache"));
             let position_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("pet-position.json"));
             app.manage(window_position::WindowPosition::new(position_path));

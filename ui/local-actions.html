@@ -13,6 +13,7 @@
   <script defer src="local-actions-preview.js"></script>
   <script defer src="local-actions-community.js"></script>
   <script defer src="local-actions-reminders.js"></script>
+  <script defer src="local-actions-receiving.js"></script>
   <script defer src="local-actions.js"></script>
   <link rel="stylesheet" href="../build/chat-controls.css">
   <link rel="stylesheet" href="feedback.css">
@@ -93,8 +94,17 @@
         </form>
       </section>
     </div>
+    <section id="receiving-actions" hidden aria-labelledby="receiving-title">
+      <header class="receiving-header">
+        <div><h2 id="receiving-title">收到时播放</h2><p id="receiving-role" class="quiet"></p></div>
+        <button id="receiving-back" type="button">返回动作库</button>
+      </header>
+      <div id="receiving-list"></div>
+      <p id="receiving-note" class="quiet" role="status"></p>
+    </section>
     <footer class="action-footer">
       <button id="open-community" type="button">公开动作库</button>
+      <button id="open-receiving" type="button" aria-controls="receiving-actions" aria-expanded="false" hidden>收到时播放</button>
       <button id="open-friend-settings" type="button">管理好友提醒 <span aria-hidden="true">›</span></button>
     </footer>
   </main>

@@ -38,6 +38,7 @@ function busy(value) {
   ui.cancel.disabled = value
   ui.save.disabled = value || !draft
   updateAssemblyControls()
+  $('open-receiving').disabled = value || Boolean(draft) || !role
   for (const button of ui.list.querySelectorAll('button')) button.disabled = value || Boolean(draft)
   community.updateControls()
 }
@@ -135,6 +136,7 @@ async function refresh() {
     renderAssembly()
   }
   renderActions()
+  receivePanel.render()
   if ($('standard-assembly').open) updateFriendNameLabels()
 }
 api?.onLocalChanged((id) => {
@@ -172,6 +174,7 @@ async function chooseRole(id) {
     hideDraft()
     clearPreview()
     role = next
+    receivePanel.close()
     category = 'all'
     for (const item of categories) item.setAttribute('aria-pressed', String(item.dataset.category === 'all'))
     search.value = ''
@@ -199,6 +202,10 @@ for (const button of categories) button.addEventListener('click', () => {
 search.addEventListener('input', () => {
   ui.list.parentElement.scrollTop = 0
   renderActions()
+})
+const receivePanel = createReceivingActions({
+  $, api, getRole:()=>role, builtIns, getCached:()=>cached,
+  isBlocked:()=>locked||Boolean(draft), message,
 })
 const friendPanel = $('standard-assembly')
 const communityPanel = $('community')
@@ -314,7 +321,11 @@ ui.editor.addEventListener('submit', async (event) => {
   } finally { busy(false) }
 })
 ui.close.addEventListener('click', () => api?.close())
-window.addEventListener('keydown', (event) => { if (event.key === 'Escape' && !event.defaultPrevented && !friendPanel.open && !communityPanel.open && !petFeedback.confirming()) api?.close() })
+window.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape' || event.defaultPrevented || friendPanel.open || communityPanel.open || petFeedback.confirming()) return
+  if (receivePanel.isOpen()) receivePanel.close()
+  else api?.close()
+})
 
 async function init() {
   busy(true)

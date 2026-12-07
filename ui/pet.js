@@ -437,12 +437,14 @@ function drawLocalFrame(image, action, column, row) {
     ...fittedFrame(action.frameWidth, action.frameHeight))
 }
 
-async function playLocalAction(action, ambient = false) {
+async function playLocalAction(action, ambient = false, decoded) {
   if ((ambient && !canStartIdleMotion()) || !isVisible || dragMotion || (isReminderMotion && !action.official) || (action.roleId && role?.id !== action.roleId)) return
   const generation = ++localActionGeneration
-  const image = new Image()
-  image.src = action.imageUrl
-  try { await image.decode() } catch { return }
+  const image = decoded || new Image()
+  if (!decoded) {
+    image.src = action.imageUrl
+    try { await image.decode() } catch { return }
+  }
   if (generation !== localActionGeneration || !isVisible || dragMotion || (ambient && !canStartIdleMotion())) return
   clearTimeout(frameTimer)
   clearTimeout(idleTimer)
@@ -466,7 +468,7 @@ async function playLocalAction(action, ambient = false) {
 window.pet.onLocalAction?.((action) => void playLocalAction(action))
 window.pet.onActionPreview?.(async ({ticket,action}) => {
   const ready = !isTyping && pressedPointer === undefined && incomingHeart.hidden && incomingText?.hidden !== false
-  const started = ready && await playLocalAction(action)
+  const started = ready && (action?.builtIn ? playBuiltInIncoming(action) : await playLocalAction(action))
   window.pet.actionPreviewResult(ticket,Boolean(started))
 })
 function clearIncomingHeart() {
@@ -486,7 +488,47 @@ function canPlayIncomingAction() {
   return isVisible && pressedPointer === undefined && !dragMotion && !isReminderMotion && incomingHeart.hidden
 }
 
-window.pet.onIncomingHeart?.((attempt, id) => {
+function incomingBuiltInSheet(name) {
+  return role?.motions ? roleSheets.get(role.motions[name]?.sheet) : legacyMotionSheet(name)
+}
+
+function playBuiltInIncoming(action) {
+  if (!canPlayIncomingAction() || isTyping || !role || action.roleId !== role.id ||
+      !incomingBuiltInSheet(action.id)?.naturalWidth) return false
+  play(action.id, true, true, true)
+  return true
+}
+
+async function prepareIncomingChoice(event) {
+  const selectedRole = role
+  if (!selectedRole || typeof window.pet.incomingAction !== 'function') return
+  try {
+    const action = await window.pet.incomingAction(selectedRole.id, event)
+    if (!action || role !== selectedRole || action.roleId !== selectedRole.id) return
+    if (action.builtIn) return incomingBuiltInSheet(action.id)?.naturalWidth ? { action } : undefined
+    const image = new Image()
+    image.src = action.imageUrl
+    await image.decode()
+    if (role === selectedRole && image.naturalWidth === action.frameCount * action.frameWidth &&
+        image.naturalHeight === action.frameHeight) return { action, image }
+  } catch { /* Cache removed, broken or stale: use the event's original reaction. */ }
+}
+function tryIncomingChoice(prepared) {
+  if (!prepared) return false
+  if (prepared.action.builtIn) {
+    play(prepared.action.id, true, true, true)
+    return true
+  }
+  // Image was decoded before accepting the event. A decoded start draws frame one synchronously.
+  void playLocalAction(prepared.action, false, prepared.image)
+  return true
+}
+
+function incomingStillPending(attempt) {
+  return window.pet.incomingActionPending?.(attempt) !== false
+}
+
+window.pet.onIncomingHeart?.(async (attempt, id) => {
   if (id === lastReceivedHeartId) {
     window.pet.incomingActionResult(attempt, true)
     return
@@ -495,10 +537,19 @@ window.pet.onIncomingHeart?.((attempt, id) => {
     window.pet.incomingActionResult(attempt, false)
     return
   }
-  const motion = role?.motions?.shy
-  const source = role?.motions ? roleSheets.get(motion?.sheet) : reactionSheet
+  const revision = roleGeneration
+  const selected = window.pet.incomingAction ? await prepareIncomingChoice('heart') : undefined
+  if (revision !== roleGeneration || !incomingStillPending(attempt)) {
+    window.pet.incomingActionResult(attempt, false)
+    return
+  }
+  if (!canPlayIncomingAction()) {
+    window.pet.incomingActionResult(attempt, false)
+    return
+  }
+  const source = incomingBuiltInSheet('shy')
   // 图集仍在加载时不要把爱心标成播过；角色确实没提供害羞帧才只显示反馈。
-  if (source && !source.complete && !source.naturalWidth) {
+  if (!selected && source && !source.complete && !source.naturalWidth) {
     pendingHeartSheet = source
     window.pet.incomingActionResult(attempt, false)
     return
@@ -508,10 +559,12 @@ window.pet.onIncomingHeart?.((attempt, id) => {
   void canvas.offsetWidth // Restart only the small fallback motion on repeated hearts.
   incomingHeart.hidden = false
   holdMusicResume()
-  if (source?.naturalWidth) play('shy', true, true)
-  else {
-    canvas.classList.add('heart-received')
-    if (currentMotion === MUSIC) playResting(true)
+  if (!tryIncomingChoice(selected)) {
+    if (source?.naturalWidth) play('shy', true, true)
+    else {
+      canvas.classList.add('heart-received')
+      if (currentMotion === MUSIC) playResting(true)
+    }
   }
   incomingHeartTimer = setTimeout(() => {
     clearIncomingHeart()
@@ -562,8 +615,15 @@ window.pet.onIncomingConfirmation?.((attempt) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
-window.pet.onIncomingText?.((attempt, _id, kind) => {
+window.pet.onIncomingText?.(async (attempt, _id, kind) => {
   if (!canPlayIncomingAction() || (kind !== 'text' && isTyping)) {
+    window.pet.incomingActionResult(attempt, false)
+    return
+  }
+  const revision = roleGeneration
+  const selected = window.pet.incomingAction ? await prepareIncomingChoice(kind === 'knock' ? 'knock' : 'text') : undefined
+  if (revision !== roleGeneration || !incomingStillPending(attempt) ||
+      !canPlayIncomingAction() || (kind !== 'text' && isTyping)) {
     window.pet.incomingActionResult(attempt, false)
     return
   }
@@ -572,12 +632,14 @@ window.pet.onIncomingText?.((attempt, _id, kind) => {
   incomingText.toggleAttribute?.('data-plain-message', kind === 'text')
   incomingText.hidden = false
   holdMusicResume()
-  const source = role?.motions ? roleSheets.get(role.motions.lookAround?.sheet) : sheet
-  if (source?.naturalWidth) play('lookAround', true, false, true)
-  else {
-    canvas.classList.add('text-received')
-    if (currentMotion === MUSIC) playResting(true)
-    else if (kind === 'text' && currentMotion === 'typing') play('idle', true)
+  if (!tryIncomingChoice(selected)) {
+    const source = incomingBuiltInSheet('lookAround')
+    if (source?.naturalWidth) play('lookAround', true, false, true)
+    else {
+      canvas.classList.add('text-received')
+      if (currentMotion === MUSIC) playResting(true)
+      else if (kind === 'text' && currentMotion === 'typing') play('idle', true)
+    }
   }
   incomingTextTimer = setTimeout(() => {
     clearIncomingText()

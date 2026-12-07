@@ -380,7 +380,7 @@ pub fn actions_load(window:WebviewWindow,role_id:String,id:String)->Result<Value
     let (owner,_)=target(&window,&role_id)?;
     window.state::<Actions>().owned_visual(&owner,&role_id,&id)
 }
-fn action_role_shape(roles:&Roles,id:&str)->Result<Value,String>{
+pub(crate) fn action_role_shape(roles:&Roles,id:&str)->Result<Value,String>{
     crate::roles::builtin(id).map(Ok).unwrap_or_else(||roles.cache.metadata(id).map(|(manifest,_)|manifest))
 }
 
@@ -496,6 +496,23 @@ pub fn action_preview_result(window:WebviewWindow,ticket:u64,started:bool){
     }
 }
 
+pub(crate) async fn preview_on_pet(window:&WebviewWindow,pet:&WebviewWindow,action:Value)->Result<(),String>{
+    let preview=window.state::<PublicPreview>();
+    let ticket=preview.sequence.fetch_add(1,Ordering::Relaxed)+1;
+    let (send,receive)=tokio::sync::oneshot::channel();
+    {
+        let mut pending=preview.pending.lock().unwrap_or_else(|p|p.into_inner());
+        if pending.is_some(){return Err("上一个动作正在准备试播，请稍后再试。".into());}
+        *pending=Some((ticket,send));
+    }
+    let sent=pet.emit("prototype-preview-action",json!({"ticket":ticket,"action":action})).is_ok();
+    let started=sent && matches!(tokio::time::timeout(Duration::from_secs(3),receive).await,Ok(Ok(true)));
+    let mut pending=preview.pending.lock().unwrap_or_else(|p|p.into_inner());
+    if pending.as_ref().is_some_and(|(id,_)|*id==ticket){pending.take();}
+    if !started {return Err("桌宠正在忙，稍后再试。".into());}
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn try_public_action(window:WebviewWindow,role_id:String,id:String,use_cached:bool)->Result<usize,String>{
     let auth=account(&window)?;
@@ -525,15 +542,8 @@ pub async fn try_public_action(window:WebviewWindow,role_id:String,id:String,use
     };
     if account(&window)?!=auth || !active() || !pet.is_visible().unwrap_or(false){return Err("桌面角色已切换。".into());}
     let preview=window.state::<PublicPreview>();
-    let ticket=preview.sequence.fetch_add(1,Ordering::Relaxed)+1;
-    let (send,receive)=tokio::sync::oneshot::channel();
-    *preview.pending.lock().unwrap_or_else(|p|p.into_inner())=Some((ticket,send));
     let duration=action["frameCount"].as_u64().unwrap_or(1)*action["frameMs"].as_u64().unwrap_or(90);
-    let sent=pet.emit("prototype-preview-action",json!({"ticket":ticket,"action":action})).is_ok();
-    let started=sent && matches!(tokio::time::timeout(Duration::from_secs(3),receive).await,Ok(Ok(true)));
-    let mut pending=preview.pending.lock().unwrap_or_else(|p|p.into_inner());
-    if pending.as_ref().is_some_and(|(id,_)|*id==ticket){pending.take();}
-    if !started {return Err("桌宠正在忙，稍后再试。".into());}
+    preview_on_pet(&window,&pet,action).await?;
     if let Some((bytes,digest))=loaded.filter(|(bytes,_)|bytes.len()<=role_cache::SHEET_LIMIT) {
         if account(&window)?!=auth || !active(){return Err("桌面角色已切换。".into());}
         let cache=preview.trial.clone();

@@ -137,13 +137,14 @@ test('incoming text without a peek motion still interrupts music and resumes onl
     Object.assign(ctx,{
       currentMotion:'enjoyMusic',isMusicActive:true,sheet:{},
       canvas:{classList:{add:()=>{},remove:()=>{}}},canPlayIncomingAction:()=>true,
-      incomingTextTimer:undefined,
+      incomingTextTimer:undefined,roleGeneration:1,
     })
     notes.hidden=false
     Object.assign(ctx.window.pet,{
       onIncomingText:fn=>ctx.receiveText=fn,incomingActionResult:()=>{},
     })
-    vm.runInContext(part('function clearIncomingText()', 'window.pet.onIncomingConfirmation')+
+    vm.runInContext(part('function incomingBuiltInSheet(', 'window.pet.onIncomingHeart?.(')+
+      part('function clearIncomingText()', 'window.pet.onIncomingConfirmation')+
       part('window.pet.onIncomingText?.(', 'window.pet.onMotion('),ctx)
     ctx.receiveText(1)
     assert.equal(ctx.currentMotion,'idle')

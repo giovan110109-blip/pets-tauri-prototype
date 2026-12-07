@@ -136,6 +136,8 @@
     },
     idleActionIds: role => invoke("ambient_ids",{role}),
     idleAction: (role,id) => invoke("ambient_visual",{role,id}),
+    incomingAction: (roleId,event) => invoke('active_incoming_action',{roleId,event}),
+    incomingActionPending: serial => attempt?.serial === serial && attempt.item.until > Date.now(),
     onIncomingHeart: callback => incoming.set('heart',callback),
     onIncomingText: callback => incoming.set('text',callback),
     onMessageNotice: callback => { messageNotice = callback },
