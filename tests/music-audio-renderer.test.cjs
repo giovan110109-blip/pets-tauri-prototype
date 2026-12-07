@@ -208,7 +208,7 @@ function systemFixture() {
   const {ctx,log,timers}=setup()
   Object.assign(ctx,{
     windowVisible:true,systemAsleep:false,lowPower:false,
-    clearIncomingHeart:()=>{},clearIncomingText:()=>{},
+    clearIncomingHeart:()=>{},clearIncomingText:()=>{},showMessageNotice:()=>{},
     idleTimer:undefined,lastIdleMotion:undefined,
   })
   Object.assign(ctx.window.pet,{

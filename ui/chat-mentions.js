@@ -3,7 +3,8 @@
 globalThis.petGroupMentions = ((field, menu) => {
   const drafts = new Map()
   const max = 5
-  let groupId, members = [], enabled = false, index = 0, query, before, composing = false
+  const everyone = { id: 'all', nickname: '全体成员' }
+  let groupId, members = [], enabled = false, allowAll = false, paintAvatar, index = 0, query, before, composing = false
   const native = () => field.input ?? field
   const value = () => field.value ?? ''
   const draft = () => drafts.get(groupId)
@@ -26,21 +27,22 @@ globalThis.petGroupMentions = ((field, menu) => {
       ? [{ ...r, start: r.start + delta, end: r.end + delta }] : []) : []
     drafts.set(groupId, { text: next, ranges })
   }
-  function mentionIds() {
+  function selectedMentions() {
     const data = draft()
     if (!enabled || !data || data.text !== value()) return []
     const allowed = new Set(members.map((person) => person.id))
+    if (allowAll) allowed.add(everyone.id)
     return [...new Set(data.ranges.filter((r) => allowed.has(r.id) &&
       data.text.slice(r.start, r.end) === r.token &&
       (r.start === 0 || /[\s([{，。！？：；、]/u.test(data.text[r.start - 1])) &&
       (r.end === data.text.length || /[\s)\]}，。！？：；、,.!?;:]/u.test(data.text[r.end]))).map((r) => r.id))]
-      .slice(0, max).sort()
+      .sort()
   }
   function select(choice) {
     const current = query
     if (!current || !choice || current.text !== value() || current.groupId !== groupId) return
-    const ids = mentionIds()
-    if (ids.length >= max && !ids.includes(choice.id)) return
+    const ids = selectedMentions().filter(id => id !== everyone.id)
+    if (choice.id !== everyone.id && ids.length >= max && !ids.includes(choice.id)) return
     const token = '@' + name(choice)
     const next = current.text.slice(0, current.start) + token + ' ' + current.text.slice(current.end)
     if (next.length > 500) return
@@ -76,11 +78,12 @@ globalThis.petGroupMentions = ((field, menu) => {
     const start = end - match[1].length - 1
     if (draft()?.ranges.some((r) => r.start === start && end <= r.end + 1)) return close()
     const needle = match[1].trim().toLocaleLowerCase()
-    const ids = mentionIds()
+    const ids = selectedMentions().filter(id => id !== everyone.id)
     const choices = members.filter((person) => name(person).toLocaleLowerCase().includes(needle) &&
       (ids.length < max || ids.includes(person.id)))
+    if (allowAll && ['all', '全体成员', '所有人'].some(term => term.startsWith(needle))) choices.unshift(everyone)
     if (!choices.length) return close()
-    const same = query?.start === start && query?.end === end && query.text === text && query.choices.map((p) => p.id).join() === choices.map((p) => p.id).join()
+    const same = query?.start === start && query?.end === end && query.text === text && query.choices.length === choices.length && query.choices.every((p,i) => p.id === choices[i].id && p.avatar === choices[i].avatar && name(p) === name(choices[i]))
     if (same) return
     index = 0
     query = { choices, text, start, end, groupId }
@@ -97,14 +100,9 @@ globalThis.petGroupMentions = ((field, menu) => {
       const fallback = document.createElement('span')
       fallback.className = 'mention-avatar'
       fallback.setAttribute('aria-hidden', 'true')
-      fallback.textContent = [...nickname][0]
-      if (person.avatar) {
-        const img = document.createElement('img')
-        img.alt = ''
-        img.src = person.avatar
-        img.onerror = () => img.remove()
-        fallback.append(img)
-      }
+      const initial = person.id === everyone.id ? '@' : [...nickname][0]
+      if (paintAvatar) paintAvatar(fallback, initial, person.avatar)
+      else fallback.textContent = initial
       let label = nickname
       if (duplicates.get(nickname) > 1) {
         const occurrence = (seen.get(nickname) ?? 0) + 1
@@ -157,20 +155,26 @@ globalThis.petGroupMentions = ((field, menu) => {
     if (!path.includes(menu) && !path.includes(field)) close()
   })
   return {
-    set(entry, selfId, available) {
+    set(entry, selfId, available, supportsAll, avatarPainter) {
       const next = entry?.conversationId
       if (next !== groupId || !available) close()
       groupId = next
       const eligible = validId(selfId) && available && groupId?.startsWith('pet-group:')
       enabled = Boolean(eligible)
       members = eligible ? (entry.members ?? []).filter((person) => validId(person?.id) && person.id !== selfId) : []
+      allowAll = Boolean(eligible && supportsAll && members.length)
+      paintAvatar = avatarPainter
       if (query) refresh()
     },
     clear() { drafts.delete(groupId); close() },
     delete(id) { drafts.delete(id) },
     close,
     isOpen: () => !menu.hidden,
-    ids: mentionIds,
+    payload() {
+      const ids = selectedMentions()
+      if (ids.includes(everyone.id)) return { mentionAll: true }
+      return ids.length ? { mentionIds: ids.slice(0, max) } : {}
+    },
     key(event) {
       if (!query || event.isComposing || event.keyCode === 229) return false
       if (event.key === 'Escape') close()

@@ -380,7 +380,7 @@
           if (s.busy) return
           toggleBusy(s, true)
           try {
-            const result = await pet.socialPlayVisit(item)
+            const result = await pet.socialPlayVisit(s.id, item.id)
             if (result === false || result?.ok === false) throw new Error(result?.message || '桌宠现在不方便播放')
             setNote(s, '串门正在播放')
           } catch (err) { setNote(s, err?.message || '暂时不能播放', true) }

@@ -127,14 +127,17 @@ fn place(bubble:&WebviewWindow, pet:&WebviewWindow,height:Option<u32>)->tauri::R
     bubble.set_position(PhysicalPosition::new(x,y))
 }
 fn build(app:&AppHandle)->tauri::Result<WebviewWindow>{
-    WebviewWindowBuilder::new(app,"bubble",WebviewUrl::App("ui/bubble.html".into()))
+    let window = WebviewWindowBuilder::new(app,"bubble",WebviewUrl::App("ui/bubble.html".into()))
         .title("醒酒器 · 桌宠提醒").inner_size(290.,104.).decorations(false).transparent(true).shadow(false)
         .skip_taskbar(true).resizable(false).visible(false).focused(false).always_on_top(true)
         .visible_on_all_workspaces(true)
         .on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost"))) &&
             url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/bubble.html")
-        .build()
+        .build()?;
+    #[cfg(target_os = "macos")]
+    crate::mac_spaces::configure_overlay(&window);
+    Ok(window)
 }
 fn playing(app:&AppHandle,key:u64,token:&str,role:&str)->Option<WebviewWindow>{
     let acct=app.state::<Accounts>();

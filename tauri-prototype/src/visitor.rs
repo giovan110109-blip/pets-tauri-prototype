@@ -136,7 +136,7 @@ fn role_vis(valid:&Value)->Option<(&str,Option<String>,Option<String>)>{
 }
 #[derive(Default)]
 struct State{
-    current:Option<(u64,Value)>,seq:u64,token:Option<String>,floor:Option<i64>,
+    current:Option<(u64,Value)>,seq:u64,token:Option<String>,floor:Option<i64>,epoch:u64,
     seen:HashSet<String>,order:VecDeque<String>,pending:bool, last:Option<Instant>,
 }
 #[derive(Default)]
@@ -150,7 +150,7 @@ impl Visitor{
     }
     fn scope(state:&mut State,token:&str){
         if state.token.as_deref()!=Some(token){
-            *state=State{token:Some(token.into()),seq:state.seq,..State::default()};
+            *state=State{token:Some(token.into()),seq:state.seq,epoch:state.epoch.wrapping_add(1),..State::default()};
         }
     }
 }
@@ -168,6 +168,7 @@ pub fn recover(app:&AppHandle){
     {
         let mut state=store.state.lock().unwrap();
         state.pending=false;
+        state.epoch=state.epoch.wrapping_add(1);
         state.floor=Some(Utc::now().timestamp_millis());
     }
     clear(app);
@@ -181,23 +182,34 @@ pub fn signal(app:&AppHandle,token:&str,floor:Option<i64>,force:bool){
         store.wake.notify_one();
     }
 }
-pub fn play(app:&AppHandle,token:&str,item:&Value,phase:&str)->Result<(),String>{
-    if current_token(app).as_deref()!=Some(token)||app.get_webview_window("visitor").is_some(){
-        return Err("桌宠正在忙，请稍后再看。".into());
+#[derive(Debug, PartialEq, Eq)]
+pub enum PlayFailure { Retry(&'static str), Unavailable(&'static str) }
+impl PlayFailure {
+    pub fn message(&self)->&'static str {
+        match self {Self::Retry(message)|Self::Unavailable(message)=>message}
     }
-    let (role,art,frame)=role_vis(item).ok_or("这次串门的角色素材暂不可用，不会换成默认角色。")?;
-    let pet=app.get_webview_window("pet").filter(|p|p.is_visible().unwrap_or(false)).ok_or("请先显示桌宠。")?;
+}
+pub fn play(app:&AppHandle,token:&str,item:&Value,phase:&str)->Result<(),PlayFailure>{
+    use PlayFailure::{Retry,Unavailable};
+    if current_token(app).as_deref()!=Some(token){
+        return Err(Unavailable("账号已切换，请重新打开互动。"));
+    }
+    if app.get_webview_window("visitor").is_some(){
+        return Err(Retry("桌宠正在忙，请稍后再看。"));
+    }
+    let pet=app.get_webview_window("pet").filter(|p|p.is_visible().unwrap_or(false)).ok_or(Retry("请先显示桌宠。"))?;
     if app.get_webview_window("bubble").is_some_and(|window|window.is_visible().unwrap_or(false)){
-        return Err("桌宠正在处理提醒，请稍后再看。".into());
+        return Err(Retry("桌宠正在处理提醒，请稍后再看。"));
     }
-    let monitor=pet.current_monitor().ok().flatten().ok_or("无法读取当前屏幕。")?;
+    let (role,art,frame)=role_vis(item).ok_or(Unavailable("这次串门的角色素材暂不可用，不会换成默认角色。"))?;
+    let monitor=pet.current_monitor().ok().flatten().ok_or(Retry("无法读取当前屏幕。"))?;
     let area=monitor.work_area();let dpi=monitor.scale_factor();
-    let pos=pet.outer_position().map_err(|_|"桌宠位置不可用。")?;
-    let bounds=pet.outer_size().map_err(|_|"桌宠位置不可用。")?;
+    let pos=pet.outer_position().map_err(|_|Retry("桌宠位置不可用。"))?;
+    let bounds=pet.outer_size().map_err(|_|Retry("桌宠位置不可用。"))?;
     let store=app.state::<Visitor>();
     let mut state=store.state.lock().unwrap();
     Visitor::scope(&mut state,token);
-    if state.current.is_some(){return Err("桌宠正在忙，请稍后再看。".into());}
+    if state.current.is_some(){return Err(Retry("桌宠正在忙，请稍后再看。"));}
     state.seq=state.seq.wrapping_add(1);let seq=state.seq;
     state.current=Some((seq,json!({"id":item["id"],"roleId":role,"roleFrame":frame,"visitArt":art,"phase":phase,
         "targetX":(f64::from(pos.x-area.position.x)+f64::from(bounds.width)/2.)/dpi,
@@ -211,7 +223,12 @@ pub fn play(app:&AppHandle,token:&str,item:&Value,phase:&str)->Result<(),String>
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
             url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/pet-visitor.html")
         .build();
-    let Ok(win)=win else{store.state.lock().unwrap().current=None;return Err("无法打开串门动画。".into());};
+    let Ok(win)=win else{
+        store.state.lock().unwrap().current=None;
+        return Err(Unavailable("无法打开串门动画。"));
+    };
+    #[cfg(target_os = "macos")]
+    crate::mac_spaces::configure_overlay(&win);
     let _=win.set_ignore_cursor_events(true);
     let _=win.set_size(area.size);
     let _=win.set_position(area.position);
@@ -249,26 +266,34 @@ fn fresh(item:&Value,floor:Option<i64>,now:i64)->bool{
     let time=item["createdAt"].as_str().and_then(|value|DateTime::parse_from_rfc3339(value).ok()).map(|date|date.timestamp_millis());
     time.is_some_and(|time|floor.is_none_or(|floor|time>floor)&&(-6000..MAX_AGE).contains(&now.saturating_sub(time)))
 }
+fn mark_attempt(state:&mut State,epoch:u64,id:&str,result:&Result<(),PlayFailure>)->bool {
+    if state.epoch!=epoch{return false;}
+    if matches!(result,Err(PlayFailure::Retry(_))){return true;}
+    Visitor::seen(state,id);
+    false
+}
 pub async fn run(app:AppHandle){
     let store=app.state::<Visitor>();
     loop{
         store.wake.notified().await;
-        let token={
+        let (token,epoch)={
             let mut state=store.state.lock().unwrap();
             if !state.pending{continue;}
             state.pending=false;
             state.last=Some(Instant::now());
-            state.token.clone()
+            (state.token.clone(),state.epoch)
         };
         let Some(token)=token.filter(|token|current_token(&app).as_ref()==Some(token))else{continue;};
         let accounts=app.state::<Accounts>();
         let Ok(data)=accounts.request(Method::GET,"/api/pets/social/recent",Some(&token),None,None).await else{continue;};
         for item in data["items"].as_array().into_iter().flatten().take(60){
             if current_token(&app).as_ref()!=Some(&token){break;}
-            let floor=store.state.lock().unwrap().floor;
-            if !fresh(item,floor,Utc::now().timestamp_millis()){continue;}
             let id=item["id"].as_str().unwrap_or_default();
-            if Visitor::seen(&mut store.state.lock().unwrap(),id){continue;}
+            {
+                let state=store.state.lock().unwrap();
+                if state.epoch!=epoch{break;}
+                if state.seen.contains(id)||!fresh(item,state.floor,Utc::now().timestamp_millis()){continue;}
+            }
             let conv=item["conversationId"].as_str().unwrap_or_default();
             let detail=if roles::builtin(item["roleId"].as_str().unwrap_or_default()).is_some()&&item["hasVisitArt"]!=true{item.clone()}
             else {
@@ -276,8 +301,19 @@ pub async fn run(app:AppHandle){
                 if record["canReplay"]!=true{continue;}
                 record
             };
-            if fresh(&detail,store.state.lock().unwrap().floor,Utc::now().timestamp_millis()){
-                let _=play(&app,&token,&detail,"enter");
+            if detail["canReplay"]==false{continue;}
+            loop {
+                let live={
+                    let state=store.state.lock().unwrap();
+                    state.epoch==epoch&&fresh(&detail,state.floor,Utc::now().timestamp_millis())
+                };
+                if !live||current_token(&app).as_ref()!=Some(&token){break;}
+                let attempted=play(&app,&token,&detail,"enter");
+                let retry=mark_attempt(&mut store.state.lock().unwrap(),epoch,id,&attempted);
+                if !retry{break;}
+                // A reminder or first visitor owns the desktop; wait without
+                // refetching the image or marking this visit seen.
+                tokio::time::sleep(Duration::from_millis(550)).await;
             }
         }
     }
@@ -296,6 +332,17 @@ mod tests{
         assert_eq!(tile.get_pixel(171,160)[0],255);
         assert_eq!(tile.get_pixel(20,368)[0],255);
         assert_eq!(tile.get_pixel(96,616)[0],90);
+    }
+    #[test]
+    fn busy_visit_is_not_consumed_and_an_old_session_cannot_replay_it() {
+        let mut state=State{epoch:7,..State::default()};
+        let busy=Err(PlayFailure::Retry("busy"));
+        assert!(mark_attempt(&mut state,7,"valid",&busy));
+        assert!(!state.seen.contains("valid"));
+        assert!(!mark_attempt(&mut state,6,"stale",&Ok(())));
+        assert!(!state.seen.contains("stale"));
+        assert!(!mark_attempt(&mut state,7,"valid",&Ok(())));
+        assert!(state.seen.contains("valid"));
     }
     #[test]
     fn rejects_old_own_group_and_duplicate_visits(){

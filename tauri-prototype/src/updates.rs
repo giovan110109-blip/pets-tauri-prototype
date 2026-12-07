@@ -237,10 +237,34 @@ async fn download(client:&Client,feed:&Feed,release:&Release,root:&Path,mark:boo
     Ok(final_path)
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MenuState {
+    #[default]
+    Idle,
+    Checking,
+    AwaitingConfirmation,
+    Downloading(u64),
+    Finished,
+    Failed,
+}
+impl MenuState {
+    pub(crate) fn presentation(self) -> (String, bool) {
+        let text = match self {
+            Self::Idle => "检查更新…",
+            Self::Checking => "正在检查更新…",
+            Self::AwaitingConfirmation => "等待确认更新…",
+            Self::Downloading(percent) => return (format!("正在下载更新 · {percent}%"), false),
+            Self::Finished => "更新下载完成",
+            Self::Failed => "更新下载未完成",
+        };
+        (text.into(), self == Self::Idle)
+    }
+}
+
 struct Prompt{id:u64,view:Value,choice:oneshot::Sender<bool>}
 #[derive(Default)]
 pub struct Update{
-    task:AsyncMutex<()>,prompt:Mutex<Option<Prompt>>,last:Mutex<Option<PathBuf>>,serial:AtomicU64,
+    task:AsyncMutex<()>,menu:Mutex<MenuState>,prompt:Mutex<Option<Prompt>>,last:Mutex<Option<PathBuf>>,serial:AtomicU64,
 }
 fn contents(kind:&str,title:&str,message:&str,detail:&str,summary:&str,button:&str)->Value{
     json!({"type":kind,"title":title,"message":message,"detail":detail,"notes":summary,"confirmLabel":button})
@@ -306,10 +330,32 @@ fn independent_feed()->Option<Url>{
     option_env!("PETS_TAURI_UPDATE_FEED").and_then(|value|base(value,false))
 }
 pub fn available()->bool { independent_feed().is_some() || supported_official() }
+pub(crate) fn menu_state(app: &AppHandle) -> MenuState {
+    *app.state::<Update>().menu.lock().unwrap()
+}
+fn set_menu_state(app: &AppHandle, next: MenuState) {
+    let state = app.state::<Update>();
+    let mut current = state.menu.lock().unwrap();
+    if *current == next {
+        return;
+    }
+    *current = next;
+    drop(current);
+    crate::desktop_menu::refresh_update(app);
+}
+struct MenuSession<'a>(&'a AppHandle);
+impl Drop for MenuSession<'_> {
+    fn drop(&mut self) {
+        set_menu_state(self.0, MenuState::Idle);
+    }
+}
+
 pub async fn run(app:AppHandle){
     if !available(){return;}
     let state=app.state::<Update>();
     let Ok(_lease)=state.task.try_lock()else{if let Some(win)=app.get_webview_window("update-prompt"){let _=win.set_focus();}return;};
+    let _menu_session = MenuSession(&app);
+    set_menu_state(&app, MenuState::Checking);
     let report=|kind:&str,title:&str,message:&str|show(&app,contents(kind,title,message,"","",""));
     let feed=if let Some(base)=independent_feed(){Feed::Independent(base)}else{
         let accounts=app.state::<crate::accounts::Accounts>();
@@ -332,6 +378,7 @@ pub async fn run(app:AppHandle){
         Ok(None)=>{let _=report("info","已是最新版本",env!("CARGO_PKG_VERSION")).1.await;close(&app);return;},
         Err(message)=>{let _=report("warning","暂时无法检查更新",&message).1.await;close(&app);return;}
     };
+    set_menu_state(&app, MenuState::AwaitingConfirmation);
     let (_,choice)=show(&app,contents("question","发现桌宠新版本",&format!("版本 {} 可以下载。",release.version),
         "下载完成后由你手动安装。",&release.notes,"下载更新"));
     if !matches!(choice.await,Ok(true)){close(&app);return;}
@@ -341,8 +388,10 @@ pub async fn run(app:AppHandle){
     let Ok(root)=app.path().download_dir().map(|p|p.join("醒酒器桌宠更新"))else{
         let _=report("warning","无法下载","找不到本机下载目录。").1.await;close(&app);return;
     };
+    set_menu_state(&app, MenuState::Downloading(0));
     let (id,mut cancel)=show(&app,contents("info","正在下载更新","0%","点关闭或按 Esc 可取消下载。","",""));
     let update=|percent|{
+        set_menu_state(&app, MenuState::Downloading(percent));
         let mut slot=state.prompt.lock().unwrap();
         if let Some(p)=slot.as_mut().filter(|p|p.id==id){p.view["message"]=json!(format!("{percent}%"));}
         drop(slot);
@@ -354,11 +403,15 @@ pub async fn run(app:AppHandle){
     };
     match finished{
         Ok(file)=>{
+            set_menu_state(&app, MenuState::Finished);
             *state.last.lock().unwrap()=Some(file);
             let (_,choice)=show(&app,contents("question","下载完成","安装包已校验。","打开所在文件夹后，可自行安装。","","打开所在文件夹"));
             if matches!(choice.await,Ok(true)){reveal(&app);}
         },
-        Err(message)=>{let _=report("warning","下载未完成",&message).1.await;}
+        Err(message)=>{
+            set_menu_state(&app, MenuState::Failed);
+            let _=report("warning","下载未完成",&message).1.await;
+        }
     }
     close(&app);
 }
@@ -366,6 +419,20 @@ pub async fn run(app:AppHandle){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn update_menu_is_actionable_only_when_idle() {
+        assert_eq!(MenuState::Idle.presentation(), ("检查更新…".into(), true));
+        for state in [
+            MenuState::Checking, MenuState::AwaitingConfirmation, MenuState::Downloading(0),
+            MenuState::Downloading(43), MenuState::Downloading(99), MenuState::Finished, MenuState::Failed,
+        ] {
+            assert!(!state.presentation().1);
+        }
+        assert_eq!(MenuState::Downloading(0).presentation().0, "正在下载更新 · 0%");
+        assert_eq!(MenuState::Downloading(43).presentation().0, "正在下载更新 · 43%");
+        assert_eq!(MenuState::Downloading(99).presentation().0, "正在下载更新 · 99%");
+    }
+
     const SAMPLE:&[u8]=b"fixture only; not an installer";
     fn release(sha:&str)->Value{
         let (os,arch,ext)=system();
@@ -460,7 +527,12 @@ mod tests{
         tauri::async_runtime::block_on(async {
             let client=client().unwrap();let mut release=check_feed(&client,&url).await.unwrap().unwrap();
             let mut progress=vec![];
-            let saved=download(&client,&url,&release,root.path(),false,|n|progress.push(n)).await.unwrap();
+            let saved=download(&client,&url,&release,root.path(),false,|n| {
+                let (title, enabled) = MenuState::Downloading(n).presentation();
+                assert!(!enabled);
+                assert_eq!(title, format!("正在下载更新 · {n}%"));
+                progress.push(n);
+            }).await.unwrap();
             assert_eq!(fs::read(saved).unwrap(),SAMPLE);assert_eq!(progress.last(),Some(&99));
             release.digest=[0;64];
             assert!(download(&client,&url,&release,root.path(),false,|_|{}).await.is_err());

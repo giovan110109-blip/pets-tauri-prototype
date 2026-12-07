@@ -162,15 +162,17 @@ function groupMembersById() {
 
 function renderMentionText(content, message, members) {
   content.textContent = message.text ?? ''
-  if (!Array.isArray(message.mentionIds) || !message.mentionIds.length) return
-  if (message.sender !== 'pet' && message.mentionIds.includes(friends?.selfId)) {
+  const ids = Array.isArray(message.mentionIds) ? message.mentionIds : []
+  if (!ids.length && message.mentionAll !== true) return
+  if (message.sender !== 'pet' && ids.includes(friends?.selfId)) {
     const notice = document.createElement('strong')
     notice.className = 'mention-message-label'
-    notice.textContent = '提到了你'
+    notice.textContent = message.mentionAll === true ? '提到了全体成员' : '提到了你'
     content.prepend(notice, ' ')
   }
-  const tokens = [...new Set(message.mentionIds.map((id) => members.get(id)?.nickname?.trim()).filter(Boolean))]
-    .map((name) => '@' + name).sort((a, b) => b.length - a.length)
+  const tokens = message.mentionAll === true ? ['@全体成员'] :
+    [...new Set(ids.map((id) => members.get(id)?.nickname?.trim()).filter(Boolean))]
+      .map((name) => '@' + name).sort((a, b) => b.length - a.length)
   const text = message.text ?? ''
   if (!tokens.length || !text) return
   const rendered = document.createDocumentFragment()
@@ -1014,7 +1016,8 @@ function updateView() {
   conversation.hidden = !inChat
   conversation.classList.toggle('group-conversation', activeGroup)
   composer.hidden = !inChat
-  mentions?.set(selected, friends?.selfId, inChat && activeGroup && friends?.mentionsVersion === 1 && canSend())
+  mentions?.set(selected, friends?.selfId, inChat && activeGroup && friends?.mentionsVersion === 1 && canSend(),
+    friends?.mentionAllVersion === 1, paintAvatar)
   if (mode) showStatus()
   if (contacts) renderContacts()
   if (inChat) {
@@ -1134,7 +1137,7 @@ async function lookup() {
 }
 
 function savedDraft(conversationId, channel, value) {
-  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId, value.reminderRole, value.mentionIds])
+  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId, value.reminderRole, value.mentionIds, value.mentionAll])
   let item = retryDrafts.get(key)
   if (!item) {
     item = { ...value, conversationId, clientId: crypto.randomUUID() }
@@ -1746,8 +1749,8 @@ document.addEventListener('keydown', (event) => {
 form.addEventListener('submit', (event) => {
   event.preventDefault()
   const text = (field.value ?? '').trim()
-  const mentionIds = isGroup(selected) ? mentions?.ids() : undefined
-  if (text) void sendCurrent({ kind: 'text', text, ...(mentionIds?.length ? { mentionIds } : {}) })
+  const targets = isGroup(selected) ? mentions?.payload() : undefined
+  if (text) void sendCurrent({ kind: 'text', text, ...targets })
 })
 heart.addEventListener('click', () => void sendCurrent({ kind: 'heart' }))
 knock.addEventListener('click', () => void sendCurrent({ kind: 'knock' }))

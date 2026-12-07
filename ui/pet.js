@@ -18,11 +18,12 @@ const incomingHeart = document.querySelector('#incoming-heart-effect')
 let incomingHeartTimer
 let pendingHeartSheet
 const incomingText = document.querySelector('#incoming-text-effect')
+const messageNotice = document.querySelector('#incoming-message-notice')
 const musicNotes = document.querySelector('#music-notes')
 const MUSIC = 'enjoyMusic'
 const MUSIC_RETURN_IDLE_MS = 520
 let musicResumeTimer, musicNeedsIdle = false
-let incomingTextTimer
+let incomingTextTimer, messageNoticeTimer
 
 const { motions, reminderMotions, reactionMotions, typingMotion } = globalThis.petMotionData
 const gestures = ['wave', 'think', 'jump', 'lookAround']
@@ -520,12 +521,21 @@ window.pet.onIncomingHeart?.((attempt, id) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
+function showMessageNotice(show) {
+  if (!messageNotice) return
+  clearTimeout(messageNoticeTimer)
+  messageNotice.hidden = !(show && isVisible)
+  if (!messageNotice.hidden) messageNoticeTimer = setTimeout(() => showMessageNotice(false), 2400)
+}
+window.pet.onMessageNotice?.(showMessageNotice)
+
 function clearIncomingText() {
   clearTimeout(incomingTextTimer)
   if (incomingText) incomingText.hidden = true
   canvas.classList.remove('text-received')
   canvas.classList.remove('confirmation-received')
   if (incomingText) {
+    incomingText.toggleAttribute?.('data-plain-message', false)
     incomingText.textContent = '···'
     incomingText.ariaLabel = '收到新消息'
   }
@@ -551,13 +561,14 @@ window.pet.onIncomingConfirmation?.((attempt) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
-window.pet.onIncomingText?.((attempt) => {
-  if (!canPlayIncomingAction() || isTyping) {
+window.pet.onIncomingText?.((attempt, _id, kind) => {
+  if (!canPlayIncomingAction() || (kind !== 'text' && isTyping)) {
     window.pet.incomingActionResult(attempt, false)
     return
   }
   clearIncomingText()
   void canvas.offsetWidth
+  incomingText.toggleAttribute?.('data-plain-message', kind === 'text')
   incomingText.hidden = false
   holdMusicResume()
   const source = role?.motions ? roleSheets.get(role.motions.lookAround?.sheet) : sheet
@@ -565,10 +576,11 @@ window.pet.onIncomingText?.((attempt) => {
   else {
     canvas.classList.add('text-received')
     if (currentMotion === MUSIC) playResting(true)
+    else if (kind === 'text' && currentMotion === 'typing') play('idle', true)
   }
   incomingTextTimer = setTimeout(() => {
     clearIncomingText()
-    if (currentMotion === 'idle' && isMusicActive) playResting()
+    if (currentMotion === 'idle' && (isMusicActive || (kind === 'text' && isTyping))) playResting()
   }, 1_400)
   window.pet.incomingActionResult(attempt, true)
 })
@@ -595,9 +607,9 @@ window.pet.onMotion((name, reminder) => {
 window.pet.onDragMotion?.((name) => {
   if (!isVisible) return
   if (name === null) {
+    pressedPointer = undefined
     if (!dragMotion) return
     dragMotion = undefined
-    pressedPointer = undefined
     playResting()
     window.pet.incomingActionReady()
     return
@@ -610,7 +622,8 @@ window.pet.onDragMotion?.((name) => {
 window.pet.onTyping((typing) => {
   if (!isVisible || typing === isTyping) return
   isTyping = typing
-  if (!isReminderMotion) playResting()
+  // New-message peek gets its one turn, then restingMotion resumes typing if needed.
+  if (!isReminderMotion && incomingText?.hidden !== false) playResting()
 })
 window.pet.onMusicAudio?.((event) => {
   if (!Number.isSafeInteger(event?.revision) || event.revision <= musicRevision || event.roleId !== role?.id) return
@@ -630,7 +643,7 @@ function updateVisibility() {
   if (visible === isVisible) return
   isVisible = visible
   if (!visible) {
-    clearIncomingHeart(); clearIncomingText()
+    clearIncomingHeart(); clearIncomingText(); showMessageNotice(false)
     dragMotion = undefined; pressedPointer = undefined; isTyping = false
     isMusicActive = false; resetMusicResume()
   }
@@ -652,20 +665,28 @@ window.pet.onDesktopSystem?.((state) => {
 })
 
 canvas.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0 || pressedPointer !== undefined) return
+  if (event.isPrimary === false || event.button !== 0 || !isVisible) return
+  // The OS may not give a pointerup back after native drag. A new press can always recover.
   pressedPointer = event.pointerId
+  if (dragMotion) {
+    dragMotion = undefined
+    playResting()
+  }
   holdMusicResume()
   if (currentMotion === MUSIC) playResting(true)
-  canvas.setPointerCapture(pressedPointer)
-  window.pet.drag('start')
+  try { canvas.setPointerCapture(pressedPointer) } catch { /* Window listeners cover an uncaptured pointer. */ }
+  window.pet.drag('start', event)
 })
-canvas.addEventListener('pointermove', (event) => {
-  if (event.pointerId === pressedPointer) window.pet.drag('move')
-})
+function moveDrag(event) {
+  if (event.pointerId !== pressedPointer) return
+  if (!(event.buttons & 1)) return finishDrag(event)
+  window.pet.drag('move', event)
+}
+canvas.addEventListener('pointermove', moveDrag)
 function finishDrag(event) {
   if (event.pointerId !== pressedPointer) return
   pressedPointer = undefined
-  window.pet.drag(event.type === 'pointerup' ? 'end' : 'cancel')
+  window.pet.drag(event.type === 'pointerup' ? 'end' : 'cancel', event)
   if (isMusicActive) queueMicrotask(() => {
     if (currentMotion === 'idle' && !randomMotionPending) playResting()
   })
@@ -673,6 +694,11 @@ function finishDrag(event) {
 canvas.addEventListener('pointerup', finishDrag)
 canvas.addEventListener('pointercancel', finishDrag)
 canvas.addEventListener('lostpointercapture', finishDrag)
+for (const [type, handler] of [['pointermove', moveDrag], ['pointerup', finishDrag], ['pointercancel', finishDrag]]) {
+  window.addEventListener?.(type, event => {
+    if (event.target !== canvas) handler(event)
+  })
+}
 
 window.pet.onChatUnread((unread) => {
   unreadDot.hidden = !unread

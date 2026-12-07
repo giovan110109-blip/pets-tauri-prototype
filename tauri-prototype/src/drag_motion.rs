@@ -1,7 +1,7 @@
 use std::{sync::atomic::{AtomicU64, Ordering}, thread, time::{Duration, Instant}};
-use tauri::{Emitter, WebviewWindow};
+use tauri::{Emitter, Manager, WebviewWindow};
 
-const SAMPLE: Duration = Duration::from_millis(28);
+const SAMPLE: Duration = Duration::from_millis(if cfg!(target_os = "macos") { 16 } else { 28 });
 const COAST: Duration = Duration::from_millis(150);
 const EVENT: &str = "prototype-drag-motion";
 static RUN: AtomicU64 = AtomicU64::new(0);
@@ -30,30 +30,114 @@ impl Meter {
     }
 }
 
-pub fn stop(window: &WebviewWindow, run: u64) {
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Motion {
+    gesture_id: u32,
+    action: Option<&'static str>,
+}
+
+fn current(run: u64) -> bool {
+    RUN.load(Ordering::Acquire) == run
+}
+
+fn emit(window: &WebviewWindow, gesture_id: u32, action: Option<&'static str>) -> tauri::Result<()> {
+    window.emit(EVENT, Motion { gesture_id, action })
+}
+
+fn stop(window: &WebviewWindow, run: u64, gesture_id: u32) {
     if RUN.compare_exchange(run, run.wrapping_add(1), Ordering::AcqRel, Ordering::Acquire).is_ok() {
-        let _ = window.emit(EVENT, Option::<&str>::None);
+        let _ = emit(window, gesture_id, None);
     }
 }
 
-pub fn track(window: WebviewWindow, initial_dx: f64) -> u64 {
+fn track(
+    window: WebviewWindow, initial: (f64, f64), gesture_id: u32,
+    mut move_window: impl FnMut(u64, (f64, f64)) + Send + 'static,
+) -> u64 {
     let run = RUN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     thread::spawn(move || {
-        let Some(x) = pointer::held_x() else { stop(&window, run); return };
-        let mut meter = Meter { x, motion: direction(initial_dx, 4.), last_move: Instant::now() };
-        if RUN.load(Ordering::Acquire) != run { return; }
-        if window.emit(EVENT, meter.motion.unwrap_or("idle")).is_err() { stop(&window, run); return; }
-        while RUN.load(Ordering::Acquire) == run {
+        let Some((x, _)) = pointer::held_position() else { stop(&window, run, gesture_id); return };
+        let mut meter = Meter { x, motion: direction(initial.0, 2.), last_move: Instant::now() };
+        if !current(run) { return; }
+        if emit(&window, gesture_id, Some(meter.motion.unwrap_or("idle"))).is_err() {
+            stop(&window, run, gesture_id);
+            return;
+        }
+        while current(run) {
             thread::sleep(SAMPLE);
-            let Some(x) = pointer::held_x() else { break };
-            if RUN.load(Ordering::Acquire) != run { return; }
-            if let Some(next) = meter.update(Instant::now(), x) {
-                if window.emit(EVENT, next.unwrap_or("idle")).is_err() { break; }
+            let Some(point) = pointer::held_position() else { break };
+            if !current(run) { return; }
+            move_window(run, point);
+            if let Some(next) = meter.update(Instant::now(), point.0) {
+                if emit(&window, gesture_id, Some(next.unwrap_or("idle"))).is_err() { break; }
             }
         }
-        stop(&window, run);
+        stop(&window, run, gesture_id);
     });
     run
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn next_origin(origin: (f64, f64), anchor: (f64, f64), pointer: (f64, f64)) -> (f64, f64) {
+    // Quartz y increases down; AppKit's screen origin increases up.
+    (origin.0 + pointer.0 - anchor.0, origin.1 - (pointer.1 - anchor.1))
+}
+
+#[cfg(target_os = "macos")]
+pub fn start(window: WebviewWindow, initial: (f64, f64), gesture_id: u32) -> tauri::Result<()> {
+    use objc2_app_kit::NSWindow;
+    use objc2_foundation::NSPoint;
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    // The WebKit IPC can arrive after AppKit's mouse event. Move from the held
+    // pointer instead of asking performWindowDragWithEvent to reuse a stale event.
+    let handle = window.clone();
+    window.run_on_main_thread(move || {
+        let abort = || { let _ = emit(&handle, gesture_id, None); };
+        let Some(point) = pointer::held_position() else { abort(); return };
+        let Ok(raw) = handle.ns_window() else { abort(); return };
+        let Some(native) = (unsafe { raw.cast::<NSWindow>().as_ref() }) else { abort(); return };
+        if !native.isVisible() { abort(); return; }
+        let frame = native.frame();
+        let origin = (frame.origin.x, frame.origin.y);
+        let anchor = (point.0 - initial.0, point.1 - initial.1);
+        let first = next_origin(origin, anchor, point);
+        crate::window_position::user_drag(handle.app_handle());
+        native.setFrameOrigin(NSPoint::new(first.0, first.1));
+
+        let mut last = point;
+        let pending = Arc::new(AtomicBool::new(false));
+        track(handle.clone(), initial, gesture_id, move |run, point| {
+            if point == last || pending.swap(true, Ordering::AcqRel) { return; }
+            let guard = pending.clone();
+            let view = handle.clone();
+            let target = next_origin(origin, anchor, point);
+            let queued = handle.run_on_main_thread(move || {
+                if current(run) {
+                    if let Ok(raw) = view.ns_window() {
+                        if let Some(native) = unsafe { raw.cast::<NSWindow>().as_ref() } {
+                            if native.isVisible() {
+                                native.setFrameOrigin(NSPoint::new(target.0, target.1));
+                            }
+                        }
+                    }
+                }
+                guard.store(false, Ordering::Release);
+            });
+            if queued.is_ok() { last = point; } else { pending.store(false, Ordering::Release); }
+        });
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn start(window: WebviewWindow, initial: (f64, f64), gesture_id: u32) -> tauri::Result<()> {
+    crate::window_position::user_drag(window.app_handle());
+    let run = track(window.clone(), initial, gesture_id, |_, _| {});
+    window.start_dragging().map_err(|error| {
+        stop(&window, run, gesture_id);
+        error
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -70,14 +154,14 @@ mod pointer {
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" { fn CFRelease(value: *const c_void); }
 
-    pub fn held_x() -> Option<f64> {
+    pub fn held_position() -> Option<(f64, f64)> {
         unsafe {
             if !CGEventSourceButtonState(0, 0) { return None; }
             let event = CGEventCreate(std::ptr::null());
             if event.is_null() { return None; }
             let p = CGEventGetLocation(event);
             CFRelease(event);
-            Some(p.x)
+            Some((p.x, p.y))
         }
     }
 }
@@ -92,25 +176,31 @@ mod pointer {
         fn GetAsyncKeyState(key: i32) -> i16;
         fn GetSystemMetrics(index: i32) -> i32;
     }
-    pub fn held_x() -> Option<f64> {
+    pub fn held_position() -> Option<(f64, f64)> {
         unsafe {
             // VK_LBUTTON/RBUTTON report physical buttons, so honor a swapped primary button.
             let primary = if GetSystemMetrics(23) != 0 { 2 } else { 1 };
             if GetAsyncKeyState(primary) >= 0 { return None; }
             let mut point = Point { x: 0, y: 0 };
-            (GetCursorPos(&mut point) != 0).then_some(f64::from(point.x))
+            (GetCursorPos(&mut point) != 0).then_some((f64::from(point.x), f64::from(point.y)))
         }
     }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod pointer {
-    pub fn held_x() -> Option<f64> { None }
+    pub fn held_position() -> Option<(f64, f64)> { None }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mac_window_offset_follows_pointer_without_flipping_displays_or_axes() {
+        assert_eq!(next_origin((-210., 450.), (-155., 30.), (-150., 37.)), (-205., 443.));
+        assert_eq!(next_origin((-210., 450.), (-155., 30.), (9., -2.)), (-46., 482.));
+    }
+
     #[test]
     fn tracks_right_left_and_pauses_on_still_or_vertical_motion() {
         let t = Instant::now();

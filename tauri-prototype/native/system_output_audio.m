@@ -48,6 +48,18 @@ int pets_system_audio_output_muted(uint32_t device) {
     return volume == 0;
 }
 
+// Some Bluetooth output streams produce no input through a stream-bound tap.
+static bool bluetooth_output(AudioObjectID device) {
+    AudioObjectPropertyAddress address = {
+        kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal,
+        kAudioObjectPropertyElementMain
+    };
+    UInt32 transport = 0;
+    UInt32 size = sizeof(transport);
+    return AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &transport) == noErr &&
+        (transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE);
+}
+
 static OSStatus read_peak(AudioObjectID device, const AudioTimeStamp *now,
                           const AudioBufferList *input, const AudioTimeStamp *input_time,
                           AudioBufferList *output, const AudioTimeStamp *output_time, void *opaque) {
@@ -95,19 +107,28 @@ void *pets_system_audio_open(uint32_t output, int32_t *error) {
                 kAudioDevicePropertyDeviceUID, kAudioObjectPropertyScopeGlobal,
                 kAudioObjectPropertyElementMain
             };
-            CFStringRef uid = NULL;
-            UInt32 uid_size = sizeof(uid);
-            OSStatus status = AudioObjectGetPropertyData(output, &uid_address, 0, NULL, &uid_size, &uid);
-            if (status != noErr || !uid) {
-                *error = status != noErr ? status : kAudioHardwareBadDeviceError;
-                return NULL;
+            CATapDescription *description;
+            OSStatus status;
+            if (bluetooth_output(output)) {
+                // Read the outgoing stereo mix before it is bound to a Bluetooth
+                // stream. The tap is still private, unmuted, and only samples peak.
+                description = [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+            } else {
+                CFStringRef uid = NULL;
+                UInt32 uid_size = sizeof(uid);
+                status = AudioObjectGetPropertyData(output, &uid_address, 0, NULL, &uid_size, &uid);
+                if (status != noErr || !uid) {
+                    *error = status != noErr ? status : kAudioHardwareBadDeviceError;
+                    return NULL;
+                }
+                NSString *device_uid = CFBridgingRelease(uid);
+                description = [[CATapDescription alloc]
+                    initExcludingProcesses:@[] andDeviceUID:device_uid withStream:0];
             }
-            NSString *device_uid = CFBridgingRelease(uid);
+            if (!description) { *error = kAudioHardwareUnsupportedOperationError; return NULL; }
             PetsOutputCapture *capture = calloc(1, sizeof(*capture));
             if (!capture) { *error = -1; return NULL; }
             atomic_init(&capture->peak, 0);
-            CATapDescription *description = [[CATapDescription alloc]
-                                              initExcludingProcesses:@[] andDeviceUID:device_uid withStream:0];
             description.name = @"Pets system output";
             [description setPrivate:YES];
             description.muteBehavior = CATapUnmuted;

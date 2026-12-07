@@ -87,7 +87,7 @@ fn valid_row(row:&Value)->bool{
 }
 fn clean_row(row:&Value)->Value {
     safe_payload(row,&["id","conversationId","seq","sender","kind","text","createdAt","senderId","senderName",
-        "clientId","confirmedAt","mentionIds","social","preset","reminderId","reminderRole"])
+        "clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole"])
 }
 fn remember_peek(saved:&mut Saved,row:&Value){
     let Some(id)=row["conversationId"].as_str().filter(|id|super::conversation(id)) else{return;};
@@ -143,7 +143,7 @@ impl Cache {
     }
     pub fn remember_directory(&self,owner:&str,data:&Value){
         let clean=safe_payload(data,&["selfId","code","friendships","requests","groups","groupInvitations","legacy",
-            "interactions","friendProfiles","pushVersion","mentionsVersion","personalReminderVersion","roleReminderVersion","conversations"]);
+            "interactions","friendProfiles","pushVersion","mentionsVersion","mentionAllVersion","personalReminderVersion","roleReminderVersion","conversations"]);
         if serde_json::to_vec(&clean).is_ok_and(|bytes|bytes.len()<=1024*1024){
             self.access(owner,true,|s|{
                 if clean["legacy"]!=true {

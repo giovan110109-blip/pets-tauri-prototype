@@ -161,6 +161,24 @@ canvas:active {
   62% { transform: translateY(1px) scale(.985); }
 }
 
+#incoming-message-notice {
+  position: absolute;
+  z-index: 3;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  pointer-events: none;
+  padding: 3px 9px;
+  border: 1px solid #d9ae83;
+  border-radius: 10px;
+  background: #fff6e8;
+  color: #80553e;
+  font: 700 12px/1.25 system-ui, sans-serif;
+  white-space: nowrap;
+}
+#incoming-message-notice[hidden] { display: none; }
+#incoming-text-effect[data-plain-message] { visibility: hidden; }
+
 #incoming-text-effect {
   position: absolute;
   z-index: 2;
@@ -182,8 +200,8 @@ canvas:active {
   #sprite.text-received { transform-origin: 50% 85%; animation: incoming-text-peek 640ms ease-in-out; }
 }
 @keyframes incoming-text-peek {
-  35% { transform: translateX(3px) rotate(3deg); }
-  70% { transform: translateX(-1px) rotate(-2deg); }
+  36%, 60% { transform: translate(9px, -3px) rotate(5deg); }
+  82% { transform: translateX(-2px) rotate(-2deg); }
 }
 
 @media (prefers-reduced-motion: no-preference) {

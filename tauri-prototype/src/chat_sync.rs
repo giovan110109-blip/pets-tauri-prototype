@@ -154,7 +154,18 @@ fn acknowledged<'a>(page:&Page<'a>)->BTreeMap<&'a str,Vec<&'a str>>{
     }
     groups
 }
-async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&mut Cursor,dir:&mut Option<Value>,effects:&mut crate::chat_effects::Effects,failed:bool)->Result<bool,()>{
+#[derive(Debug, PartialEq, Eq)]
+enum PollOutcome { CaughtUp, More, RetryDelivery }
+fn next_poll(outcome: PollOutcome, push_ready: bool, chat_open: bool) -> u64 {
+    match outcome {
+        PollOutcome::More => 1,
+        PollOutcome::RetryDelivery => 3,
+        PollOutcome::CaughtUp if push_ready => 60,
+        PollOutcome::CaughtUp if chat_open => 8,
+        PollOutcome::CaughtUp => 15,
+    }
+}
+async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&mut Cursor,dir:&mut Option<Value>,effects:&mut crate::chat_effects::Effects,failed:bool)->Result<PollOutcome,()>{
     let mut legacy=false;
     let store=app.state::<Snapshot>();
     if dir.is_none(){
@@ -187,7 +198,6 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     avatars(accounts,&mut data);
     let page=cursor.parse(&data,sync).ok_or(())?;
     let rows=cursor.deliver(&page);
-    app.state::<crate::chat::cache::Cache>().remember_live(owner,&rows);
     unread(app,data["unread"]==true);
     if let Some(pet)=app.get_webview_window("pet"){
         if page.reset{clear_effects(app);}
@@ -222,12 +232,14 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
             let _=window.emit("prototype-social-changed",());
         }
         if data["sync"]["directory"]==true{let _=window.emit("prototype-chat-directory",());}
-        if !rows.is_empty(){let _=window.emit("prototype-chat-messages",rows);}
+        if !rows.is_empty(){let _=window.emit("prototype-chat-messages",&rows);}
         if let Some(summaries)=summary{
             let _=window.emit("prototype-chat-conversations",json!([summaries,data["incomingRequests"]]));
         }
         if let Some(items)=rows_for_confirmations(&data){let _=window.emit("prototype-chat-confirmations",items);}
     }
+    // Paint the notification and update the open chat before persisting the cache.
+    app.state::<crate::chat::cache::Cache>().remember_live(owner,&rows);
     drop(gate);
     if data["sync"]["directory"]==true||failed{*dir=None;}
     for (conv,ids) in acknowledged(&page){
@@ -238,12 +250,16 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
         match accounts.request(Method::POST,&format!("{CHAT}/ack"),Some(token),Some(body),None).await{
             Ok(_)=>{},
             Err(error) if group_id(conv).is_some()&&error.status()==404=>{*dir=None;},
-            Err(_)=>return Err(()),
+            Err(_)=>{
+                // The payload already arrived and is deduplicated locally. A
+                // failed delivery ACK must not cancel any animation it queued.
+                return if current(accounts,owner,token){Ok(PollOutcome::RetryDelivery)}else{Err(())};
+            },
         }
     }
     if !current(accounts,owner,token){return Err(());}
     if page.cursor.is_some(){cursor.after=page.cursor;}
-    Ok(page.more)
+    Ok(if page.more{PollOutcome::More}else{PollOutcome::CaughtUp})
 }
 fn rows_for_confirmations(data:&Value)->Option<&[Value]>{
     rows(&data["recentConfirmations"],60)
@@ -252,6 +268,9 @@ fn clear_effects(app:&AppHandle){
     crate::bubble::clear_chat(app);
     crate::visitor::recover(app);
     if let Some(pet)=app.get_webview_window("pet"){let _=pet.emit("prototype-effects-clear",());}
+}
+fn push_pull_due(now: tokio::time::Instant, previous: Option<tokio::time::Instant>) -> tokio::time::Instant {
+    previous.map_or(now, |previous| now.max(previous + Duration::from_secs(1)))
 }
 pub async fn run(app:AppHandle){
     use crate::chat_push::{self,Signal};
@@ -268,6 +287,7 @@ pub async fn run(app:AppHandle){
     let mut effects=crate::chat_effects::Effects::default();
     let mut failures=0_u32;
     let mut due=tokio::time::Instant::now();
+    let mut last_pull=None;
     loop{
         let now=std::time::SystemTime::now();
         if now.duration_since(last_cycle).is_ok_and(|duration|duration>Duration::from_secs(20)){
@@ -293,26 +313,24 @@ pub async fn run(app:AppHandle){
             cursor=Cursor::default();
             directory=None;
             failures=0;
+            last_pull=None;
             due=tokio::time::Instant::now();
         }
         if let Some((owner,token))=&prior{
             if let Some((_,receiver))=&mut push{
                 if receiver.has_changed().unwrap_or(false){
                     let signal=*receiver.borrow_and_update();
-                    if signal.transitions.wrapping_sub(observed.transitions)>u64::from(!observed.ready) {
-                        effects.recover();
-                        clear_effects(&app);
-                    }
                     if signal.needs_pull(observed,cursor.after){
-                        // Keep at least one second between catch-ups, even if more than one device is active.
-                        due=due.min(tokio::time::Instant::now()+Duration::from_secs(1));
+                        // The first push after idle pulls immediately. Only bursts are coalesced.
+                        due=due.min(push_pull_due(tokio::time::Instant::now(),last_pull));
                     }
                     observed=signal;
                 }
             }
             if tokio::time::Instant::now()>=due {
+                last_pull=Some(tokio::time::Instant::now());
                 let seconds=match poll(&app,&accounts,owner,token,&mut cursor,&mut directory,&mut effects,failures>0).await{
-                    Ok(more)=>{
+                    Ok(outcome)=>{
                         failures=0;
                         let advertised=directory.as_ref().map(|data|data["pushVersion"]==1);
                         if advertised==Some(false){
@@ -325,25 +343,25 @@ pub async fn run(app:AppHandle){
                                 push=Some((tauri::async_runtime::spawn(chat_push::run(url,token.clone(),sender)),receiver));
                             }
                         }
-                        if more {1} else if push.as_ref().is_some_and(|(_,receiver)|receiver.borrow().ready){300}
-                        else if advertised==Some(true)||push.is_some(){60}
-                        else if app.get_webview_window("chat").is_some(){10}else{30}
+                        next_poll(outcome, push.as_ref().is_some_and(|(_,receiver)|receiver.borrow().ready),
+                            app.get_webview_window("chat").is_some())
                     },
                     Err(())=>{
-                        effects.recover();
-                        clear_effects(&app);
+                        // A failed request or a reopening socket is not sleep
+                        // or account change. Recent notices can still arrive.
                         if directory.is_none(){
                             if let Some((job,_))=push.take(){job.abort();}
                             observed=Signal::default();
                         }
-                        failures=(failures+1).min(3);15*2_u64.pow(failures)
+                        failures=(failures+1).min(4);3*2_u64.pow(failures-1)
                     }
                 };
                 due=tokio::time::Instant::now()+Duration::from_secs(seconds);
             }
         }
         // Keep the account-change check bounded without waiting for the next network poll.
-        let tick = tokio::time::sleep(Duration::from_secs(1));
+        let account_check = tokio::time::Instant::now() + Duration::from_secs(1);
+        let tick = tokio::time::sleep_until(if prior.is_some(){due.min(account_check)}else{account_check});
         let wake = select(Box::pin(tick), Box::pin(store.read_refresh.notified()));
         if let Some((_, receiver)) = &mut push {
             let signaled = match select(Box::pin(wake), Box::pin(receiver.changed())).await {
@@ -360,6 +378,21 @@ pub async fn run(app:AppHandle){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn push_pulls_immediately_after_idle_and_only_coalesces_a_burst() {
+        let now=tokio::time::Instant::now();
+        assert_eq!(push_pull_due(now,None),now);
+        assert_eq!(push_pull_due(now,Some(now-Duration::from_secs(10))),now);
+        assert_eq!(push_pull_due(now,Some(now-Duration::from_millis(200))),now+Duration::from_millis(800));
+    }
+
+    #[test]
+    fn failed_delivery_ack_uses_short_retry_even_with_working_push() {
+        assert_eq!(next_poll(PollOutcome::RetryDelivery,true,false),3);
+        assert_eq!(next_poll(PollOutcome::CaughtUp,false,false),15);
+        assert_eq!(next_poll(PollOutcome::CaughtUp,true,false),60);
+    }
+
     #[test]
     fn reading_one_conversation_does_not_clear_other_badges() {
         let mut summaries = json!([

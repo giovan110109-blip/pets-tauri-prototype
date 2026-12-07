@@ -48,6 +48,9 @@ fn body(draft:&Value,owner:&str)->Option<Value>{
     let group=conv.is_some_and(|c|group_id(c).is_some());
     let kind=draft["kind"].as_str()?;
     if group && kind!="text"{return None;}
+    let mention_all=draft.get("mentionAll");
+    if mention_all.is_some_and(|flag| !group || kind!="text" || flag.as_bool()!=Some(true)
+        || draft.get("mentionIds").is_some()){return None;}
     let mut out=json!({"clientId":uuid,"kind":kind});
     if let Some(conv)=conv {out["conversationId"]=json!(conv);}
     let text=draft.get("text").and_then(Value::as_str);
@@ -56,6 +59,7 @@ fn body(draft:&Value,owner:&str)->Option<Value>{
         "text" if !any_reminder=>{
             let text=text.filter(|value|!value.trim().is_empty()&&value.encode_utf16().count()<=500)?;
             out["text"]=json!(text);
+            if mention_all.is_some(){out["mentionAll"]=json!(true);}
             if let Some(mentions)=draft.get("mentionIds"){
                 if !group{return None;}
                 let ids=roster(mentions,5)?;
@@ -405,6 +409,22 @@ mod tests{
         let request = plan("read", &json!({"id":id,"conversationId":group}), owner).unwrap();
         assert_eq!(request.path, "/api/pets/chat/ack");
         assert_eq!(request.body.unwrap(), json!({"conversationId":group,"readThrough":id,"syncRead":true,"includeMentions":true}));
+    }
+
+    #[test]
+    fn group_broadcast_is_never_forwarded_to_private_or_mixed_routes() {
+        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut draft=json!({
+            "clientId":"aabbccdd-aabb-aabb-aabb-aabbccddeeff",
+            "conversationId":"pet-group:bbbbbbbbbbbbbbbbbbbbbbbb",
+            "kind":"text", "text":"@全体成员 你好", "mentionAll":true
+        });
+        assert_eq!(body(&draft,owner).unwrap()["mentionAll"],json!(true));
+        draft["mentionIds"]=json!(["bbbbbbbbbbbbbbbbbbbbbbbb"]);
+        assert!(body(&draft,owner).is_none());
+        draft.as_object_mut().unwrap().remove("mentionIds");
+        draft["conversationId"]=json!("legacy-chat-fixture");
+        assert!(body(&draft,owner).is_none());
     }
 
     #[test]

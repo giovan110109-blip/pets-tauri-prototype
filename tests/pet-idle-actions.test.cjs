@@ -6,7 +6,7 @@ const vm = require('node:vm')
 
 const source = (name) => fs.readFileSync(path.join(__dirname, '..', 'ui', name), 'utf8')
 
-function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
+function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows = false} = {}) {
   const callbacks = {}
   const requests = []
   const images = []
@@ -17,12 +17,18 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
   const timers = new Map()
   const classNames = new Set()
   let time = 0, nextId = 0
+  const drag = [], pointer = new Map(), outside = new Map()
   const node = {
     width: 152, height: 208, setAttribute() {}, addEventListener() {},
     classList: { remove: (name) => classNames.delete(name), add: (name) => classNames.add(name) },
     getContext: () => ({ clearRect() {}, drawImage: (image) => frames.push(image.src) }),
   }
-  const heartEffect = {hidden:true}, textEffect = {hidden:true}
+  const sprite = {
+    ...node,
+    addEventListener: (event, fn) => pointer.set(event, fn),
+    setPointerCapture() { if (captureThrows) throw Error('capture rejected') },
+  }
+  const heartEffect = {hidden:true}, textEffect = {hidden:true}, messageNotice = {hidden:true}
   class Image {
     constructor() { images.push(this) }
     complete = true
@@ -34,7 +40,8 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
   const pet = {
     checkRole: registrar('checkRole'), cancelRoleCheck: registrar('cancelRoleCheck'),
     reportRoleCheck: (id, ok) => roleResults.push([id, ok]), onVisibility: registrar('visibility'), onTyping: registrar('typing'),
-    onMotion: registrar('motion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'), onIncomingConfirmation: registrar('confirmation'),
+    drag: (phase,event) => drag.push([phase, event.pointerId]),
+    onMotion: registrar('motion'), onDragMotion: registrar('dragMotion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'), onMessageNotice: registrar('messageNotice'), onIncomingConfirmation: registrar('confirmation'),
     incomingActionResult: (attempt, started) => incoming.push([attempt, started]),
     incomingActionReady: () => incoming.push('ready'),
     idleActionIds: async (roleId) => { requests.push(['pool', roleId]); return ids },
@@ -44,7 +51,8 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
     },
   }
   const box = vm.createContext({
-    document: { querySelector: (selector) => selector === '#incoming-heart-effect' ? heartEffect : selector === '#incoming-text-effect' ? textEffect : node }, window: { pet }, Image,
+    document: { querySelector: (selector) => selector === '#sprite' ? sprite : selector === '#incoming-heart-effect' ? heartEffect : selector === '#incoming-text-effect' ? textEffect : selector === '#incoming-message-notice' ? messageNotice : node }, window: { pet, addEventListener: (event, fn) => outside.set(event, fn) }, Image,
+    queueMicrotask,
     Math: Object.assign(Object.create(Math), { random: () => random }),
     performance: { now: () => time },
     setTimeout: (fn, ms) => { timers.set(++nextId, { fn, at: time + ms }); return nextId },
@@ -77,7 +85,13 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1']} = {}) {
     }
     time = until
   }
-  return { callbacks, requests, incoming, roleResults, decodeWith: (fn) => { imageDecode = fn }, frames, images, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
+  const fire = (target, type, args) => {
+    (target === 'canvas' ? pointer : outside).get(type)({
+      type, target: target === 'canvas' ? sprite : node, isPrimary: true, pointerId: 1,
+      button: 0, buttons: type === 'pointerup' ? 0 : 1, ...args,
+    })
+  }
+  return { callbacks, requests, incoming, roleResults, drag, fire, messageNotice, decodeWith: (fn) => { imageDecode = fn }, frames, images, classNames, advance, role, read: (expression) => vm.runInContext(expression, box) }
 }
 
 test('idle picks from character motions plus cached actions and returns to blinking after the clip', async () => {
@@ -305,4 +319,115 @@ test('a click waiting for an extra does not play it after role change', async ()
   release({imageUrl:'stale-sheet',roleId:'test-role',frameCount:2,frameWidth:32,frameHeight:32,frameMs:100})
   await f.advance(1000)
   assert.ok(!f.frames.includes('stale-sheet'))
+})
+
+test('capture failure falls back to window events and a fresh press recovers from a lost release', () => {
+  const f = fixture({captureThrows: true})
+  f.fire('canvas', 'pointerdown')
+  f.fire('other', 'pointermove')
+  f.fire('other', 'pointerup')
+  f.fire('canvas', 'pointerdown', {isPrimary: false, pointerId: 9})
+  f.fire('canvas', 'pointerdown')
+  f.fire('canvas', 'pointerdown', {pointerId: 2})
+  f.fire('canvas', 'pointercancel', {pointerId: 2})
+  assert.deepEqual(f.drag, [['start',1],['move',1],['end',1],['start',1],['start',2],['cancel',2]])
+  assert.equal(f.read('pressedPointer'), undefined)
+})
+
+test('Tauri bridge sends a small drag once, keeps short clicks, and ignores stale native finishes', () => {
+  const listeners = new Map(), commands = [], motions = [], native = []
+  const window = {
+    __TAURI__: {
+      core: {invoke: async (name, args) => commands.push({name, ...args})},
+      event: {listen: (name, cb) => { listeners.set(name, cb); return Promise.resolve() }},
+    },
+  }
+  const file = path.join(__dirname, '..', 'tauri-prototype', 'pet-prototype-bridge.js')
+  const script = fs.readFileSync(file, 'utf8')
+  vm.runInNewContext(script, {window, document: {querySelector: () => ({addEventListener() {}})}, console})
+  window.pet.onMotion(name => motions.push(name))
+  window.pet.onDragMotion(action => native.push(action))
+  const gesture = (phase,x,y,buttons) => window.pet.drag(phase,{screenX:x,screenY:y,buttons})
+  const emit = (gestureId, action) => listeners.get('prototype-drag-motion')({payload:{gestureId,action}})
+  gesture('start', 10, 10, 1)
+  gesture('move', 12, 10, 1)
+  gesture('end', 11, 10, 0)
+  gesture('start', 20, 20, 1)
+  gesture('move', 20, 23, 1)
+  gesture('move', 40, 60, 1)
+  emit(2, 'runRight')
+  gesture('start', 30, 30, 1)
+  emit(2, null)
+  gesture('end', 30, 30, 0)
+  gesture('start', 50, 50, 1)
+  gesture('end', 55, 50, 0)
+  gesture('start', 40, 40, 1)
+  gesture('cancel', 40, 40, 0)
+  gesture('end', 40, 40, 0)
+  assert.deepEqual(commands, [{name:'drag_pet', initialDx:0, initialDy:3, gestureId:2}])
+  assert.deepEqual(motions, ['gesture','gesture'])
+  assert.deepEqual(native, ['runRight'])
+})
+
+test('new message label appears during an occupied animation and hides after the timeout or when the pet hides', async () => {
+  const f=fixture()
+  f.callbacks.motion('water', true)
+  f.callbacks.messageNotice(true)
+  assert.equal(f.messageNotice.hidden,false)
+  assert.equal(f.read('currentMotion'),'water')
+  await f.advance(2400)
+  assert.equal(f.messageNotice.hidden,true)
+  f.callbacks.messageNotice(true)
+  f.callbacks.visibility(false)
+  assert.equal(f.messageNotice.hidden,true)
+})
+
+test('new message notification bypasses the animation queue and does not fire for hearts or knocks', () => {
+  const listeners = new Map(), displayed=[], animations=[]
+  const window = {__TAURI__:{
+    core:{invoke:async()=>{}},
+    event:{listen:(name,fn)=>{listeners.set(name,fn);return Promise.resolve()}},
+  }}
+  const script=fs.readFileSync(path.join(__dirname,'..','tauri-prototype','pet-prototype-bridge.js'),'utf8')
+  vm.runInNewContext(script,{window,document:{querySelector:()=>({addEventListener(){}})},
+    console,clearTimeout(){},setTimeout(){return 1}})
+  window.pet.onMessageNotice(on=>displayed.push(on))
+  window.pet.onIncomingHeart(()=>animations.push('heart'))
+  window.pet.onIncomingText(()=>animations.push('peek'))
+  const incoming=(...kinds)=>listeners.get('prototype-incoming')({payload:kinds.map((kind,i)=>
+    ({kind,id:String(i+1).padStart(24,'0'),ttlMs:5000}))})
+  incoming('heart','knock')
+  assert.deepEqual(displayed,[])
+  incoming('text','text')
+  assert.deepEqual(displayed,[true])
+  assert.deepEqual(animations,['heart'],'the new-message notice did not wait for the heart animation')
+  listeners.get('prototype-effects-clear')({payload:null})
+  assert.deepEqual(displayed,[true,false])
+})
+
+test('an ordinary incoming message really plays the active role peek while typing, then resumes typing', async () => {
+  const f=fixture()
+  const role=f.role('with-look-around')
+  role.motions.lookAround={...role.motions.wave,sheet:'look-around.webp'}
+  f.callbacks.role(role)
+  f.callbacks.typing(true)
+  assert.equal(f.read('currentMotion'),'typing')
+  f.callbacks.text(1,'message-id','text')
+  assert.equal(f.read('currentMotion'),'lookAround')
+  assert.match(f.frames.at(-1),/look-around.webp/)
+  assert.deepEqual(f.incoming.at(-1),[1,true])
+  f.callbacks.typing(false)
+  f.callbacks.typing(true)
+  assert.equal(f.read('currentMotion'),'lookAround','typing changes cannot cut off the peek')
+  await f.advance(1600)
+  assert.equal(f.read('currentMotion'),'typing')
+})
+
+test('a role without a peek sprite still moves in response, without mixing in another role', () => {
+  const f=fixture()
+  f.callbacks.typing(true)
+  f.callbacks.text(1,'message-id','text')
+  assert.equal(f.read('currentMotion'),'idle')
+  assert.ok(f.classNames.has('text-received'))
+  assert.deepEqual(f.incoming.at(-1),[1,true])
 })

@@ -43,14 +43,11 @@ mod windows_typing;
 use tauri::{Manager, WebviewWindow};
 
 #[tauri::command]
-fn drag_pet(window: WebviewWindow, initial_dx: f64) -> Result<(), String> {
-    if window.label()!="pet"{return Err("请从桌宠窗口拖动。".into());}
-    window_position::user_drag(window.app_handle());
-    let run = drag_motion::track(window.clone(), initial_dx);
-    window.start_dragging().map_err(|err| {
-        drag_motion::stop(&window, run);
-        err.to_string()
-    })
+fn drag_pet(window: WebviewWindow, initial_dx: f64, initial_dy: f64, gesture_id: u32) -> Result<(), String> {
+    if window.label() != "pet" || ![initial_dx, initial_dy].iter().all(|v| v.is_finite() && v.abs() <= 4096.) {
+        return Err("请从桌宠窗口拖动。".into());
+    }
+    drag_motion::start(window, (initial_dx, initial_dy), gesture_id).map_err(|err| err.to_string())
 }
 
 fn main() {

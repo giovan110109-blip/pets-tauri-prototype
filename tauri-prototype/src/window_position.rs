@@ -1,14 +1,15 @@
 use serde_json::{json,Value};
-use std::{fs,io::Write,path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
+use std::{fs,io::Write,path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
 use tauri::{AppHandle,Manager,PhysicalPosition,WebviewWindow,WindowEvent};
 
 pub struct WindowPosition {
     position:Option<PathBuf>,
     armed:AtomicBool,
+    moves:tokio::sync::watch::Sender<Option<PhysicalPosition<i32>>>,
 }
 impl WindowPosition {
     pub fn new(position:Option<PathBuf>)->Self {
-        Self{position,armed:AtomicBool::new(false)}
+        Self{position,armed:AtomicBool::new(false),moves:tokio::sync::watch::channel(None).0}
     }
 }
 fn coordinates(raw:&Value)->Option<(i32,i32)>{
@@ -43,12 +44,31 @@ pub fn restore(window:&WebviewWindow){
             let _=window.set_position(PhysicalPosition::new(position.0,position.1));
         }
     }
+    let Some(path) = state.position.clone() else { return };
+    let mut moves = state.moves.subscribe();
+    tauri::async_runtime::spawn(async move {
+        while moves.changed().await.is_ok() {
+            // Keep only the last position once dragging settles, not a disk sync per frame.
+            loop {
+                match tokio::time::timeout(Duration::from_millis(180), moves.changed()).await {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(_)) => return,
+                    Err(_) => break,
+                }
+            }
+            let final_position = *moves.borrow_and_update();
+            if let Some(pos) = final_position {
+                let path = path.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || persist(&path, &json!({"x":pos.x,"y":pos.y}))).await;
+            }
+        }
+    });
     let app=app.clone();
     window.on_window_event(move|event|{
         if let WindowEvent::Moved(pos)=event{
             let state=app.state::<WindowPosition>();
             if state.armed.load(Ordering::Relaxed){
-                if let Some(path)=&state.position{let _=persist(path,&json!({"x":pos.x,"y":pos.y}));}
+                state.moves.send_replace(Some(*pos));
             }
         }
     });

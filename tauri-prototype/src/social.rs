@@ -193,7 +193,7 @@ async fn run(window:&WebviewWindow,subject:&Scope,op:&str,input:&Value)->Result<
         "replay"=>{
             let data=record(&accounts,token,conv,id()?).await?;
             if data["type"]!="visit"||data["canReplay"]!=true{return Err(error("这条串门记录暂不可重播。"));}
-            crate::visitor::play(window.app_handle(),token,&data,if data["mine"]==true{"leave"}else{"enter"}).map_err(|msg|error(&msg))?;
+            crate::visitor::play(window.app_handle(),token,&data,if data["mine"]==true{"leave"}else{"enter"}).map_err(|failure|error(failure.message()))?;
             return Ok(json!({"ok":true}));
         },
         "save"=>return save(window,subject,conv,id()?,input["content"].as_str().ok_or_else(||error(BAD))?).await,

@@ -9,6 +9,9 @@ pub(crate) const MOTION: &str = "enjoyMusic";
 const START_LEVEL: f32 = 0.012;
 const STOP_LEVEL: f32 = 0.006;
 const START_AFTER: Duration = Duration::from_secs(1);
+// Let rhythmic dips through, while still rejecting separate short system sounds.
+const MAX_QUIET_DURING_START: Duration = Duration::from_millis(180);
+const MIN_AUDIBLE_DURING_START: Duration = Duration::from_millis(650);
 const STOP_AFTER: Duration = Duration::from_secs(2);
 const MAX_SAMPLE_GAP: Duration = Duration::from_millis(600);
 
@@ -16,6 +19,9 @@ const MAX_SAMPLE_GAP: Duration = Duration::from_millis(600);
 struct SoundGate {
     active: bool,
     above: Option<Instant>,
+    last_audible: Option<Instant>,
+    audible_time: Duration,
+    was_audible: bool,
     quiet: Option<Instant>,
     last: Option<Instant>,
 }
@@ -27,11 +33,19 @@ impl SoundGate {
         was_active.then_some(false)
     }
 
+    fn reset_start(&mut self) {
+        self.above = None;
+        self.last_audible = None;
+        self.audible_time = Duration::ZERO;
+        self.was_audible = false;
+    }
+
     fn update(&mut self, now: Instant, level: f32) -> Option<bool> {
         let before = self.active;
-        if self.last.replace(now).is_some_and(|last| now.saturating_duration_since(last) > MAX_SAMPLE_GAP) {
+        let interval = self.last.replace(now).map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
+        if interval > MAX_SAMPLE_GAP {
             self.active = false;
-            self.above = None;
+            self.reset_start();
             self.quiet = None;
         }
         let level = if level.is_finite() { level.clamp(0., 1.) } else { 0. };
@@ -39,14 +53,27 @@ impl SoundGate {
             if level > STOP_LEVEL { self.quiet = None; }
             else if now.saturating_duration_since(*self.quiet.get_or_insert(now)) >= STOP_AFTER {
                 self.active = false;
-                self.above = None;
+                self.reset_start();
                 self.quiet = None;
             }
-        } else if level < START_LEVEL {
-            self.above = None;
-        } else if now.saturating_duration_since(*self.above.get_or_insert(now)) >= START_AFTER {
-            self.active = true;
-            self.quiet = None;
+        } else {
+            if self.last_audible.is_some_and(|last| now.saturating_duration_since(last) > MAX_QUIET_DURING_START) {
+                self.reset_start();
+            }
+            if level >= START_LEVEL {
+                let start = *self.above.get_or_insert(now);
+                if self.was_audible {
+                    self.audible_time += interval.min(MAX_QUIET_DURING_START);
+                }
+                self.last_audible = Some(now);
+                self.was_audible = true;
+                if now.saturating_duration_since(start) >= START_AFTER && self.audible_time >= MIN_AUDIBLE_DURING_START {
+                    self.active = true;
+                    self.quiet = None;
+                }
+            } else {
+                self.was_audible = false;
+            }
         }
         (before != self.active).then_some(self.active)
     }
@@ -216,6 +243,23 @@ mod tests{
         assert_eq!(sample(1600,0.009),None);
         for ms in (1700..3700).step_by(100){assert_eq!(sample(ms,0.),None);}
         assert_eq!(sample(3700,0.),Some(false));
+    }
+    #[test]
+    fn rhythmic_dips_are_music_but_spaced_short_sounds_do_not_start_a_loop(){
+        let mut track=SoundGate::default();
+        let start=Instant::now();
+        let mut started=false;
+        for ms in (0..=1500).step_by(50) {
+            let peak=if ms%500==350 || ms%500==400 {0.002}else{0.030};
+            started|=track.update(start+Duration::from_millis(ms),peak)==Some(true);
+        }
+        assert!(started);
+
+        let mut short=SoundGate::default();
+        for ms in (0..=2200).step_by(50) {
+            let peak=if ms%150==0 {0.030}else{0.002};
+            assert_eq!(short.update(start+Duration::from_millis(ms),peak),None);
+        }
     }
     #[test]
     fn no_stale_playing_state_after_a_capture_gap(){

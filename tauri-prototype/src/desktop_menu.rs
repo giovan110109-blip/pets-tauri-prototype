@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
 use tauri::{
     image::Image,
     menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu},
@@ -19,10 +19,18 @@ use crate::{
 };
 
 const TRAY: &str = "pets-tauri-test";
+type UpdateItem = MenuItem<tauri::Wry>;
+#[derive(Default)]
+struct UpdateItems {
+    tray: Option<UpdateItem>,
+    context: Option<UpdateItem>,
+}
+
 struct Settings {
     lifecycle: Option<Plan>,
     extras: bool,
     passthrough: AtomicBool,
+    update_items: Mutex<UpdateItems>,
 }
 fn active(app: &AppHandle) -> (Option<String>, String) {
     let account = app.state::<Accounts>().role_identity();
@@ -34,7 +42,7 @@ fn active(app: &AppHandle) -> (Option<String>, String) {
     (account.map(|(id, _)| id), id)
 }
 
-fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)> {
     let config = app.state::<Settings>();
     let visible = app
         .get_webview_window("pet")
@@ -111,7 +119,14 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         &[&login, &recover],
     )?)?;
-    if updates::available() { root.append(&item("check-update", "检查更新…")?)?; }
+    let update_item = if updates::available() {
+        let (label, enabled) = updates::menu_state(app).presentation();
+        let entry = MenuItem::with_id(app, "check-update", label, enabled, None::<&str>)?;
+        root.append(&entry)?;
+        Some(entry)
+    } else {
+        None
+    };
     if config.extras {
         let passthrough = CheckMenuItem::with_id(
             app,
@@ -133,13 +148,32 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     }
     root.append(&item("about", "关于醒酒器")?)?;
     root.append(&item("quit", "退出")?)?;
-    Ok(root)
+    Ok((root, update_item))
+}
+
+pub(crate) fn refresh_update(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let settings = handle.state::<Settings>();
+        let (tray, context) = {
+            let items = settings.update_items.lock().unwrap();
+            (items.tray.clone(), items.context.clone())
+        };
+        let (label, enabled) = updates::menu_state(&handle).presentation();
+        for item in [tray, context].into_iter().flatten() {
+            let _ = item.set_text(&label);
+            let _ = item.set_enabled(enabled);
+        }
+    });
 }
 
 pub fn refresh(app: &AppHandle) {
     if let Some(tray) = app.tray_by_id(TRAY) {
-        if let Ok(current) = menu(app) {
-            let _ = tray.set_menu(Some(current));
+        if let Ok((current, update_item)) = menu(app) {
+            if tray.set_menu(Some(current)).is_ok() {
+                app.state::<Settings>().update_items.lock().unwrap().tray = update_item;
+                refresh_update(app);
+            }
         }
     }
 }
@@ -149,7 +183,10 @@ pub async fn pet_context_menu(window: WebviewWindow) -> Result<(), String> {
     if window.label() != "pet" || !window.is_visible().unwrap_or(false) {
         return Err("请从桌宠打开菜单。".into());
     }
-    let current = menu(window.app_handle()).map_err(|e| e.to_string())?;
+    let app = window.app_handle();
+    let (current, update_item) = menu(app).map_err(|e| e.to_string())?;
+    app.state::<Settings>().update_items.lock().unwrap().context = update_item;
+    refresh_update(app);
     window.popup_menu(&current).map_err(|e| e.to_string())
 }
 
@@ -215,7 +252,7 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             refresh(&app);
         }
         "reveal-update" if settings.extras => updates::reveal(&app),
-        "check-update" if updates::available() => {
+        "check-update" if updates::available() && updates::menu_state(&app) == updates::MenuState::Idle => {
             tauri::async_runtime::spawn(updates::run(app.clone()));
         }
         "about" => {
@@ -256,7 +293,10 @@ pub fn setup(app: &App, window: &WebviewWindow, lifecycle: Option<Plan>) -> taur
         lifecycle,
         extras,
         passthrough: AtomicBool::new(false),
+        update_items: Mutex::new(UpdateItems::default()),
     });
+    let (tray_menu, update_item) = menu(app.handle())?;
+    app.state::<Settings>().update_items.lock().unwrap().tray = update_item;
     #[cfg(target_os = "macos")]
     crate::mac_typing::start(window.clone());
     #[cfg(target_os = "windows")]
@@ -264,7 +304,7 @@ pub fn setup(app: &App, window: &WebviewWindow, lifecycle: Option<Plan>) -> taur
     TrayIconBuilder::with_id(TRAY)
         .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("醒酒器桌宠")
-        .menu(&menu(app.handle())?)
+        .menu(&tray_menu)
         .show_menu_on_left_click(true)
         .on_menu_event(|app, event| {
             let app = app.clone();

@@ -13,11 +13,16 @@ fn pet_collection_behavior(mut current: Behavior, modern: bool) -> Behavior {
 }
 
 pub fn configure_pet(window: &WebviewWindow) {
-    // Called only from Tauri setup, on AppKit's main thread, while the window owns the handle.
+    // Only called on AppKit's main thread while the window owns the handle.
     let Ok(raw) = window.ns_window() else { return };
     let Some(native) = (unsafe { raw.cast::<NSWindow>().as_ref() }) else { return };
     let modern = NSProcessInfo::processInfo().operatingSystemVersion().majorVersion >= 13;
     native.setCollectionBehavior(pet_collection_behavior(native.collectionBehavior(), modern));
+}
+
+pub fn configure_overlay(window: &WebviewWindow) {
+    let handle = window.clone();
+    let _ = window.run_on_main_thread(move || configure_pet(&handle));
 }
 
 #[cfg(test)]
