@@ -224,6 +224,7 @@ fn authorization(window:&WebviewWindow)->Result<(String,String),String>{
 #[derive(Default)]
 pub struct View(std::sync::Mutex<Option<&'static str>>);
 pub fn open(app:&AppHandle)->tauri::Result<()>{open_view(app,"directory")}
+pub(crate) fn open_games(app:&AppHandle)->tauri::Result<()>{open_view(app,"games")}
 fn open_view(app:&AppHandle,view:&'static str)->tauri::Result<()>{
     *app.state::<View>().0.lock().unwrap()=Some(view);
     if !app.state::<Accounts>().signed_in(){return crate::account_windows::open_account(app,None);}
@@ -242,6 +243,7 @@ fn open_view(app:&AppHandle,view:&'static str)->tauri::Result<()>{
 }
 
 pub fn reset(app:&AppHandle){
+    crate::games::clear(app);
     app.state::<cache::Cache>().clear_memory();
     crate::mcp_local::clear(app);
     app.state::<crate::chat_sync::Snapshot>().retain_directory(None);

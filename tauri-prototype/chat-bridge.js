@@ -57,6 +57,13 @@
       })
     },
     onChatConversations: callback => subscribe('prototype-chat-conversations',([items,requests]) => callback(items,requests)),
+    gameRequest: (path,body) => invoke('pet_game_request',{path,body}),
+    onGameNotices(callback) {
+      let delivered=false
+      return subscribe('prototype-game-notices',data => { delivered=true; callback(data) }).then(() => invoke('pet_game_notices')).then(data => {
+        if (!delivered) callback(data)
+      }).catch(console.error)
+    },
     socialCapabilities: () => social('capabilities'),
     socialList: (conversationId,before) => social('list',{conversationId,before}),
     socialRecord: (conversationId,id) => social('record',{conversationId,id}),

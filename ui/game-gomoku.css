@@ -1,0 +1,42 @@
+.pet-gomoku { color:var(--ink,#362822); padding:10px; min-width:0; }
+.pet-gomoku :is(h2,p) { margin:0; }
+.pet-gomoku-heading,.pet-gomoku-players,.pet-gomoku-strip,.pet-gomoku-footer { display:flex; align-items:center; gap:6px; }
+.pet-gomoku-heading h2 { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
+.pet-gomoku-players { margin:8px 0 5px; }
+.pet-gomoku-player { flex:1; display:flex; align-items:center; gap:5px; min-width:0; padding:5px; border:1px solid var(--line,#ebded3); border-radius:8px; }
+.pet-gomoku-player > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.pet-gomoku-player:last-child { justify-content:flex-end; }
+.pet-gomoku-key { width:13px; height:13px; border-radius:50%; flex:none; }
+.pet-gomoku-strip { justify-content:space-between; margin-block:5px; min-height:22px; color:var(--muted,#716055); font-size:11px; }
+.pet-gomoku-status { color:var(--accent,#a53620); }
+.pet-gomoku-board { display:grid; grid-template-columns:13px minmax(0,1fr); grid-template-rows:13px minmax(0,1fr); width:min(100%,432px); margin:auto; padding:4px; border:1px solid #c18d62; border-radius:9px; background:linear-gradient(135deg,#f9e1b8,#eebf7d); color:#4d2f1c; }
+.pet-gomoku-letters { grid-area:1/2/2/3; display:grid; grid-template-columns:repeat(15,minmax(0,1fr)); }
+.pet-gomoku-numbers { grid-area:2/1/3/2; display:grid; grid-template-rows:repeat(15,minmax(0,1fr)); }
+.pet-gomoku :is(.pet-gomoku-letters,.pet-gomoku-numbers) > span { display:grid; place-items:center; line-height:1; font-size:8px; }
+.pet-gomoku-grid { grid-area:2/2/3/3; display:grid; grid-template-columns:repeat(15,minmax(0,1fr)); grid-template-rows:repeat(15,minmax(0,1fr)); aspect-ratio:1/1; }
+.pet-gomoku-grid .pet-gomoku-spot { position:relative; display:grid; place-items:center; appearance:none; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; aspect-ratio:1/1; isolation:isolate; }
+.pet-gomoku-grid .pet-gomoku-spot[aria-disabled=true] { cursor:default; }
+.pet-gomoku-grid .pet-gomoku-spot:focus-visible { outline:2px solid #6f351d; outline-offset:-1px; z-index:2; }
+.pet-gomoku-spot::before,.pet-gomoku-spot::after { position:absolute; content:''; background:#986b47; pointer-events:none; }
+.pet-gomoku-spot::before { inset:50% 0 auto; height:1px; }
+.pet-gomoku-spot::after { inset:0 auto 0 50%; width:1px; }
+.pet-gomoku-spot.edge-left::before { left:50%; }
+.pet-gomoku-spot.edge-right::before { right:calc(50% - 1px); }
+.pet-gomoku-spot.edge-top::after { top:50%; }
+.pet-gomoku-spot.edge-bottom::after { bottom:calc(50% - 1px); }
+.pet-gomoku-grid .pet-gomoku-spot[aria-disabled=false]:hover { background:#fff4; }
+.pet-gomoku-star { position:absolute; z-index:1; width:22%; aspect-ratio:1; border-radius:50%; background:#986b47; }
+.pet-gomoku-stone { position:absolute; z-index:1; width:80%; aspect-ratio:1; border-radius:50%; box-shadow:0 1px 2px #28180b70; pointer-events:none; }
+.pet-gomoku-stone--black { background:radial-gradient(circle at 34% 24%,#626271,#211e26 75%); border:1px solid #242128; }
+.pet-gomoku-stone--white { background:radial-gradient(circle at 32% 23%,#fff,#e8ded0 73%); border:1px solid #a88f72; }
+.pet-gomoku-stone--latest { outline:2px solid #9e401d; outline-offset:0; }
+.pet-gomoku-stone--latest::before { position:absolute; content:''; inset:34%; background:#cf6139; border-radius:100%; }
+.pet-gomoku-stone--draft { opacity:.62; outline:2px dashed #7e3d22; }
+.pet-gomoku-stone--winning { outline:2px solid #2d7153; }
+.pet-gomoku-footer { flex-wrap:wrap; margin-top:8px; }
+.pet-gomoku-caption { flex:1 1 105px; color:var(--muted,#716055); font-size:11px; }
+.pet-gomoku .pet-gomoku-button { background:var(--soft,#f7e4d8); color:var(--ink,#362822); border:1px solid var(--line,#ebded3); border-radius:7px; min-height:28px; padding:3px 8px; white-space:nowrap; font-weight:650; font-size:11px; }
+.pet-gomoku .pet-gomoku-primary { background:var(--accent,#a53620); color:#fff; border-color:transparent; }
+.pet-gomoku .pet-gomoku-primary:enabled:hover { opacity:.84; background:var(--accent,#a53620); }
+.pet-gomoku .pet-gomoku-button:disabled { opacity:.48; }
+.pet-gomoku .pet-gomoku-error { margin-top:5px; color:var(--accent,#a53620); font-size:12px; overflow-wrap:anywhere; }

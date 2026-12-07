@@ -152,5 +152,12 @@
     },
     sendChat(draft) { return invoke("send_desktop_heart", {client:draft?.clientId}) },
     openChat() { return invoke('open_pet_chat').catch(console.error) },
+    openGames() { return invoke('open_pet_games').catch(console.error) },
+    onGameNotices(callback) {
+      let delivered=false
+      return listen('prototype-game-notices',({payload}) => { delivered=true; callback(payload) }).then(() => invoke('pet_game_notices')).then(data => {
+        if (!delivered) callback(data)
+      }).catch(console.error)
+    },
   }
 })()

@@ -187,7 +187,9 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     let mentions=flags.is_some_and(|d|d["mentionsVersion"]==1);
     let gate=store.unread_gate.lock().await;
     if !current(accounts,owner,token){return Err(());}
-    let mut data=match accounts.request(Method::GET,&cursor.path(!legacy,groups,sync),Some(token),None,None).await{
+    let mut path=cursor.path(!legacy,groups,sync);
+    if !legacy&&flags.is_some_and(|d|d["gamesVersion"]==1){path.push_str("&gameNotices=1");}
+    let mut data=match accounts.request(Method::GET,&path,Some(token),None,None).await{
         Ok(data)=>data,
         Err(error)=>{
             if current(accounts,owner,token)&&matches!(error.status(),401|403){unread(app,false);*dir=None;}
@@ -205,6 +207,7 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
         crate::bubble::ingest(app,token,&rows,&data,effects.floor());
         if !incoming.is_empty(){let _=pet.emit("prototype-incoming",incoming);}
     }
+    if let Some(notices)=data.get("gameNotices"){crate::games::publish(app,owner,notices);}
     crate::visitor::signal(app,token,effects.floor(),page.reset||data["sync"]["social"]==true||rows.iter().any(|row|row["social"]=="visit"));
     let summary=data["conversations"].as_array().filter(|items|
         items.len()<=1000 && items.iter().all(|v|v["conversationId"].as_str().is_some_and(conversation)));
@@ -303,6 +306,7 @@ pub async fn run(app:AppHandle){
             if let Some((job,_))=push.take(){job.abort();}
             observed=Signal::default();
             unread(&app,false);
+            crate::games::clear(&app);
             store.replace(None);
             store.retain_directory(auth.as_ref().map(|(_, token)| token.as_str()));
             if prior.is_some(){crate::bubble::clear(&app);}

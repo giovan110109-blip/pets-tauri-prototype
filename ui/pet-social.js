@@ -13,6 +13,80 @@
   const homeOrHistory = s => s.view === 'home' || s.view === 'history'
   const requests = new Map()
   let active = null
+  let gameNotices = []
+  const gameLabels = { gomoku: '五子棋', draw: '你画我猜' }
+  const gameKinds = target => target ? target.groupId ? ['draw'] : ['gomoku','draw'] : []
+  const gameTargetQuery = target => target.groupId
+    ? 'groupId=' + encodeURIComponent(target.groupId) : 'peerId=' + encodeURIComponent(target.peerId)
+  const sameGameTarget = (notice, target) => target.groupId ? notice.groupId === target.groupId : notice.peerId === target.peerId
+  async function gameApi(path, body) {
+    const result = await pet.gameRequest(path, body)
+    if (result?.ok && result.data && typeof result.data === 'object') return result.data
+    const err = new Error(result?.message || '暂时无法读取互动游戏')
+    err.status = result?.status
+    throw err
+  }
+  function stopGame(s) {
+    s?.stopGame?.()
+    if (s) s.stopGame = undefined
+  }
+  function openGame(s, kind, target = s.games) {
+    if (active !== s || s.busy || !gameKinds(target).includes(kind)) return
+    s.gameReturn = s.view
+    s.gameKind = kind
+    s.gameTarget = target
+    s.view = 'game'
+    setNote(s, '')
+    render(s)
+    title.focus({ preventScroll: true })
+  }
+  function gameEntries(s, history) {
+    const target = s.games
+    const section = el('section','pet-social-game-entries')
+    section.append(el('h3','pet-social-section', history ? '游戏记录' : '和好友玩'))
+    if (target.groupId && !history) section.firstChild.textContent = '群互动'
+    const list = el('div', history ? 'pet-social-recent-list' : 'pet-social-game-menu')
+    section.append(list)
+    const label = kind => gameLabels[kind] + (gameNotices.some(row => row.kind === kind && sameGameTarget(row,target)) ? ' · 等你' : '')
+    if (!history) {
+      for(const kind of gameKinds(target)) list.append(button(label(kind), () => openGame(s,kind)))
+    } else {
+      const pending = el('p','pet-social-empty','正在读取游戏记录…')
+      list.append(pending)
+      void Promise.allSettled(gameKinds(target).map(async kind => [kind,(await gameApi(kind+'?'+gameTargetQuery(target))).game])).then(results => {
+        if (active !== s || s.view !== 'history' || !list.isConnected) return
+        list.replaceChildren()
+        for (const r of results) {
+          if (r.status !== 'fulfilled' || !r.value[1]) continue
+          const [kind,game]=r.value
+          let summary = '进行中'
+          if (kind === 'gomoku') summary = game.status !== 'active' ? '已结束' : game.turn === game.you ? '轮到你' : '等好友'
+          else summary = game.status === 'revealed' ? '已揭晓' : !game.isDrawer && game.myCanGuess !== false && game.myResult !== 'correct' ? '待猜' : '等揭晓'
+          const row=button('',()=>openGame(s,kind))
+          row.classList.add('pet-social-recent-row')
+          row.append(el('span','',gameLabels[kind]),el('span','pet-social-time',summary))
+          list.append(row)
+        }
+        if (!list.childElementCount) list.append(el('p','pet-social-empty',results.some(r=>r.status==='rejected')?'暂未能读取游戏记录':'还没有游戏记录'))
+      })
+    }
+    return section
+  }
+  function renderInbox(s) {
+    const section=el('section','pet-social-game-entries')
+    section.append(el('h3','','等你参与'))
+    if (!gameNotices.length) section.append(el('p','pet-social-empty','暂时没有等你的棋局或画纸。'))
+    for (const notice of gameNotices) {
+      const kind=notice.kind
+      const label=s.resolveName?.(notice) || (notice.groupId ? '群互动' : '好友互动')
+      const target=notice.groupId?{groupId:notice.groupId,label}:{peerId:notice.peerId,label}
+      const row=button('',()=>openGame(s,kind,target))
+      row.classList.add('pet-social-recent-row')
+      row.append(el('span','',label+' · '+gameLabels[kind]),el('span','pet-social-time',kind==='gomoku'?'轮到你':'待猜'))
+      section.append(row)
+    }
+    content.append(section)
+  }
   function el(tag, className, label) {
     const n = document.createElement(tag)
     if (className) n.className = className
@@ -51,10 +125,12 @@
   historyBack.setAttribute('aria-label', '返回桌宠互动')
   historyBack.onclick = () => {
     if (!active || active.busy) return
-    active.view = 'home'
+    const wasGame = active.view === 'game'
+    active.view = wasGame ? active.gameReturn || 'home' : 'home'
     setNote(active, '')
     render(active)
-    content.querySelector('.pet-social-all-records')?.focus()
+    if (wasGame) title.focus({ preventScroll: true })
+    else content.querySelector('.pet-social-all-records')?.focus()
   }
   const headingGroup = el('div', 'pet-social-title-group')
   headingGroup.append(historyBack, title)
@@ -69,6 +145,7 @@
   dialog.addEventListener('close', () => {
     if (dialog.open) return
     const opener = active?.opener
+    stopGame(active)
     active = null
     if (opener?.isConnected) opener.focus()
   })
@@ -143,12 +220,29 @@
 
   function render(s, resetScroll = true) {
     if (active !== s) return
-    title.textContent = s.view === 'history' ? '互动记录' : '桌宠互动'
-    historyBack.hidden = s.view !== 'history'
+    title.textContent = s.view === 'game' ? gameLabels[s.gameKind] : s.view === 'inbox' ? '好友互动' : s.view === 'history' ? '互动记录' : s.group ? '群互动' : '桌宠互动'
+    historyBack.hidden = s.view !== 'history' && s.view !== 'game'
+    historyBack.setAttribute('aria-label', s.view === 'game' ? '返回互动' : '返回桌宠互动')
+    dialog.classList.toggle('pet-social-game-dialog', s.view === 'game')
     const scroll = body.scrollTop
+    stopGame(s)
     content.replaceChildren()
     content.inert = s.busy
     if (resetScroll) body.scrollTop = 0
+    if (s.view === 'inbox') { renderInbox(s); return }
+    if (s.view === 'game') {
+      const game = s.gameKind === 'gomoku' ? window.PetGomoku : window.PetDrawGame
+      if (!game || typeof pet.gameRequest !== 'function') {
+        content.append(el('p','pet-social-empty','互动游戏暂不可用。'))
+        return
+      }
+      const root = el('section','pet-social-game-root')
+      content.append(root)
+      s.stopGame = game.mount({root,api:gameApi,target:s.gameTarget,
+        close:()=>{ if(active===s) historyBack.click() },
+        refresh:()=>{ /* Background chat sync picks up the mutation without another poll here. */ }})
+      return
+    }
     if (s.view === 'photo') {
       renderPhoto(s, s.items.get(s.photoId))
       return
@@ -251,12 +345,21 @@
       content.append(card)
       return
     }
-    if (s.view === 'home' && s.canInteract) {
+    if (s.view === 'home' && s.canInteract && s.socialEnabled) {
       const launch = el('section', 'pet-social-launch')
       launch.append(el('h3', 'pet-social-section', '发起互动'),
         launchCard('串门送花', '让桌宠去好友家串门', '送一朵花', 'visit'),
         launchCard('双人合照', '邀请好友一起拍', '发出邀请', 'invite'))
       content.append(launch)
+    }
+    if (s.games && (s.canInteract || s.group)) content.append(gameEntries(s, s.view === 'history'))
+    if (s.group || !s.socialEnabled) {
+      if (s.view === 'home') {
+        const link = button('互动记录',()=>{s.view='history';render(s)})
+        link.classList.add('pet-social-all-records')
+        content.append(link)
+      }
+      return
     }
     if (s.historyError) {
       const warning = el('p', 'pet-social-history-warning', (s.items.size ? '互动记录暂未刷新，已保留当前记录。' : '暂时没能读取互动记录。') + s.historyError.message)
@@ -580,17 +683,33 @@
     }
   }
 
-  function open(id, name, photoVersion, focusId = '') {
-    if (typeof id !== 'string' || !id || id.length > 150) return
-    const opener = dialog.open ? active?.opener : document.activeElement
-    const s = { id, name, photoVersion, opener, focusId, openPhotoOnFocus: Boolean(focusId), items: new Map(), historyPage: 0, filter: 'received', view: focusId ? 'history' : 'home', loading: true }
+  function show(s) {
+    s.opener = dialog.open ? active?.opener : document.activeElement
+    stopGame(active)
     active = s
     setNote(s, '')
     render(s)
     if (!dialog.open) dialog.showModal()
     title.focus({ preventScroll: true })
-    void refresh(s)
   }
-  pet.onSocialChanged?.(() => { if (active && dialog.open) void refresh(active) })
-  globalThis.petSocial = { open, openRecord: (conversationId, itemId, name, photoVersion) => open(conversationId, name, photoVersion, itemId) }
+  function open(id, name, photoVersion, focusId = '', games, socialEnabled = true) {
+    if (typeof id !== 'string' || !id || id.length > 150) return
+    const s = { id, name, photoVersion, focusId, games, socialEnabled, canInteract:Boolean(games)&&!socialEnabled,
+      openPhotoOnFocus: Boolean(focusId), items: new Map(), historyPage: 0, filter: 'received', view: focusId ? 'history' : 'home', loading: socialEnabled }
+    show(s)
+    if (socialEnabled) void refresh(s)
+  }
+  function openGroup(id,label) {
+    if (!/^pet-group:[a-f0-9]{24}$/i.test(id)) return
+    show({id,name:label,games:{groupId:id,label},canInteract:true,group:true,view:'home'})
+  }
+  function openInbox(resolveName) { show({view:'inbox',resolveName}) }
+  pet.onSocialChanged?.(() => { if (active?.socialEnabled && dialog.open) void refresh(active) })
+  pet.onGameNotices?.(items => {
+    gameNotices = Array.isArray(items) ? items.filter(row => Object.hasOwn(gameLabels,row.kind)) : []
+    // The inbox updates live; never replace guessed text, drawings or a selected square.
+    if (active?.view === 'inbox' && dialog.open) render(active,false)
+  })
+  globalThis.petSocial = { open,openGroup,openInbox,
+    openRecord: (conversationId, itemId, name, photoVersion, games) => open(conversationId, name, photoVersion, itemId, games) }
 })()

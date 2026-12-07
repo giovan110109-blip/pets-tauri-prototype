@@ -706,6 +706,17 @@ window.pet.onChatUnread((unread) => {
   messageButton.setAttribute('aria-label', unread ? '消息，有未读消息' : '消息')
 })
 messageButton.addEventListener('click', () => window.pet.openChat())
+const gameNotice = document.querySelector('#pet-game-notice')
+if (gameNotice) {
+  window.pet.onGameNotices?.(items => {
+    const count = Array.isArray(items) ? items.length : 0
+    gameNotice.hidden = count === 0
+    const text = count ? count + ' 个好友互动等你' : '好友互动'
+    gameNotice.title = text
+    gameNotice.setAttribute('aria-label', text)
+  })
+  gameNotice.addEventListener('click', () => void window.pet.openGames?.())
+}
 function clearHeartFeedback() {
   clearTimeout(heartLitTimer)
   heartLitUntil = 0

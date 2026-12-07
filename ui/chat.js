@@ -31,15 +31,23 @@ const socialOpen = document.querySelector('#social-open')
 let socialVersion
 async function openSocialRecord(id) {
   const entry = selected
-  if (!entry || isGroup(entry)) return
-  const cap = await window.pet.socialCapabilities?.()
+  if (!entry) return
+  const label = conversationName(entry)
+  const games = friends?.gamesVersion === 1
+  if (isGroup(entry)) {
+    if (games && !id) window.petSocial?.openGroup(entry.conversationId, label)
+    return
+  }
+  const target = games && /^[a-f0-9]{24}$/i.test(entry.peer?.id ?? '') ? { peerId: entry.peer.id, label } : undefined
+  let cap
+  try { cap = await window.pet.socialCapabilities?.() } catch {}
   if (selected !== entry) return
   const version = cap?.ok ? cap.data?.version : undefined
-  if (version !== 1) return
-  socialVersion = version
-  const photoVersion = cap.data?.photoVersion
-  if (id) window.petSocial?.openRecord(entry.conversationId, id, conversationName(entry), photoVersion)
-  else window.petSocial?.open(entry.conversationId, conversationName(entry), photoVersion)
+  if (version !== 1 && !target) return
+  if (version === 1) socialVersion = version
+  const photoVersion = cap?.data?.photoVersion
+  if (id) window.petSocial?.openRecord(entry.conversationId, id, label, photoVersion, target)
+  else window.petSocial?.open(entry.conversationId, label, photoVersion, '', target, version === 1)
 }
 const chatStatus = document.querySelector('#chat-status')
 const composer = document.querySelector('.composer')
@@ -1004,7 +1012,7 @@ function updateView() {
   groupManage.hidden = !activeGroup
   reminderToggle.hidden = heart.hidden = activeGroup
   knock.hidden = !inChat || activeGroup || friends?.interactions !== true || !selected?.canSend
-  if (socialOpen) socialOpen.hidden = !inChat || activeGroup || socialVersion !== 1 || !selected?.canSend
+  if (socialOpen) socialOpen.hidden = !inChat || (activeGroup ? friends?.gamesVersion !== 1 : !selected?.canSend || (socialVersion !== 1 && friends?.gamesVersion !== 1))
   for (const entry of messages.values()) if (entry.receipt && entry.message.sender === 'admin' && !entry.message.confirmedAt) {
     const canConfirm = !knock.hidden && entry.message.sender === 'admin' && entry.message.conversationId === selected?.conversationId
     if (canConfirm !== !entry.receipt.hidden) renderConfirmation(entry)
@@ -1672,7 +1680,13 @@ window.pet.onProfileChanged?.(() => {
 })
 window.pet.onChatMode?.((view) => {
   viewReady = true
-  if (view === 'directory' || view === 'groups' || view === 'contacts' || view === 'heart') {
+  if (view === 'games') {
+    void setMode('directory')
+    window.petSocial?.openInbox(notice => {
+      const entry = conversations().find(row => notice.groupId ? row.conversationId === notice.groupId : row.peer?.id === notice.peerId)
+      return entry ? conversationName(entry) : undefined
+    })
+  } else if (view === 'directory' || view === 'groups' || view === 'contacts' || view === 'heart') {
     void setMode(view)
   } else {
     restoreConversation = view

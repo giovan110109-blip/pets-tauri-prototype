@@ -13,7 +13,7 @@ for (const dir of ['dist/ui', 'dist/assets/brand', 'dist/build']) mkdirSync(here
 for (const file of ['pet.css', 'pet.js', 'pet-motion-data.js', 'theme.css', 'feedback.css',
   'bubble.css', 'bubble.js', 'personal-reminders.css', 'personal-reminders.js','mcp-settings.css','mcp-settings.js','feedback-window.js','update-prompt.js','update-prompt.css', 'account.css', 'account.js', 'profile.css', 'profile.js', 'role-picker.js', 'role-picker.css', 'local-actions.js', 'local-actions.css',
   'local-actions-preview.js', 'local-actions-community.js', 'local-actions-reminders.js', 'pet-select.css', 'pet-select-chevron.svg', 'chat.css', 'chat.js', 'chat-presence.css', 'chat-presence.js',
-  'chat-mentions.js', 'pet-social.css', 'pet-social.js', 'pet-social-art.js', 'pet-visitor.css','pet-visitor.js']) {
+  'chat-mentions.js', 'pet-social.css', 'pet-social.js', 'pet-social-art.js', 'game-gomoku.js', 'game-gomoku.css', 'game-draw.js', 'game-draw.css', 'pet-visitor.css','pet-visitor.js']) {
   copyFileSync(here('../ui/' + file), here('dist/ui/' + file))
 }
 for (const file of ['spritesheet.webp', 'reminder-sprites.webp', 'reaction-sprites.webp', 'typing-sprites.webp',

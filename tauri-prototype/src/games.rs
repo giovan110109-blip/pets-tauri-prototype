@@ -1,0 +1,135 @@
+use crate::{accounts::Accounts,chat,public_catalog::asset_id};
+use reqwest::{Method,Url};
+use serde_json::{json,Value};
+use std::sync::Mutex;
+use tauri::{AppHandle,Emitter,Manager,WebviewWindow};
+
+const ROOT:&str="/api/pets/games";
+const MAX_BODY:usize=72_000;
+
+#[derive(Default)]
+pub struct Notices(Mutex<Option<(String,Value)>>);
+
+fn failed(message:&str)->Value{json!({"ok":false,"message":message})}
+fn valid_target(key:&str,id:&str)->bool{
+    match key {"peerId"=>asset_id(id),"groupId"=>chat::group_id(id).is_some()||asset_id(id),_=>false}
+}
+fn route(input:&str,body:Option<&Value>)->Option<(Method,String)>{
+    if input.len()>144 || input.chars().any(|c|c.is_control()||c.is_whitespace()) {return None;}
+    let (name,query)=input.split_once('?').map_or((input,None),|(name,query)|(name,Some(query)));
+    match (name,query,body){
+        ("draw/terms",None,None)=>Some((Method::GET,format!("{ROOT}/{name}"))),
+        ("gomoku"|"draw",Some(query),None)=>{
+            if query.contains('#'){return None;}
+            let parsed=Url::parse(&format!("http://localhost{ROOT}/{name}?{query}")).ok()?;
+            let mut parts=parsed.query_pairs();
+            let (k,id)=parts.next()?;
+            if parts.next().is_some()||!valid_target(&k,&id)||name=="gomoku"&&k!="peerId"{return None;}
+            let mut encoded=Url::parse(&format!("http://localhost{ROOT}/{name}")).ok()?;
+            encoded.query_pairs_mut().append_pair(&k,&id);
+            Some((Method::GET,format!("{}?{}",encoded.path(),encoded.query()?)))
+        },
+        ("gomoku/start"|"gomoku/move"|"draw/start"|"draw/guess"|"draw/reveal",None,Some(body))=>{
+            let fields=body.as_object()?;
+            let mut targets=["peerId","groupId"].into_iter().filter_map(|k|fields.get(k).map(|v|(k,v)));
+            let (key,id)=targets.next()?;
+            if targets.next().is_some()||!valid_target(key,id.as_str()?)||name.starts_with("gomoku")&&key!="peerId"||body.to_string().len()>MAX_BODY{return None;}
+            Some((Method::POST,format!("{ROOT}/{name}")))
+        },
+        _=>None,
+    }
+}
+#[tauri::command]
+pub async fn pet_game_request(window:WebviewWindow,path:String,body:Option<Value>)->Value{
+    if window.label()!="chat"{return failed("请从互动窗口操作。");}
+    let Some((method,path))=route(&path,body.as_ref())else{return failed("互动游戏请求无效。");};
+    let accounts=window.state::<Accounts>();
+    let Some((owner,_))=accounts.role_identity()else{return failed("请登录桌宠。");};
+    let Some(token)=accounts.role_token(&owner)else{return failed("请登录桌宠。");};
+    let response=accounts.request(method,&path,Some(&token),body,None).await;
+    if accounts.role_identity().is_none_or(|(id,_)|id!=owner)||accounts.role_token(&owner).as_deref()!=Some(token.as_str()){
+        return failed("账号已切换。");
+    }
+    match response{
+        Ok(data) if data.is_object()=>json!({"ok":true,"data":data}),
+        Ok(_)=>failed("互动游戏响应无效。"),
+        Err(e) if e.status()==404=>json!({"ok":false,"status":404,"message":e.message}),
+        Err(e)=>json!({"ok":false,"status":e.status(),"message":e.message}),
+    }
+}
+
+fn clean(input:&Value)->Vec<Value>{
+    input.as_array().into_iter().flatten().take(20).filter_map(|row|{
+        let kind=row["kind"].as_str().filter(|kind|matches!(*kind,"gomoku"|"draw"))?;
+        let id=row["gameId"].as_str().filter(|id|(16..=64).contains(&id.len())&&id.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'))?;
+        let version=row["version"].as_u64().filter(|n|*n<=9_007_199_254_740_991)?;
+        let mut notice=json!({"kind":kind,"gameId":id,"version":version});
+        if let Some(peer)=row["peerId"].as_str().filter(|id|asset_id(id)){
+            if !row["groupId"].is_null(){return None;}
+            notice["peerId"]=json!(peer);
+        }else if kind=="draw" && row["peerId"].is_null(){
+            let group=row["groupId"].as_str().filter(|id|valid_target("groupId",id))?;
+            notice["groupId"]=if group.starts_with("pet-group:"){json!(group)}else{json!(format!("pet-group:{group}"))};
+        }else{return None;}
+        Some(notice)
+    }).collect()
+}
+fn emit(app:&AppHandle,data:&Value){
+    for label in ["pet","chat"]{
+        if let Some(window)=app.get_webview_window(label){let _=window.emit("prototype-game-notices",data);}
+    }
+}
+pub fn publish(app:&AppHandle,owner:&str,input:&Value){
+    let data=json!(clean(input));
+    let state=app.state::<Notices>();
+    let changed=if let Ok(mut previous)=state.0.lock(){
+        if previous.as_ref().is_some_and(|(p_owner,p_data)|p_owner==owner&&p_data==&data){false}
+        else{*previous=Some((owner.into(),data.clone()));true}
+    }else{false};
+    if changed{emit(app,&data);}
+}
+pub fn clear(app:&AppHandle){
+    let state=app.state::<Notices>();
+    if let Ok(mut data)=state.0.lock(){*data=None;}
+    emit(app,&json!([]));
+}
+#[tauri::command]
+pub fn pet_game_notices(window:WebviewWindow)->Value{
+    if !matches!(window.label(),"pet"|"chat"){return json!([]);}
+    let Some((owner,_))=window.state::<Accounts>().role_identity()else{return json!([]);};
+    let state=window.state::<Notices>();
+    let data=state.0.lock().ok().and_then(|v|v.as_ref().filter(|(id,_)|id==&owner).map(|(_,data)|data.clone()));
+    data.unwrap_or_else(||json!([]))
+}
+#[tauri::command]
+pub fn open_pet_games(window:WebviewWindow)->Result<(),String>{
+    if window.label()!="pet"{return Err("请从桌宠打开互动。".into());}
+    chat::open_games(window.app_handle()).map_err(|e|e.to_string())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]
+    fn game_ipc_only_allows_expected_paths_and_target_scope(){
+        let id="a".repeat(24);
+        assert!(route(&format!("draw?groupId=pet-group:{id}"),None).is_some());
+        assert!(route(&format!("gomoku?peerId={id}"),None).is_some());
+        assert!(route("draw/terms",None).is_some());
+        assert!(route("draw/guess",Some(&json!({"peerId":id,"answer":"x"}))).is_some());
+        for path in [format!("gomoku?groupId={id}"),format!("draw?peerId={id}&groupId={id}"),format!("draw?peerId={id}%2f"),"../auth/session".into(),"draw/guess".into()] {
+            assert!(route(&path,None).is_none(),"{path}");
+        }
+        assert!(route("gomoku/start",Some(&json!({"groupId":id}))).is_none());
+        assert!(route("draw/start",Some(&json!({"groupId":id,"peerId":id}))).is_none());
+        assert!(route("draw/start",Some(&json!({"peerId":id,"strokes":"x".repeat(MAX_BODY)}))).is_none());
+    }
+    #[test]
+    fn notice_payload_keeps_only_game_ids_and_targets(){
+        let id="a".repeat(24);
+        let valid=json!({"kind":"draw","gameId":id,"version":1,"groupId":id,"answer":"should not arrive"});
+        let invalid=json!({"kind":"gomoku","gameId":id,"version":1,"groupId":id});
+        let notices=clean(&json!([valid,invalid]));
+        assert_eq!(json!(notices),json!([{"kind":"draw","gameId":id,"version":1,"groupId":format!("pet-group:{id}")}]));
+    }
+}

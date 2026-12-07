@@ -37,6 +37,7 @@ test('看串门 replays the received record in its private conversation, without
   Object.assign(doc,{body:element('body'),createElement:element,createElementNS:(_,tag)=>element(tag),querySelector:()=>null})
   const window = {__TAURI__:{
     core:{invoke:async (name, payload) => {
+      if (name==='pet_game_notices') return []
       calls.push([name,payload])
       return payload.op==='list'
         ? {ok:true,data:{items:[item],more:false,canInteract:true}}

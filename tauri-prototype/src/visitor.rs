@@ -86,7 +86,45 @@ fn pack(idle:&RgbaImage,right:Option<Vec<RgbaImage>>,left:Option<Vec<RgbaImage>>
         }
         if let Some(data)=encode(&candidate){return Some(data);}
     }
+    // Feature and transport compatibility: keep cells 192x208, with the same
+    // screen footprint and original frame count. Only this visit copy is simplified.
+    let original_runs = has_distinct_run(&tile);
+    for (percent, rgb_levels, alpha_levels) in [(100,15,255),(87,15,255),(75,15,31),(62,7,15)] {
+        let candidate = compact_visit_copy(&tile,percent,rgb_levels,alpha_levels);
+        if original_runs && !has_distinct_run(&candidate){continue;}
+        if let Some(data)=encode(&candidate){return Some(data);}
+    }
     None
+}
+fn compact_visit_copy(tile:&RgbaImage,percent:u32,rgb_levels:u16,alpha_levels:u16)->RgbaImage{
+    let mut result=RgbaImage::new(W*4,H*3);
+    let step=|channel:u8,levels:u16|->u8{
+        let q=(u16::from(channel)*levels+127)/255;
+        ((q*255+levels/2)/levels) as u8
+    };
+    for i in 0..12{
+        let (x,y)=((i%4)*W,(i/4)*H);
+        let mut cell=imageops::crop_imm(tile,x,y,W,H).to_image();
+        if percent<100{
+            let small=imageops::resize(&cell,W*percent/100,H*percent/100,FilterType::Triangle);
+            cell=imageops::resize(&small,W,H,FilterType::Triangle);
+        }
+        for p in cell.pixels_mut(){
+            let alpha=step(p[3],alpha_levels);
+            p[3]=alpha;
+            for channel in &mut p.0[..3]{*channel=if alpha==0{0}else{step(*channel,rgb_levels)};}
+        }
+        imageops::replace(&mut result,&cell,i64::from(x),i64::from(y));
+    }
+    result
+}
+fn has_distinct_run(tile:&RgbaImage)->bool{
+    let cell=|col:u32,row:u32|imageops::crop_imm(tile,col*W,row*H,W,H).to_image();
+    let idle=cell(0,2);
+    (0..2).all(|row|{
+        let frames=(0..4).map(|col|cell(col,row)).filter(|frame|frame!=&idle&&is_cell_visible(frame)).collect::<Vec<_>>();
+        frames.first().is_some_and(|first|frames.iter().skip(1).any(|next|next!=first))
+    })
 }
 pub fn tile(app:&AppHandle,role:&str,offer:Option<Value>)->Option<String>{
     let mut visual=app.state::<Roles>().visual(role).ok()?;
@@ -332,6 +370,30 @@ mod tests{
         assert_eq!(tile.get_pixel(171,160)[0],255);
         assert_eq!(tile.get_pixel(20,368)[0],255);
         assert_eq!(tile.get_pixel(96,616)[0],90);
+    }
+    #[test]
+    fn compact_visit_copy_keeps_frame_geometry_transparency_and_running(){
+        let idle=RgbaImage::from_fn(W,H,|x,y|if (60..120).contains(&x)&&y>50{
+            image::Rgba([221,148,43,255])
+        }else{image::Rgba([0,0,0,0])});
+        let frames:Vec<_>=(0..4).map(|i|RgbaImage::from_fn(W,H,|x,y|{
+            if (35..110).contains(&x)&&y>(20+i*12){
+                image::Rgba([(x*7+y*3) as u8,150,(y*31) as u8,255])
+            }else{image::Rgba([0,0,0,0])}
+        })).collect();
+        let mut full=RgbaImage::new(W*4,H*3);
+        for row in 0..3{for col in 0..4{
+            imageops::replace(&mut full,if row==2{&idle}else{&frames[col as usize]},i64::from(col*W),i64::from(row*H));
+        }}
+        assert!(has_distinct_run(&full));
+        for (percent,rgb,alpha) in [(100,15,255),(87,15,255),(75,15,31),(62,7,15)]{
+            let copy=compact_visit_copy(&full,percent,rgb,alpha);
+            assert_eq!(copy.dimensions(),(W*4,H*3));
+            assert!(has_distinct_run(&copy));
+            assert_eq!(copy.get_pixel(0,0)[3],0);
+            assert_eq!(copy.get_pixel(80,75)[3],255);
+        }
+        assert!(encode(&compact_visit_copy(&full,75,15,31)).is_some());
     }
     #[test]
     fn busy_visit_is_not_consumed_and_an_old_session_cannot_replay_it() {

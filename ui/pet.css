@@ -53,6 +53,8 @@ canvas:active {
   position: relative;
 }
 
+#pet-game-notice[hidden] { display: none; }
+#pet-game-notice:not([hidden]) { color: #704624; background: #fae7cc; }
 .pet-actions button:hover {
   background: #ededed;
 }

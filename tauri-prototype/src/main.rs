@@ -17,6 +17,7 @@ mod bubble;
 mod official_notice;
 mod timers;
 mod social;
+mod games;
 mod visitor;
 mod mcp_codec;
 mod mcp_local;
@@ -83,7 +84,7 @@ fn main() {
             action_preferences::action_music_setting,action_preferences::save_music_action,music_audio::active_music_action,
             action_preferences::save_friend_settings,action_preferences::reminder_action_names,
             chat::open_pet_chat,chat::chat_window,chat::chat_request,chat::initial_chat_mode,chat::send_desktop_heart,chat::chat_avatar,
-            bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,visitor::visitor_control,
+            bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,games::pet_game_request,games::pet_game_notices,games::open_pet_games,visitor::visitor_control,
             quick_settings::quick_reminders,quick_settings::save_quick_reminders,mcp_local::mcp_control,mcp_import::mcp_confirm,mcp_import::desktop_toast,updates::update_reply,music_audio::music_role_ready])
         .setup(move |app| {
             let accounts = accounts::Accounts::new(std::env::var("PETS_TAURI_API_ORIGIN").ok())
@@ -118,6 +119,7 @@ fn main() {
             app.manage(chat::View::default());
             app.manage(bubble::Bubbles::default());
             app.manage(social::Photo::default());
+            app.manage(games::Notices::default());
             app.manage(visitor::Visitor::default());
             tauri::async_runtime::spawn(visitor::run(app.handle().clone()));
             let timers_path=role_path_for_timers;

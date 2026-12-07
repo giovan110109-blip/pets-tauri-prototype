@@ -143,7 +143,7 @@ impl Cache {
     }
     pub fn remember_directory(&self,owner:&str,data:&Value){
         let clean=safe_payload(data,&["selfId","code","friendships","requests","groups","groupInvitations","legacy",
-            "interactions","friendProfiles","pushVersion","mentionsVersion","mentionAllVersion","personalReminderVersion","roleReminderVersion","conversations"]);
+            "interactions","friendProfiles","gamesVersion","pushVersion","mentionsVersion","mentionAllVersion","personalReminderVersion","roleReminderVersion","conversations"]);
         if serde_json::to_vec(&clean).is_ok_and(|bytes|bytes.len()<=1024*1024){
             self.access(owner,true,|s|{
                 if clean["legacy"]!=true {

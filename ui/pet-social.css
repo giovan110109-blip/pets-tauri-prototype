@@ -84,3 +84,8 @@
 .pet-social-filters { display: flex; flex-wrap: wrap; gap: 6px; }
 .pet-social-filters button { border-radius: 20px; }
 .pet-social-filters [aria-pressed="true"] { background: var(--pet-canvas, #f8ece2); color: var(--pet-accent, #a84029); border-color: currentColor; font-weight: 600; }
+
+.pet-social-dialog.pet-social-game-dialog { width: min(414px, calc(100vw - 14px)); }
+.pet-social-game-root, .pet-social-game-entries { min-width: 0; display: grid; gap: 7px; }
+.pet-social-game-menu { display: flex; flex-wrap: wrap; gap: 7px; }
+.pet-social-game-menu > button { flex: 1; min-width: max-content; }
