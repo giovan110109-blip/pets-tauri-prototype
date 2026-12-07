@@ -24,3 +24,12 @@ h2 { font-size: 14px; }
 .days label { display: inline-flex; align-items: center; gap: 2px; white-space: nowrap; }
 .interval { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .interval > :last-child { grid-column: 1 / -1; }
+
+.context-reminders { border: 1px solid var(--pet-line); border-radius: 10px; padding: 8px 10px; margin: 0 0 8px; }
+.context-reminders summary { font-size: 13px; font-weight: 700; cursor: pointer; }
+.context-body { display: grid; gap: 6px; padding-top: 7px; }
+.context-body > p { margin: 0; }
+.context-body > label { display:flex; align-items:center; gap:8px; }
+.context-body input[type="time"] { max-width: 130px; }
+.context-actions { flex-wrap: wrap; }
+#context-status:empty { display: none; }

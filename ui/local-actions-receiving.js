@@ -3,7 +3,7 @@
 function createReceivingActions({$, api, getRole, builtIns, getCached, isBlocked, message}) {
   const panel = $('receiving-actions'), open = $('open-receiving'), list = $('receiving-list')
   const note = $('receiving-note')
-  const events = [['text','收到消息','lookAround','四处看看'], ['knock','收到敲敲','lookAround','四处看看'], ['heart','收到爱心','shy','害羞']]
+  const events = [['text','收到消息','lookAround','四处看看'], ['knock','收到敲敲','lookAround','四处看看'], ['heart','收到爱心','shy','害羞'], ['interaction','收到互动','wave','挥手']]
   let revision = 0, choices = {}, busy = false, loaded = false
   const isOpen = () => !panel.hidden
   const keyOf = choice => choice ? choice.source + ':' + choice.id : ''

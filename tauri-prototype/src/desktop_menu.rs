@@ -90,6 +90,9 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
         )?;
         root.append(&accounts)?;
         root.append(&item("timers", "我的定时提醒…")?)?;
+        if let Some(quiet)=timers::quiet_tonight(app){
+            root.append(&item("quiet-tonight",if quiet { "恢复今晚提醒" } else { "今晚别提醒" })?)?;
+        }
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         root.append(&item("mcp-settings", "本机 MCP…")?)?;
     } else {
@@ -223,6 +226,10 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
         "roles" => roles::open(&app)?,
         "actions" => action_assets::open(&app, active(&app).1)?,
         "timers" => timers::open(&app)?,
+        "quiet-tonight" => {
+            if let Err(message)=timers::toggle_quiet_tonight(&app) { mcp_import::toast(&app,&message,"warning"); }
+            refresh(&app);
+        }
         "mcp-settings" => mcp_local::open(&app)?,
         "logout" => {
             if let Some(profile) = app.get_webview_window("profile") {

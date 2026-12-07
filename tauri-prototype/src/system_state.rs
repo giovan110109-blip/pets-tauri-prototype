@@ -28,6 +28,10 @@ pub fn desktop_system_state(window: WebviewWindow) -> State {
     *window.state::<Desktop>().0.lock().unwrap()
 }
 
+pub(crate) fn is_asleep(app: &tauri::AppHandle) -> bool {
+    app.state::<Desktop>().0.lock().map(|state|state.asleep).unwrap_or(true)
+}
+
 fn low_battery(percent: Option<u8>, external_power: bool, previously_low: bool) -> bool {
     !external_power && percent.is_some_and(|n| n <= if previously_low { 23 } else { 20 })
 }

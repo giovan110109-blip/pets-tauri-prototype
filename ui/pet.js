@@ -621,10 +621,20 @@ window.pet.onIncomingText?.(async (attempt, _id, kind) => {
     return
   }
   const revision = roleGeneration
-  const selected = window.pet.incomingAction ? await prepareIncomingChoice(kind === 'knock' ? 'knock' : 'text') : undefined
+  const selected = window.pet.incomingAction ? await prepareIncomingChoice(kind === 'interaction' ? 'interaction' : kind === 'knock' ? 'knock' : 'text') : undefined
   if (revision !== roleGeneration || !incomingStillPending(attempt) ||
       !canPlayIncomingAction() || (kind !== 'text' && isTyping)) {
     window.pet.incomingActionResult(attempt, false)
+    return
+  }
+  if (kind === 'interaction') {
+    // Keep the ordinary chat reminder but no additional desktop text.
+    const fallback = ['wave','lookAround'].find(name => incomingBuiltInSheet(name)?.naturalWidth)
+    if (selected || fallback) {
+      holdMusicResume()
+      if (!tryIncomingChoice(selected)) play(fallback, true, true, true)
+    }
+    window.pet.incomingActionResult(attempt, true)
     return
   }
   clearIncomingText()
@@ -648,6 +658,11 @@ window.pet.onIncomingText?.(async (attempt, _id, kind) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
+window.pet.onContextGreeting?.(() => {
+  if (!isVisible || dragMotion || isReminderMotion || isMusicActive || currentMotion !== 'idle') return
+  if (role?.motions?.lookAround) play('lookAround', true)
+  else play('wave', true)
+})
 window.pet.onMotion((name, reminder) => {
   if (reminder) {
     if (isVisible && !dragMotion) play(name, true, true, true)

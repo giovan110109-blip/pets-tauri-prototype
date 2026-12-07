@@ -91,7 +91,6 @@
 .pet-social-game-menu { display: flex; flex-wrap: wrap; gap: 7px; }
 .pet-social-game-menu > button { flex: 1; min-width: max-content; }
 
-.pet-social-dialog > [data-desktop-resize] { position: absolute; right: 4px; bottom: 4px; }
 @media (min-width: 480px) {
   .pet-social-dialog { width: min(620px, calc(100vw - 24px)); }
   .pet-social-dialog.pet-social-game-dialog { width: min(680px, calc(100vw - 24px)); }

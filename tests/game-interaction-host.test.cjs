@@ -8,7 +8,7 @@ const { spawnSync } = require('node:child_process')
 const chrome=process.env.PET_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 test('real interaction dialog opens both games for friends, Draw only for groups and the correct inbox destination', {skip:!fs.existsSync(chrome)}, () => {
   const dir=fs.mkdtempSync(join(tmpdir(),'pets-game-host-'))
-  const names=['theme.css','chat.css','pet-social.css','game-gomoku.css','game-draw.css','game-gomoku.js','game-draw.js','pet-social.js']
+  const names=['theme.css','chat.css','pet-social.css','desktop-popup-resize.css','game-gomoku.css','game-draw.css','game-gomoku.js','game-draw.js','pet-social.js']
   try{
     for(const name of names)fs.copyFileSync(join(__dirname,'../ui',name),join(dir,name))
     const html=join(dir,'test.html')

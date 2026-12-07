@@ -27,6 +27,22 @@
         <p>仅当前账号、这台电脑生效。不上传，也不会提醒别人。</p>
         <button id="add" type="button" class="pet-button" data-tone="primary" disabled>新增提醒</button>
       </div>
+      <details id="context-reminders" class="context-reminders" hidden>
+        <summary>看情况提醒</summary>
+        <div class="context-body">
+          <p class="muted">只看最近是否在用电脑。锁屏、休眠或离开时不弹；夜里最多两次。</p>
+          <label><input id="context-day" type="checkbox"> 白天久坐时提醒</label>
+          <label><input id="context-welcome" type="checkbox"> 回来时打个招呼（不弹窗）</label>
+          <label><input id="context-evening" type="checkbox"> 夜间休息和收尾</label>
+          <label class="context-time">收尾时间 <input id="context-wind" class="pet-field" type="time" value="23:30"></label>
+          <small class="muted">22:30 至次日 06:29，可在桌宠右键菜单选「今晚别提醒」。</small>
+          <div class="row context-actions">
+            <button id="context-save" type="button" class="pet-button" data-tone="outline">保存设置</button>
+            <button id="context-focus" type="button" class="pet-button" data-tone="soft">开始 25 分钟专注</button>
+          </div>
+          <p id="context-status" class="muted" role="status"></p>
+        </div>
+      </details>
       <p id="empty" class="muted" hidden>还没有定时提醒，可以新增一条。</p>
       <ul id="rules" aria-label="定时提醒列表"></ul>
       <button id="retry" type="button" class="pet-button" data-tone="outline" hidden>重新读取</button>

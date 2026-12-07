@@ -59,6 +59,7 @@ pub fn position(app: &AppHandle, popup: &WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn show(app: &AppHandle, popup: &WebviewWindow) -> tauri::Result<()> {
+    crate::desktop_appearance::restore_popup(popup);
     // A disappearing monitor should not prevent an otherwise usable window from opening.
     if let Err(error) = position(app, popup) {
         eprintln!("prototype popup position: {error}");

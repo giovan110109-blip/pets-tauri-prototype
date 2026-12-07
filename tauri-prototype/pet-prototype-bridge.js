@@ -17,7 +17,7 @@
   }
   const incoming = new Map()
   let queue = [], attempt, sequence = 0, nextText = 0, nextKnock = 0, retry, messageNotice
-  const priority = { heart: 0, confirmation: 1, knock: 2, text: 2 }
+  const priority = { heart: 0, confirmation: 1, knock: 2, text: 2, interaction: 2 }
   const clearEffects = () => {
     clearTimeout(retry)
     queue = []
@@ -30,13 +30,13 @@
     const now = Date.now()
     queue = queue.filter(item => item.until > now)
     if (attempt || !queue.length) return
-    const eligibleAt = item => item.kind === 'text' ? nextText : item.kind === 'knock' ? nextKnock : now
+    const eligibleAt = item => ['text','interaction'].includes(item.kind) ? nextText : item.kind === 'knock' ? nextKnock : now
     const item = queue.find(item => now >= eligibleAt(item))
     if (!item) {
       retry = setTimeout(tryEffect, Math.max(20,Math.min(...queue.map(eligibleAt))-now))
       return
     }
-    const callback = incoming.get(item.kind === 'knock' ? 'text' : item.kind)
+    const callback = incoming.get(['knock','interaction'].includes(item.kind) ? 'text' : item.kind)
     if (!callback) return
     const serial = ++sequence
     attempt = {serial,item}
@@ -52,7 +52,7 @@
           !Number.isSafeInteger(item.ttlMs) || item.ttlMs <= 0 || item.ttlMs > 120000) continue
       hasMessage ||= item.kind === 'text'
       if (item.kind === 'confirmation' && (attempt || queue.some(other => other.kind === 'heart' || other.kind === 'confirmation'))) continue
-      if (['text','knock'].includes(item.kind) && queue.some(other => other.kind === item.kind)) continue
+      if (['text','knock','interaction'].includes(item.kind) && queue.some(other => other.kind === item.kind)) continue
       if (!queue.some(other => other.kind === item.kind && other.id === item.id)) {
         queue.push({...item,until:now+item.ttlMs})
       }
@@ -62,6 +62,7 @@
     tryEffect()
   })
   window.pet = {
+    onContextGreeting: callback => subscribe('prototype-context-greeting', callback),
     onMotion(callback) {
       motion = callback
       subscribe('prototype-motion', callback)
@@ -148,7 +149,7 @@
       const {item} = attempt
       attempt = undefined
       if (started || item.kind === 'confirmation') queue = queue.filter(other => other !== item)
-      if (started && item.kind === 'text') nextText = Date.now()+1600
+      if (started && ['text','interaction'].includes(item.kind)) nextText = Date.now()+1600
       if (started && item.kind === 'knock') nextKnock = Date.now()+8000
       retry = setTimeout(tryEffect,started ? 1600 : 250)
     },

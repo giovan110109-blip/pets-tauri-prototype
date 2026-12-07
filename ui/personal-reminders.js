@@ -8,6 +8,43 @@ const motionNames = { wave: '挥手', water: '喝水', stretch: '伸懒腰', 'lo
   lunch: '吃饭', 'end-of-day': '下班', missYou: '想你', loveYou: '比心', hug: '拥抱', cheer: '加油',
   shy: '害羞', think: '思考', jump: '跳跃', lookAround: '看一看', typing: '打字' }
 let rules = [], actionChoices = [], baseMotions = [], limit = 0, edited, editorKey, focusId, busy = false
+const contextPanel = $('context-reminders')
+let contextUntil = null, contextBusy = false
+function focusButton() {
+  const active = Number.isFinite(contextUntil) && contextUntil > Date.now()
+  $('context-focus').textContent = active ? '结束专注 · 剩 ' + Math.ceil((contextUntil - Date.now())/60000) + ' 分钟' : '开始 25 分钟专注'
+  $('context-save').disabled = $('context-focus').disabled = contextBusy
+}
+function showContext(answer) {
+  if (!contextPanel || answer.contextSupported !== true || !answer.context) return
+  contextPanel.hidden = false
+  $('context-day').checked = answer.context.daytime
+  $('context-evening').checked = answer.context.evening
+  $('context-welcome').checked = answer.context.welcome
+  $('context-wind').value = answer.context.windDown
+  contextUntil = answer.focusUntil ?? null
+  focusButton()
+}
+async function contextCommand(save) {
+  if (contextBusy) return
+  contextBusy = true
+  focusButton()
+  try {
+    const value = save ? await window.pet.saveContextReminders({
+      daytime: $('context-day').checked, evening: $('context-evening').checked,
+      welcome: $('context-welcome').checked, windDown: $('context-wind').value,
+    }) : await window.pet.setContextFocus(!(contextUntil > Date.now()))
+    if (!value?.ok) throw new Error(value?.message || '操作没有保存。')
+    if (!save) contextUntil = value.focusUntil ?? null
+    $('context-status').textContent = save ? '已保存到本机。' : (contextUntil ? '开始专注。到时间再提醒你。' : '已结束专注。')
+  } catch (error) { $('context-status').textContent = error.message }
+  finally { contextBusy = false; focusButton() }
+}
+if (contextPanel) {
+  $('context-save').addEventListener('click',()=>void contextCommand(true))
+  $('context-focus').addEventListener('click',()=>void contextCommand(false))
+  setInterval(()=>{ if (!contextPanel.hidden && contextUntil) focusButton() },1000)
+}
 const timeShape = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 
 function say(text = '', error = false) {
@@ -75,6 +112,7 @@ async function read() {
     retry.hidden = true
     baseMotions = answer.motions
     actionChoices = answer.actions || []
+    showContext(answer)
     say()
   } catch (error) {
     retry.hidden = false

@@ -69,3 +69,9 @@ button:focus-visible {
 #confirm-reminder:disabled { opacity: .65; cursor: wait; }
 #confirm-reminder:not([hidden]) + #dismiss-reminder { background: transparent; color: #5c4a43; padding-inline: 5px; }
 #receipt-status { font-size: 11px; color: #a52f31; }
+
+body[data-popup-manual-size] { height: 100dvh; }
+body[data-popup-manual-size] .bubble {
+  height: 100%; min-height: 0; grid-template-rows: auto minmax(0,1fr) auto;
+}
+body[data-popup-manual-size] .bubble > p#body { max-height: none; }

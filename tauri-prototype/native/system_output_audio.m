@@ -1,4 +1,5 @@
 #import <CoreAudio/CoreAudio.h>
+#import <AudioToolbox/AudioHardwareService.h>
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
 #import <Foundation/Foundation.h>
@@ -39,13 +40,26 @@ int pets_system_audio_output_muted(uint32_t device) {
     };
     UInt32 muted = 0;
     UInt32 size = sizeof(muted);
-    AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &muted);
-    if (muted) return 1;
-    address.mSelector = kAudioDevicePropertyVolumeScalar;
-    Float32 volume = 1;
-    size = sizeof(volume);
-    AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &volume);
-    return volume == 0;
+    if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &muted) == noErr && muted) return 1;
+
+    // An unsupported main-channel scalar may overwrite the buffer with 0
+    // even though HAL returns an error. Bluetooth devices can expose volume
+    // only per channel; their virtual main volume still represents the mix.
+    const AudioObjectPropertySelector selectors[] = {
+        kAudioDevicePropertyVolumeScalar,
+        kAudioHardwareServiceDeviceProperty_VirtualMainVolume
+    };
+    for (size_t i = 0; i < sizeof(selectors) / sizeof(selectors[0]); ++i) {
+        address.mSelector = selectors[i];
+        Float32 volume = 1.0f;
+        size = sizeof(volume);
+        if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &volume) == noErr &&
+            size == sizeof(volume) && isfinite(volume) && volume >= 0.0f) {
+            return volume == 0.0f;
+        }
+    }
+    // Unknown volume is not mute. The actual system-output peak still gates animation.
+    return 0;
 }
 
 // Some Bluetooth output streams produce no input through a stream-bound tap.

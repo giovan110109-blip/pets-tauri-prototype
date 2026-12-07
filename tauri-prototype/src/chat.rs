@@ -240,7 +240,6 @@ fn open_view(app:&AppHandle,view:&'static str)->tauri::Result<()>{
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost"))) &&
             url.port().is_none() && url.username().is_empty() && url.password().is_none() && url.path()=="/ui/chat.html")
         .build()?;
-    crate::desktop_appearance::fit_chat(&window);
     crate::placement::show(app,&window)
 }
 

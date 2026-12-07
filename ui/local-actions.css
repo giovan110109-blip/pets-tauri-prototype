@@ -191,15 +191,15 @@ canvas { max-height:99px; }
 
 /* Stay inside the action library; do not layer another window over the pet. */
 .receiving-open > :is(.toolbar,.action-search,.segments,.action-workspace,.action-footer,#status) { display:none; }
-#receiving-actions { flex:1; min-height:0; overflow:auto; padding:12px; overscroll-behavior:contain; }
+#receiving-actions { flex:1; min-height:0; overflow:auto; padding:12px 14px; overscroll-behavior:contain; }
 .receiving-header { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:10px; }
 #receiving-role { overflow-wrap:anywhere; }
 #receiving-list { display:grid; gap:8px; }
-.receiving-row { display:grid; gap:5px; padding:8px; min-width:0; border:1px solid var(--line); border-radius:10px; }
-.receiving-row label { font-weight:700; }
+.receiving-row { display:grid; gap:4px; padding:7px 9px; min-width:0; border:1px solid var(--line); border-radius:10px; }
+.receiving-row label { padding-inline-start:2px; font-size:12px; font-weight:650; }
 .receiving-controls { display:grid; grid-template-columns:minmax(0,1fr) auto auto; gap:5px; }
-.receiving-controls select { width:100%; min-width:0; text-overflow:ellipsis; }
-.receiving-controls button, .receiving-header button { white-space:nowrap; padding-inline:7px; }
+.receiving-controls select { width:100%; min-width:0; min-height:31px; padding-inline-start:14px; font-size:12px; line-height:1.35; text-overflow:ellipsis; }
+.receiving-controls button, .receiving-header button { min-height:31px; white-space:nowrap; padding-inline:8px; font-size:12px; }
 #receiving-note:not(:empty) { margin-top:8px; overflow-wrap:anywhere; }
 #open-receiving { white-space:nowrap; }
 @media (max-width:340px) { .action-footer { padding-inline:7px; gap:3px; } .action-footer button { padding-inline:5px; } }

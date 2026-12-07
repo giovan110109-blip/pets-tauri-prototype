@@ -1,0 +1,25 @@
+/* Corners belong to the hit area, not the dialog artwork. */
+button[data-desktop-resize] {
+  --grip-inset: 4px;
+  appearance: none; position: fixed; z-index: 12; box-sizing: border-box;
+  width: 14px; height: 14px; min-width: 0; min-height: 0; margin: 0; padding: 0;
+  border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  touch-action: none; -webkit-app-region: no-drag; app-region: no-drag;
+}
+button[data-desktop-resize]:hover, button[data-desktop-resize]:active { background: transparent; box-shadow: none; }
+button:is([data-desktop-resize="nw"], [data-desktop-resize="ne"]) { top: var(--grip-inset); }
+button:is([data-desktop-resize="sw"], [data-desktop-resize="se"]) { bottom: var(--grip-inset); }
+button:is([data-desktop-resize="nw"], [data-desktop-resize="sw"]) { left: var(--grip-inset); }
+button:is([data-desktop-resize="ne"], [data-desktop-resize="se"]) { right: var(--grip-inset); }
+button:is([data-desktop-resize="nw"], [data-desktop-resize="se"]) { cursor: nwse-resize; }
+button:is([data-desktop-resize="ne"], [data-desktop-resize="sw"]) { cursor: nesw-resize; }
+dialog > button[data-desktop-resize] { position: absolute; --grip-inset: 0px; }
+body:has(dialog[open], wa-dialog[open]) > button[data-desktop-resize] { display: none; }
+dialog[data-interaction-resized] {
+  box-sizing: border-box;
+  width: min(var(--interaction-resize-width), calc(100vw - 14px));
+  max-width: calc(100vw - 14px);
+  height: min(var(--interaction-resize-height), calc(100vh - 28px));
+  max-height: calc(100vh - 28px);
+}
+dialog[data-interaction-resized] .pet-social-body { flex: 1 1 auto; }

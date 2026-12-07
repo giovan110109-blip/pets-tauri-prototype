@@ -91,6 +91,7 @@ struct Control {
     failed: Option<Selection>,
     running: Option<Job>,
     signal_revision: u64,
+    playing: bool,
 }
 impl Control {
     fn desired(&self)->Option<&Selection>{
@@ -141,7 +142,12 @@ pub fn active_music_action(window:WebviewWindow,role_id:String)->Option<Value> {
     crate::action_preferences::music_visual(app,&selection.owner,&role_id,&selection.action).ok()
 }
 
+pub(crate) fn playing(app: &AppHandle) -> bool {
+    app.state::<MusicAudio>().state.lock().map(|state|state.playing).unwrap_or(false)
+}
+
 fn signal(app: &AppHandle, state: &mut Control, role: &str, active: bool, immediate: bool) {
+    state.playing = active;
     state.signal_revision += 1;
     if let Some(window) = app.get_webview_window("pet") {
         let _ = window.emit("prototype-music-audio", json!({

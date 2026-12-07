@@ -79,3 +79,16 @@ test('a delayed art lookup cannot accept an event after a role switch or during 
     assert.deepEqual(f.acks,[[1,false]])
   }
 })
+test('a game reminder uses its own configured action and does not add a desktop text tip', async () => {
+  const f=fixture()
+  f.settings.interaction={builtIn:true,id:'cheer',roleId:'dong'}
+  await f.ctx.receiveText(8,'game-1','interaction')
+  assert.deepEqual(f.requests,[['dong','interaction']])
+  assert.deepEqual(f.output,[['builtIn','cheer',true,true,true]])
+  assert.deepEqual(f.acks,[[8,true]])
+  assert.equal(f.text.hidden,true)
+  f.settings.interaction=undefined
+  await f.ctx.receiveText(9,'game-2','interaction')
+  assert.deepEqual(f.output.at(-1),['builtIn','wave',true,true,true])
+  assert.equal(f.text.hidden,true)
+})

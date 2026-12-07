@@ -70,11 +70,16 @@ fn build(app: &AppHandle, label: &str, path: &str, title: &str, width: f64, heig
 pub fn account_window(window: WebviewWindow, action: &str) -> Result<(), String> {
     let label = window.label();
     let err = || "当前窗口无法执行此操作。".to_owned();
+    let mode_size = |h| {
+        if let Some((width,height)) = crate::desktop_appearance::preferred_popup_size(&window) {
+            window.set_size(LogicalSize::new(width,height))
+        } else { window.set_size(LogicalSize::new(382.,h)) }
+    };
     let res = match (label, action) {
         ("account" | "profile", "close") => window.close(),
         ("account" | "profile", "drag") => window.start_dragging(),
-        ("account", "register") => window.set_size(LogicalSize::new(382., 458.)).and_then(|_|crate::placement::position(window.app_handle(),&window)),
-        ("account", "login") => window.set_size(LogicalSize::new(382., 326.)).and_then(|_|crate::placement::position(window.app_handle(),&window)),
+        ("account", "register") => mode_size(458.).and_then(|_|crate::placement::position(window.app_handle(),&window)),
+        ("account", "login") => mode_size(326.).and_then(|_|crate::placement::position(window.app_handle(),&window)),
         _ => return Err(err()),
     };
     res.map_err(|_| err())

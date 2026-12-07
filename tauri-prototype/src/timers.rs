@@ -1,10 +1,11 @@
 use crate::{accounts::Accounts,action_assets,action_preferences::LocalPreferences,bubble,public_catalog::asset_id,role_cache,roles::Roles};
+use crate::context_reminders::{self as context, Cue};
 use chrono::{DateTime,Datelike,Local,TimeZone,Timelike,Utc};
 use serde::{Deserialize,Serialize};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::PathBuf,sync::Mutex,time::Duration};
-use tauri::{AppHandle,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
+use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
 const MIN:i64=60_000;
 const CATCH:i64=15*MIN;
 const WEEK:i64=7*24*60*MIN;
@@ -92,9 +93,13 @@ fn activity_time(id:&str,day:&str,weekday:u8,minute:i64)->bool{
 }
 
 #[derive(Clone,Serialize,Deserialize)]
-struct State{rules:Vec<Rule>,shown:BTreeMap<String,i64>,effective:i64}
+struct State{
+    rules:Vec<Rule>,shown:BTreeMap<String,i64>,effective:i64,
+    #[serde(default)] context:context::Settings,
+    #[serde(default)] context_history:context::History,
+}
 impl Default for State{
-    fn default()->Self{Self{rules:starter(),shown:BTreeMap::new(),effective:0}}
+    fn default()->Self{Self{rules:starter(),shown:BTreeMap::new(),effective:0,context:context::Settings::default(),context_history:context::History::default()}}
 }
 #[derive(Clone)]
 struct Due{rule:Rule,key:String,at:i64,expires:i64}
@@ -112,7 +117,8 @@ fn due<T:TimeZone>(state:&State,tz:&T,now:i64,last:i64)->Vec<Due>{
         let clock=format!("{:02}:{:02}",date.hour(),date.minute());
         for rule in state.rules.iter().filter(|r|r.enabled) {
             let matches=match &rule.schedule{
-                Schedule::Default=>activity_time(&rule.id,&day,weekday,min),
+                Schedule::Default=>!(cfg!(any(target_os="macos",target_os="windows"))&&rule.id=="stretch"&&state.context.daytime)
+                    &&activity_time(&rule.id,&day,weekday,min),
                 Schedule::Fixed{days,times}=>days.contains(&weekday)&&times.contains(&clock),
                 Schedule::Interval{days,start,end,every}=>days.contains(&weekday)&&clock>=*start&&clock<=*end&&
                     time(start).is_some_and(|from|(min-from)%every==0),
@@ -135,9 +141,11 @@ fn due<T:TimeZone>(state:&State,tz:&T,now:i64,last:i64)->Vec<Due>{
     }
     all.sort_by_key(|r|r.at);all
 }
-pub struct Timers{root:Option<PathBuf>,lock:Mutex<BTreeMap<String,State>>}
+pub struct Timers{root:Option<PathBuf>,lock:Mutex<BTreeMap<String,State>>,
+    context:Mutex<(String,context::Runtime)>,
+}
 impl Timers{
-    pub fn new(root:Option<PathBuf>)->Self{Self{root,lock:Mutex::default()}}
+    pub fn new(root:Option<PathBuf>)->Self{Self{root,lock:Mutex::default(),context:Mutex::default()}}
     fn path(&self,owner:&str)->Option<PathBuf>{
         let hash=Sha256::digest(owner).iter().map(|byte|format!("{byte:02x}")).collect::<String>();
         self.root.as_ref().map(|dir|dir.join(format!("{hash}.json")))
@@ -182,6 +190,43 @@ impl Timers{
         state.rules=rules.clone();state.effective=Utc::now().timestamp_millis();
         self.persist(owner,state,&mut lock)?;Ok(rules)
     }
+    fn save_context(&self,owner:&str,value:Value)->Result<(),String>{
+        let prefs:context::Settings=serde_json::from_value(value).map_err(|_|"提醒设置无效。")?;
+        if prefs.wind_down_minutes().is_none(){return Err("收尾时间请选择 22:30 到次日 06:29。".into());}
+        let mut store=self.lock.lock().unwrap();
+        let mut state=self.load(owner,&mut store)?;
+        if state.context!=prefs {
+            state.context=prefs;
+            self.persist(owner,state,&mut store)?;
+        }
+        Ok(())
+    }
+    fn focus_until(&self,owner:&str)->Option<i64>{
+        let state=self.context.lock().unwrap();
+        (state.0==owner).then_some(state.1.focus_until).flatten()
+    }
+    fn focus(&self,owner:&str,until:Option<i64>){
+        let mut state=self.context.lock().unwrap();
+        if state.0!=owner { *state=(owner.into(),context::Runtime::default()); }
+        state.1.focus_until=until;
+    }
+    fn smart(&self,owner:&str,input:context::Input)->Option<Cue>{
+        let mut state=self.lock.lock().ok()?;
+        let mut user=self.load(owner,&mut state).ok()?;
+        let mut runtime=self.context.lock().ok()?;
+        if runtime.0!=owner { *runtime=(owner.into(),context::Runtime::default()); }
+        let cue=runtime.1.step(&user.context,&mut user.context_history,input)?;
+        if cue.content().is_some() && cue != Cue::FocusEnd {
+            self.persist(owner,user,&mut state).ok()?;
+        }
+        Some(cue)
+    }
+    fn toggle_quiet(&self,owner:&str,night:i32)->Result<(),String>{
+        let mut store=self.lock.lock().unwrap();
+        let mut state=self.load(owner,&mut store)?;
+        state.context_history.quiet_night=if state.context_history.quiet_night==Some(night){None}else{Some(night)};
+        self.persist(owner,state,&mut store)
+    }
     fn claim<T:TimeZone>(&self,owner:&str,tz:&T,now:i64,last:i64,still_current:impl Fn()->bool)->Result<Vec<Due>,String>{
         let mut lock=self.lock.lock().unwrap();
         let mut state=self.load(owner,&mut lock)?;
@@ -199,6 +244,42 @@ fn session(app:&AppHandle)->Option<(String,String,String)>{
     let role=app.state::<Roles>().active(Some((&owner,hint.as_deref())));
     Some((owner,token,role))
 }
+pub fn quiet_tonight(app:&AppHandle)->Option<bool>{
+    let (owner,_,_)=session(app)?;
+    let (night,_)=context::night_clock(&Local::now());
+    let timers=app.state::<Timers>();
+    let mut store=timers.lock.lock().ok()?;
+    let state=timers.load(&owner,&mut store).ok()?;
+    Some(state.context_history.quiet_night==Some(night))
+}
+pub fn toggle_quiet_tonight(app:&AppHandle)->Result<(),String>{
+    let (owner,_,_)=session(app).ok_or("请先登录桌宠。")?;
+    let (night,_)=context::night_clock(&Local::now());
+    app.state::<Timers>().toggle_quiet(&owner,night)
+}
+pub(crate) fn context_present(app:&AppHandle)->Option<u64>{
+    if crate::system_state::is_asleep(app) || !app.get_webview_window("pet").is_some_and(|p|p.is_visible().unwrap_or(false)) {
+        return None;
+    }
+    context::idle_seconds()
+}
+fn contextual(app:&AppHandle,timers:&Timers,owner:&str,token:&str,now:i64,fixed_due:bool){
+    let local=Local::now();
+    let (night,minute)=context::night_clock(&local);
+    let occupied=fixed_due || crate::music_audio::playing(app)
+        || app.get_webview_window("bubble").is_some_and(|p|p.is_visible().unwrap_or(false))
+        || app.get_webview_window("visitor").is_some()
+        || app.get_webview_window("mcp-confirm").is_some()
+        || app.get_webview_window("update-prompt").is_some_and(|w|w.is_visible().unwrap_or(false));
+    let Some(cue)=timers.smart(owner,context::Input{at:now,night,minute,idle_seconds:context_present(app),occupied})else{return;};
+    if !session(app).is_some_and(|v|v.0==owner&&v.1==token){return;}
+    if let Some((title,body,motion))=cue.content(){
+        bubble::local(app,token,format!("context/{now}"),title.into(),body.into(),local.format("%H:%M").to_string(),
+            Some(motion.into()),None,Duration::from_secs(8));
+    }else if let Some(pet)=app.get_webview_window("pet"){
+        let _=pet.emit("prototype-context-greeting",());
+    }
+}
 pub async fn run(app:AppHandle){
     let timers=app.state::<Timers>();
     let mut last=Utc::now().timestamp_millis();
@@ -207,7 +288,9 @@ pub async fn run(app:AppHandle){
         let now=Utc::now().timestamp_millis();
         if let Some((owner,token,_))=session(&app){
             let end=if former.as_deref()==Some(&token){last}else{now};
+            let mut fixed_due=false;
             if let Ok(rows)=timers.claim(&owner,&Local,now,end,||session(&app).is_some_and(|v|v.0==owner&&v.1==token)){
+                fixed_due=!rows.is_empty();
                 for item in rows {
                     if !session(&app).is_some_and(|v|v.0==owner&&v.1==token){break;}
                     let expires=Duration::from_millis(item.expires.saturating_sub(now).max(1) as u64);
@@ -217,8 +300,9 @@ pub async fn run(app:AppHandle){
                 }
                 last=now;
             }
+            contextual(&app,&timers,&owner,&token,now,fixed_due);
             former=Some(token);
-        }else{former=None;last=now;}
+        }else{former=None;last=now;*timers.context.lock().unwrap()=Default::default();}
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
@@ -249,10 +333,22 @@ pub async fn timers_control(win:WebviewWindow,action:String,rules:Option<Value>)
             let mut lock=timers.lock.lock().unwrap();
             match timers.load(&owner,&mut lock){
                 Ok(data)=>json!({"ok":true,"rules":data.rules,"limit":MAX,"motions":MOTIONS,
+                    "context":data.context,"focusUntil":timers.focus_until(&owner),
+                    "contextSupported":cfg!(any(target_os="macos",target_os="windows")),
                     "actions":assets.timer_choices(&owner,&role,|id|prefs.for_timer(&owner,&role,id))}),
                 Err(err)=>failure(&err)
             }
         },
+        "context-save"=>match timers.save_context(&owner,rules.unwrap_or(Value::Null)){
+            Ok(())=>json!({"ok":true}),
+            Err(err)=>failure(&err),
+        },
+        "focus-start"=>{
+            if !cfg!(any(target_os="macos",target_os="windows")){return failure("当前系统不支持使用状态提醒。");}
+            let until=Utc::now().timestamp_millis()+25*MIN;
+            timers.focus(&owner,Some(until));json!({"ok":true,"focusUntil":until})
+        },
+        "focus-stop"=>{timers.focus(&owner,None);json!({"ok":true,"focusUntil":Value::Null})},
         "save"=>match timers.save(&owner,rules.unwrap_or(Value::Null),allowed){
             Ok(rules)=>{
                 bubble::clear_pending_local(win.app_handle());

@@ -142,12 +142,14 @@
   note.setAttribute('role', 'status')
   const content = el('div', 'pet-social-content')
   body.append(note, content)
-  const resize = el('button')
-  resize.type = 'button'
-  resize.dataset.desktopResize = ''
-  resize.title = '拖动调整互动窗口大小'
-  resize.setAttribute('aria-label', resize.title)
-  dialog.append(header, body, resize)
+  dialog.append(header, body)
+  for (const [edge, name] of [['nw','左上'],['ne','右上'],['sw','左下'],['se','右下']]) {
+    const grip = el('button')
+    grip.type = 'button'
+    grip.dataset.desktopResize = edge
+    grip.setAttribute('aria-label', name + '角调整互动窗口大小')
+    dialog.append(grip)
+  }
   document.body.append(dialog)
   dialog.addEventListener('close', () => {
     if (dialog.open) return

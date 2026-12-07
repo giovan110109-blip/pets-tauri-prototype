@@ -33,7 +33,7 @@ fn read(row:&Value,server:i64,floor:Option<i64>,now:Instant)->Option<Notice>{
     }else if !text.is_empty(){format!("{title} 提醒你：{text}")}else{return None;};
     let has_ref=!knock&&preset.is_none()&&!row["reminderId"].is_null();
     let reference=has_ref.then(||row["reminderAction"].clone()).filter(|reference|reference.is_object());
-    let motion=if knock{None} else if has_ref{None}else{
+    let motion=if knock||row["gameNotice"]==true{None} else if has_ref{None}else{
         Some(row["preset"].as_str().filter(|p|preset.is_some()&&MOTIONS.contains(p)).unwrap_or("wave").into())
     };
     Some(Notice{id:id.into(),conversation:if knock{None}else{conversation.map(str::to_owned)},title,body,motion,reference,
@@ -117,8 +117,11 @@ fn place(bubble:&WebviewWindow, pet:&WebviewWindow,height:Option<u32>)->tauri::R
     let pos=pet.outer_position()?;
     let size=pet.outer_size()?;
     let old=bubble.outer_size()?;
-    let w=((290.*scale).round() as u32).min(area.size.width);
-    let h=height.map(|css|(css.clamp(72,270) as f64*scale).round() as u32).unwrap_or(old.height).min(area.size.height);
+    let custom = crate::desktop_appearance::preferred_popup_size(bubble);
+    let w=((custom.map_or(290.,|size|size.0)*scale).round() as u32).min(area.size.width);
+    let h=custom.map(|size|(size.1*scale).round() as u32)
+        .or_else(||height.map(|css|(css.clamp(72,270) as f64*scale).round() as u32))
+        .unwrap_or(old.height).min(area.size.height);
     let above=pos.y-h as i32-4;
     let x=(pos.x+size.width as i32/2-w as i32/2).clamp(area.position.x,area.position.x+(area.size.width-w) as i32);
     let y=(if above>=area.position.y{above}else{pos.y+size.height as i32+4})
@@ -239,6 +242,12 @@ pub async fn bubble_control(window:WebviewWindow,action:String,key:Option<u64>,h
         "dismiss"=>{state.active=None;store.wake.notify_one();}
         "resize"=>{
             let local=active.notice.local;
+            let contextual=local && active.notice.id.starts_with("context/");
+            if contextual && !crate::timers::context_present(window.app_handle()).is_some_and(|idle|idle<=25){
+                state.active=None;
+                store.wake.notify_one();
+                return Value::Null;
+            }
             drop(state);
             if let Some(pet)=window.get_webview_window("pet").filter(|pet|local||pet.is_visible().unwrap_or(false)){
                 let _=place(&window,&pet,height);
@@ -316,4 +325,16 @@ mod tests{
         store.ingest("fixture", &[value], &time,None);
         assert!(store.state.lock().unwrap().pending.is_empty());
     }
+    #[test]
+    fn game_reminder_keeps_normal_bubble_without_a_second_animation(){
+        let now=Instant::now();
+        let row=json!({"id":"a".repeat(24),"sender":"admin","kind":"reminder",
+            "gameNotice":true,"text":"邀请你下一局五子棋，到「互动」查看。",
+            "conversationId":"pet-friends:aaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbb",
+            "createdAt":"2026-01-01T00:00:01.000Z"});
+        let notice=read(&row,1_767_225_602_000,None,now).unwrap();
+        assert!(notice.body.contains("五子棋") && notice.motion.is_none());
+        assert!(notice.conversation.is_some());
+    }
+
 }
