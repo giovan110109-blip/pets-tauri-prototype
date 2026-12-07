@@ -37,7 +37,6 @@ pub fn night_clock(time: &chrono::DateTime<chrono::Local>) -> (i32,i64) {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct History {
-    pub quiet_night: Option<i32>,
     night: i32,
     night_count: u8,
     night_last: i64,
@@ -96,8 +95,7 @@ impl Runtime {
         if idle>25 { return None; }
         let welcomed=std::mem::take(&mut self.was_away);
         let at_night=input.minute>=1350;
-        let quiet=at_night&&history.quiet_night==Some(input.night);
-        if input.occupied || quiet { return None; }
+        if input.occupied { return None; }
         if history.night!=input.night {
             history.night=input.night; history.night_count=0; history.night_last=0; history.wind_down_done=false;
         }
@@ -220,15 +218,20 @@ mod tests {
         assert_eq!(r.focus_until,None);
     }
     #[test]
-    fn music_defers_context_and_quiet_night_suppresses_greeting(){
+    fn music_defers_context_and_lock_discards_pending_cues(){
         let (mut r,mut h)=(Runtime::default(),History::default());let p=Settings::default();
         r.active_ms=BREAK_AFTER;r.last=Some(6000*MIN);
         let mut x=input(5000,1370,Some(0));x.occupied=true;
         assert_eq!(r.step(&p,&mut h,x),None);
         assert_eq!(r.step(&p,&mut h,input(10_000,1370,Some(0))),Some(Cue::NightBreak));
-        h.quiet_night=Some(42);
-        assert_eq!(r.step(&p,&mut h,input(15_000,1370,Some(900))),None);
-        assert_eq!(r.step(&p,&mut h,input(20_000,1370,Some(0))),None);
+        let before_lock=10_000+COOLDOWN;
+        r.last=Some(6000*MIN+before_lock);
+        r.active_ms=BREAK_AFTER;
+        r.was_away=true;
+        assert_eq!(r.step(&p,&mut h,input(before_lock+5_000,1370,None)),None);
+        assert_eq!(r.active_ms,0);
+        assert_eq!(r.step(&p,&mut h,input(before_lock+10_000,1370,Some(0))),None);
+        assert_eq!(h.night_count,1);
     }
     #[test]
     fn focus_finishes_once_when_user_is_present(){

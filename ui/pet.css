@@ -141,6 +141,49 @@ canvas:active {
   width: 7px;
 }
 
+/* A separate entry point only when the toolbar and its badge are hidden. */
+#pet-unread-envelope {
+  position: absolute;
+  top: 10px;
+  right: 22px;
+  z-index: 3;
+  display: none;
+  place-items: center;
+  box-sizing: border-box;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid #e4d5c8;
+  border-radius: 50%;
+  background: #fffcf8;
+  color: #80513e;
+  cursor: pointer;
+}
+.pet-actions[hidden] + #pet-unread-envelope:not([hidden]) { display: grid; }
+#pet-unread-envelope:hover { background: #f9e7dc; }
+#pet-unread-envelope:focus-visible { outline: 2px solid #a84029; outline-offset: 2px; }
+#pet-unread-envelope svg {
+  width: 19px;
+  height: 19px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+#pet-unread-envelope::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 7px;
+  height: 7px;
+  border: 1px solid #fffcf8;
+  border-radius: 50%;
+  background: #d52b46;
+  pointer-events: none;
+}
+
 #incoming-heart-effect {
   position: absolute;
   z-index: 2;

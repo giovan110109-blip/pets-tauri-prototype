@@ -221,12 +221,6 @@ impl Timers{
         }
         Some(cue)
     }
-    fn toggle_quiet(&self,owner:&str,night:i32)->Result<(),String>{
-        let mut store=self.lock.lock().unwrap();
-        let mut state=self.load(owner,&mut store)?;
-        state.context_history.quiet_night=if state.context_history.quiet_night==Some(night){None}else{Some(night)};
-        self.persist(owner,state,&mut store)
-    }
     fn claim<T:TimeZone>(&self,owner:&str,tz:&T,now:i64,last:i64,still_current:impl Fn()->bool)->Result<Vec<Due>,String>{
         let mut lock=self.lock.lock().unwrap();
         let mut state=self.load(owner,&mut lock)?;
@@ -243,19 +237,6 @@ fn session(app:&AppHandle)->Option<(String,String,String)>{
     let token=acct.role_token(&owner)?;
     let role=app.state::<Roles>().active(Some((&owner,hint.as_deref())));
     Some((owner,token,role))
-}
-pub fn quiet_tonight(app:&AppHandle)->Option<bool>{
-    let (owner,_,_)=session(app)?;
-    let (night,_)=context::night_clock(&Local::now());
-    let timers=app.state::<Timers>();
-    let mut store=timers.lock.lock().ok()?;
-    let state=timers.load(&owner,&mut store).ok()?;
-    Some(state.context_history.quiet_night==Some(night))
-}
-pub fn toggle_quiet_tonight(app:&AppHandle)->Result<(),String>{
-    let (owner,_,_)=session(app).ok_or("请先登录桌宠。")?;
-    let (night,_)=context::night_clock(&Local::now());
-    app.state::<Timers>().toggle_quiet(&owner,night)
 }
 pub(crate) fn context_present(app:&AppHandle)->Option<u64>{
     if crate::system_state::is_asleep(app) || !app.get_webview_window("pet").is_some_and(|p|p.is_visible().unwrap_or(false)) {

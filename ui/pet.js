@@ -14,6 +14,7 @@ const haleyFrames = new WeakMap()
 const messageButton = document.querySelector('#pet-message')
 const heartButton = document.querySelector('#pet-heart')
 const unreadDot = document.querySelector('#pet-unread-dot')
+const unreadEnvelope = document.querySelector('#pet-unread-envelope')
 const incomingHeart = document.querySelector('#incoming-heart-effect')
 let incomingHeartTimer
 let pendingHeartSheet
@@ -780,9 +781,11 @@ for (const [type, handler] of [['pointermove', moveDrag], ['pointerup', finishDr
 
 window.pet.onChatUnread((unread) => {
   unreadDot.hidden = !unread
+  if (unreadEnvelope) unreadEnvelope.hidden = !unread
   messageButton.setAttribute('aria-label', unread ? '消息，有未读消息' : '消息')
 })
 messageButton.addEventListener('click', () => window.pet.openChat())
+unreadEnvelope?.addEventListener('click', () => window.pet.openChat())
 function clearHeartFeedback() {
   clearTimeout(heartLitTimer)
   heartLitUntil = 0
