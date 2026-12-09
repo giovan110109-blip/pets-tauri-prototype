@@ -8,7 +8,7 @@ use tokio::sync::Notify;
 #[derive(Clone)]
 struct Notice{
     id:String,conversation:Option<String>,title:String,body:String,motion:Option<String>,reference:Option<Value>,
-    expires:Instant,local:bool,time:Option<String>,local_action:Option<crate::timers::LocalAction>,
+    expires:Instant,local:bool,time:Option<String>,local_action:Option<crate::timers::LocalAction>,kind:&'static str,
 }
 const MOTIONS:&[&str]=&["wave","water","stretch","look-away","lunch","end-of-day","lookAround"];
 fn clean(value:&Value,max:usize)->String{
@@ -37,7 +37,8 @@ fn read(row:&Value,server:i64,floor:Option<i64>,now:Instant)->Option<Notice>{
         Some(row["preset"].as_str().filter(|p|preset.is_some()&&MOTIONS.contains(p)).unwrap_or("wave").into())
     };
     Some(Notice{id:id.into(),conversation:if knock{None}else{conversation.map(str::to_owned)},title,body,motion,reference,
-        expires:now+Duration::from_millis((120_000-age.max(0)) as u64),local:false,time:None,local_action:None})
+        expires:now+Duration::from_millis((120_000-age.max(0)) as u64),local:false,time:None,local_action:None,
+        kind:if row["gameNotice"]==true{"game"}else{"friend"}})
 }
 #[derive(Clone)]
 struct Active{key:u64,notice:Notice,end:Instant,confirming:bool}
@@ -102,8 +103,9 @@ pub fn local(app:&AppHandle,token:&str,id:String,title:String,body:String,time:S
         *state=State{token:Some(token.into()),serial,..State::default()};
     }
     if state.pending.len()<60{
+        let kind=if id.starts_with("context/"){"daily"}else{"scheduled"};
         state.pending.push_back(Notice{id,title,body,motion,conversation:None,reference:None,
-            expires:Instant::now()+expires,local:true,time:Some(time),local_action});
+            expires:Instant::now()+expires,local:true,time:Some(time),local_action,kind});
     }
     store.wake.notify_one();
 }
@@ -227,7 +229,7 @@ pub async fn run(app:AppHandle){
     }
 }
 fn payload(active:&Active)->Value{
-    json!({"key":active.key,"title":active.notice.title,"body":active.notice.body,"time":active.notice.time,
+    json!({"key":active.key,"title":active.notice.title,"body":active.notice.body,"time":active.notice.time,"kind":active.notice.kind,
         "confirmId":active.notice.conversation.as_ref().map(|_|active.notice.id.as_str())})
 }
 #[tauri::command]
@@ -303,6 +305,7 @@ mod tests{
         let normal=read(&value,latest,None,now).unwrap();
         assert_eq!(normal.motion.as_deref(),Some("wave"));
         assert!(normal.conversation.is_some());
+        assert_eq!(normal.kind,"friend");
         value["reminderId"]=json!("role-action");
         value["reminderAction"]=json!({"roleKey":"jingjing","motion":"water"});
         let official=read(&value,latest,None,now).unwrap();
@@ -334,6 +337,7 @@ mod tests{
             "createdAt":"2026-01-01T00:00:01.000Z"});
         let notice=read(&row,1_767_225_602_000,None,now).unwrap();
         assert!(notice.body.contains("五子棋") && notice.motion.is_none());
+        assert_eq!(notice.kind,"game");
         assert!(notice.conversation.is_some());
     }
 

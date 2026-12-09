@@ -16,13 +16,13 @@
     listen(name, ({ payload }) => callback(payload)).catch(console.error)
   }
   const incoming = new Map()
-  let queue = [], attempt, sequence = 0, nextText = 0, nextKnock = 0, retry, messageNotice
+  let queue = [], attempt, sequence = 0, nextText = 0, retry, messageNotice
   const priority = { heart: 0, confirmation: 1, knock: 2, text: 2, interaction: 2 }
   const clearEffects = () => {
     clearTimeout(retry)
     queue = []
     attempt = undefined
-    nextText = nextKnock = 0
+    nextText = 0
     messageNotice?.(false)
   }
   const tryEffect = () => {
@@ -30,7 +30,7 @@
     const now = Date.now()
     queue = queue.filter(item => item.until > now)
     if (attempt || !queue.length) return
-    const eligibleAt = item => ['text','interaction'].includes(item.kind) ? nextText : item.kind === 'knock' ? nextKnock : now
+    const eligibleAt = item => ['text','interaction'].includes(item.kind) ? nextText : now
     const item = queue.find(item => now >= eligibleAt(item))
     if (!item) {
       retry = setTimeout(tryEffect, Math.max(20,Math.min(...queue.map(eligibleAt))-now))
@@ -52,7 +52,7 @@
           !Number.isSafeInteger(item.ttlMs) || item.ttlMs <= 0 || item.ttlMs > 120000) continue
       hasMessage ||= item.kind === 'text'
       if (item.kind === 'confirmation' && (attempt || queue.some(other => other.kind === 'heart' || other.kind === 'confirmation'))) continue
-      if (['text','knock','interaction'].includes(item.kind) && queue.some(other => other.kind === item.kind)) continue
+      if (['text','interaction'].includes(item.kind) && queue.some(other => other.kind === item.kind)) continue
       if (!queue.some(other => other.kind === item.kind && other.id === item.id)) {
         queue.push({...item,until:now+item.ttlMs})
       }
@@ -140,6 +140,8 @@
     incomingAction: (roleId,event) => invoke('active_incoming_action',{roleId,event}),
     incomingActionPending: serial => attempt?.serial === serial && attempt.item.until > Date.now(),
     onIncomingHeart: callback => incoming.set('heart',callback),
+    onHeartRainReplay: callback => subscribe('prototype-heart-rain-replay',callback),
+    onKnockReplay: callback => subscribe('prototype-knock-replay',callback),
     onIncomingText: callback => incoming.set('text',callback),
     onMessageNotice: callback => { messageNotice = callback },
     onIncomingConfirmation: callback => incoming.set('confirmation',callback),
@@ -150,7 +152,6 @@
       attempt = undefined
       if (started || item.kind === 'confirmation') queue = queue.filter(other => other !== item)
       if (started && ['text','interaction'].includes(item.kind)) nextText = Date.now()+1600
-      if (started && item.kind === 'knock') nextKnock = Date.now()+8000
       retry = setTimeout(tryEffect,started ? 1600 : 250)
     },
     sendChat(draft) { return invoke("send_desktop_heart", {client:draft?.clientId}) },

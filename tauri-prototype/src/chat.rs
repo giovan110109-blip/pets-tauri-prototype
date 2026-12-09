@@ -315,6 +315,18 @@ pub async fn chat_window(window:WebviewWindow,action:String)->Result<(),String>{
     match action.as_str() {
         "close"=>window.close().map_err(|_|"无法关闭聊天窗口。".into()),
         "drag"=>window.start_dragging().map_err(|_|"无法拖动聊天窗口。".into()),
+        "replay-knock"=>{
+            if let Some(pet)=window.get_webview_window("pet").filter(|pet|pet.is_visible().unwrap_or(false)){
+                pet.emit_to(tauri::EventTarget::webview_window("pet"),"prototype-knock-replay",()).map_err(|_|"无法重播敲敲。".to_owned())?;
+            }
+            Ok(())
+        },
+        "replay-heart-rain"=>{
+            if let Some(pet)=window.get_webview_window("pet").filter(|pet|pet.is_visible().unwrap_or(false)){
+                pet.emit_to(tauri::EventTarget::webview_window("pet"),"prototype-heart-rain-replay",()).map_err(|_|"无法重播爱心雨。".to_owned())?;
+            }
+            Ok(())
+        },
         "actions"=>{
             let role=window.state::<Accounts>().role_identity().and_then(|data|data.1);
             let current=window.state::<Roles>().active(Some((&owner,role.as_deref())));

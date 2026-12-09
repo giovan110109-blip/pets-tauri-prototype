@@ -16,6 +16,8 @@ const heartButton = document.querySelector('#pet-heart')
 const unreadDot = document.querySelector('#pet-unread-dot')
 const unreadEnvelope = document.querySelector('#pet-unread-envelope')
 const incomingHeart = document.querySelector('#incoming-heart-effect')
+const heartRain = document.querySelector('#heart-rain')
+const knockTap = document.querySelector('#knock-tap')
 let incomingHeartTimer
 let pendingHeartSheet
 const incomingText = document.querySelector('#incoming-text-effect')
@@ -472,10 +474,85 @@ window.pet.onActionPreview?.(async ({ticket,action}) => {
   const started = ready && (action?.builtIn ? playBuiltInIncoming(action) : await playLocalAction(action))
   window.pet.actionPreviewResult(ticket,Boolean(started))
 })
-function clearIncomingHeart() {
+function clearIncomingHeart(keepRain = false) {
   clearTimeout(incomingHeartTimer)
   incomingHeart.hidden = true
   canvas.classList.remove('heart-received')
+  if (!keepRain) stopHeartRain()
+}
+
+// Rain has its own lifetime; a longer effect or a replay must not block role actions.
+let heartRainTimer
+function stopHeartRain() {
+  clearTimeout(heartRainTimer)
+  if (heartRain) heartRain.hidden = true
+}
+function startHeartRain() {
+  if (!heartRain || !isVisible) return
+  stopHeartRain()
+  void heartRain.offsetWidth
+  heartRain.hidden = false
+  // Last drop starts at 1100 ms and falls for 1750 ms.
+  heartRainTimer = setTimeout(stopHeartRain, 2900)
+}
+
+// Sample only around the two knocks, never from the idle animation loop. Use
+// the upper solid silhouette instead of a fixed Y; custom sprites have padding.
+function findKnockAnchor(data, width, height) {
+  let left = width, right = -1, top = height, bottom = -1
+  const at = (x,y) => data[(y * width + x) * 4 + 3] ?? 0
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    if (at(x,y) < 96) continue
+    left = Math.min(left,x); right = Math.max(right,x)
+    top = Math.min(top,y); bottom = Math.max(bottom,y)
+  }
+  if (right - left < 4 || bottom - top < 4) return null
+  const span = right - left
+  const upper = Math.min(height - 2, top + Math.ceil((bottom - top) * .65))
+  const center = left + span * .44
+  let best = null
+  for (let x = Math.max(1, Math.ceil(left + span * .27)); x <= Math.min(width - 2, left + span * .67); x++) {
+    for (let y = top; y <= upper; y++) {
+      if (at(x,y) < 150 || at(x,y+1)<150 || (at(x-1,y+1)<120 && at(x+1,y+1)<120)) continue
+      const score = y + Math.abs(x-center) * .65
+      if (!best || score < best.score) best = { x, y:y + 1, score }
+      break
+    }
+  }
+  return best && { x:best.x,y:best.y }
+}
+
+let knockTimer, trackingKnock = []
+function stopKnockEffect() {
+  clearTimeout(knockTimer)
+  for (const timer of trackingKnock) clearTimeout(timer)
+  trackingKnock = []
+  canvas.classList.remove('knock-tapped')
+  if (knockTap) knockTap.hidden = true
+}
+function positionKnockTap() {
+  const { width, height, clientWidth, clientHeight, offsetLeft, offsetTop } = canvas
+  if (!width || !height || !clientWidth || !clientHeight) return false
+  let hit
+  try { hit = findKnockAnchor(context.getImageData(0,0,width,height).data,width,height) } catch { return false }
+  if (!hit) return false
+  const left = offsetLeft + hit.x * clientWidth / width
+  const top = offsetTop + hit.y * clientHeight / height
+  knockTap.style.left = left + 'px'
+  knockTap.style.top = top + 'px'
+  knockTap.dataset.edge = top < 15 ? 'top' : ''
+  return true
+}
+function playKnockEffect(nudge = true) {
+  if (!knockTap || !isVisible) return
+  stopKnockEffect()
+  if (!positionKnockTap()) return
+  knockTap.dataset.nudge = String(nudge)
+  void knockTap.offsetWidth
+  if (nudge) canvas.classList.add('knock-tapped')
+  knockTap.hidden = false
+  trackingKnock = [102, 297].map((delay) => setTimeout(positionKnockTap, delay))
+  knockTimer = setTimeout(stopKnockEffect, 540)
 }
 
 function heartSheetReady(image) {
@@ -529,6 +606,38 @@ function incomingStillPending(attempt) {
   return window.pet.incomingActionPending?.(attempt) !== false
 }
 
+function playHeartFeedback(selected, source) {
+  clearIncomingText()
+  clearIncomingHeart()
+  void canvas.offsetWidth // Restart only the small fallback motion on repeated hearts.
+  incomingHeart.hidden = false
+  startHeartRain()
+  holdMusicResume()
+  if (!tryIncomingChoice(selected)) {
+    if (source?.naturalWidth) play('shy', true, true)
+    else {
+      canvas.classList.add('heart-received')
+      if (currentMotion === MUSIC) playResting(true)
+    }
+  }
+  incomingHeartTimer = setTimeout(() => {
+    clearIncomingHeart(true)
+    if (isVisible && !isReminderMotion) window.pet.incomingActionReady()
+    if (currentMotion === 'idle' && isMusicActive) playResting()
+  }, 1_400)
+}
+
+window.pet.onHeartRainReplay?.(async () => {
+  if (!isVisible) return
+  // A local replay never sends a message or replaces a running reminder or drag.
+  if (!canPlayIncomingAction()) return startHeartRain()
+  const revision = roleGeneration
+  const selected = await prepareIncomingChoice('heart')
+  if (revision !== roleGeneration || !isVisible) return
+  if (!canPlayIncomingAction()) return startHeartRain()
+  playHeartFeedback(selected, incomingBuiltInSheet('shy'))
+})
+
 window.pet.onIncomingHeart?.(async (attempt, id) => {
   if (id === lastReceivedHeartId) {
     window.pet.incomingActionResult(attempt, true)
@@ -555,23 +664,7 @@ window.pet.onIncomingHeart?.(async (attempt, id) => {
     window.pet.incomingActionResult(attempt, false)
     return
   }
-  clearIncomingText()
-  clearIncomingHeart()
-  void canvas.offsetWidth // Restart only the small fallback motion on repeated hearts.
-  incomingHeart.hidden = false
-  holdMusicResume()
-  if (!tryIncomingChoice(selected)) {
-    if (source?.naturalWidth) play('shy', true, true)
-    else {
-      canvas.classList.add('heart-received')
-      if (currentMotion === MUSIC) playResting(true)
-    }
-  }
-  incomingHeartTimer = setTimeout(() => {
-    clearIncomingHeart()
-    if (isVisible && !isReminderMotion) window.pet.incomingActionReady()
-    if (currentMotion === 'idle' && isMusicActive) playResting()
-  }, 1_400)
+  playHeartFeedback(selected, source)
   lastReceivedHeartId = id
   window.pet.incomingActionResult(attempt, true)
 })
@@ -579,7 +672,11 @@ window.pet.onIncomingHeart?.(async (attempt, id) => {
 function showMessageNotice(show) {
   if (!messageNotice) return
   clearTimeout(messageNoticeTimer)
-  messageNotice.hidden = !(show && isVisible)
+  messageNotice.hidden = true
+  if (show && isVisible) {
+    void messageNotice.offsetWidth // Replay the lightweight arrival hint for a fresh message.
+    messageNotice.hidden = false
+  }
   if (!messageNotice.hidden) messageNoticeTimer = setTimeout(() => showMessageNotice(false), 2400)
 }
 window.pet.onMessageNotice?.(showMessageNotice)
@@ -591,6 +688,7 @@ function clearIncomingText() {
   canvas.classList.remove('confirmation-received')
   if (incomingText) {
     incomingText.toggleAttribute?.('data-plain-message', false)
+    incomingText.toggleAttribute?.('data-knock', false)
     incomingText.textContent = '···'
     incomingText.ariaLabel = '收到新消息'
   }
@@ -616,6 +714,45 @@ window.pet.onIncomingConfirmation?.((attempt) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
+function playTextFeedback(selected, kind) {
+  clearIncomingText()
+  void canvas.offsetWidth
+  incomingText.toggleAttribute?.('data-plain-message', kind === 'text')
+  if (kind === 'knock') {
+    incomingText.toggleAttribute?.('data-knock', true)
+    incomingText.textContent = '收到敲敲'
+    incomingText.ariaLabel = '收到敲敲'
+  }
+  incomingText.hidden = false
+  holdMusicResume()
+  if (!tryIncomingChoice(selected)) {
+    const candidates = kind === 'knock' ? ['lookAround', 'wave', 'think', 'jump'] : ['lookAround']
+    const motion = candidates.find(name => incomingBuiltInSheet(name)?.naturalWidth)
+    if (motion) play(motion, true, kind === 'knock', true)
+    else {
+      if (kind !== 'knock') canvas.classList.add('text-received')
+      if (currentMotion === MUSIC) playResting(true)
+      else if (kind === 'text' && currentMotion === 'typing') play('idle', true)
+    }
+  }
+  // The overlay starts after frame one and never alters the action timer.
+  if (kind === 'knock') playKnockEffect()
+  incomingTextTimer = setTimeout(() => {
+    clearIncomingText()
+    if (currentMotion === 'idle' && (isMusicActive || (kind === 'text' && isTyping))) playResting()
+  }, 1_400)
+}
+
+window.pet.onKnockReplay?.(async () => {
+  if (!isVisible) return
+  if (!canPlayIncomingAction() || isTyping) return playKnockEffect(false)
+  const revision = roleGeneration
+  const selected = await prepareIncomingChoice('knock')
+  if (revision !== roleGeneration || !isVisible) return
+  if (!canPlayIncomingAction() || isTyping) return playKnockEffect(false)
+  playTextFeedback(selected, 'knock')
+})
+
 window.pet.onIncomingText?.(async (attempt, _id, kind) => {
   if (!canPlayIncomingAction() || (kind !== 'text' && isTyping)) {
     window.pet.incomingActionResult(attempt, false)
@@ -638,24 +775,7 @@ window.pet.onIncomingText?.(async (attempt, _id, kind) => {
     window.pet.incomingActionResult(attempt, true)
     return
   }
-  clearIncomingText()
-  void canvas.offsetWidth
-  incomingText.toggleAttribute?.('data-plain-message', kind === 'text')
-  incomingText.hidden = false
-  holdMusicResume()
-  if (!tryIncomingChoice(selected)) {
-    const source = incomingBuiltInSheet('lookAround')
-    if (source?.naturalWidth) play('lookAround', true, false, true)
-    else {
-      canvas.classList.add('text-received')
-      if (currentMotion === MUSIC) playResting(true)
-      else if (kind === 'text' && currentMotion === 'typing') play('idle', true)
-    }
-  }
-  incomingTextTimer = setTimeout(() => {
-    clearIncomingText()
-    if (currentMotion === 'idle' && (isMusicActive || (kind === 'text' && isTyping))) playResting()
-  }, 1_400)
+  playTextFeedback(selected, kind)
   window.pet.incomingActionResult(attempt, true)
 })
 
@@ -722,7 +842,7 @@ function updateVisibility() {
   if (visible === isVisible) return
   isVisible = visible
   if (!visible) {
-    clearIncomingHeart(); clearIncomingText(); showMessageNotice(false)
+    clearIncomingHeart(); clearIncomingText(); stopKnockEffect(); showMessageNotice(false)
     dragMotion = undefined; pressedPointer = undefined; isTyping = false
     isMusicActive = false; resetMusicResume()
   }

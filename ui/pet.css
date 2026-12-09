@@ -144,8 +144,8 @@ canvas:active {
 /* A separate entry point only when the toolbar and its badge are hidden. */
 #pet-unread-envelope {
   position: absolute;
-  top: 10px;
-  right: 22px;
+  top: 9px;
+  right: 14px;
   z-index: 3;
   display: none;
   place-items: center;
@@ -154,9 +154,9 @@ canvas:active {
   height: 34px;
   padding: 0;
   border: 1px solid #e4d5c8;
-  border-radius: 50%;
-  background: #fffcf8;
-  color: #80513e;
+  border-radius: 10px;
+  background: #fffaf0;
+  color: #69432a;
   cursor: pointer;
 }
 .pet-actions[hidden] + #pet-unread-envelope:not([hidden]) { display: grid; }
@@ -174,30 +174,81 @@ canvas:active {
 #pet-unread-envelope::after {
   content: '';
   position: absolute;
-  top: 0;
-  right: 0;
-  width: 7px;
-  height: 7px;
-  border: 1px solid #fffcf8;
+  top: 1px;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border: 1px solid #fffaf0;
   border-radius: 50%;
-  background: #d52b46;
+  background: #c87918;
   pointer-events: none;
 }
 
-#incoming-heart-effect {
+#heart-rain {
   position: absolute;
   z-index: 2;
-  top: 22px;
-  right: 13px;
-  color: #df3560;
-  text-shadow: 0 1px 1px #fff, 0 0 5px #ffe7eb;
-  font: 22px/1 system-ui, sans-serif;
+  inset: 0 0 auto;
+  height: 160px;
   pointer-events: none;
 }
-#incoming-heart-effect[hidden] { display: none; }
+#heart-rain[hidden] { display: none; }
+.heart-drop {
+  position: absolute; top: 1px; left: var(--x);
+  width: var(--size, 13px); height: var(--size, 13px);
+  color: var(--heart-color, #ef89a7);
+  filter: drop-shadow(0 0 2px currentColor);
+  opacity: 0;
+}
+.heart-drop.mint { --heart-light: #c5fff2; --heart-color: #67cdbf; }
+.heart-drop.lilac { --heart-light: #e9d8ff; --heart-color: #b392e6; }
+.heart-drop:nth-child(1) { --x: 6%; --delay: 0ms; --fall: 1710ms; --size: 13px; }
+.heart-drop:nth-child(2) { --x: 87%; --delay: 75ms; --fall: 1740ms; --size: 12px; }
+.heart-drop:nth-child(3) { --x: 14%; --delay: 150ms; --fall: 1660ms; --size: 10px; }
+.heart-drop:nth-child(4) { --x: 78%; --delay: 220ms; --fall: 1790ms; --size: 11px; }
+.heart-drop:nth-child(5) { --x: 3%; --delay: 290ms; --fall: 1710ms; --size: 12px; }
+.heart-drop:nth-child(6) { --x: 92%; --delay: 360ms; --fall: 1680ms; --size: 10px; }
+.heart-drop:nth-child(7) { --x: 19%; --delay: 430ms; --fall: 1810ms; --size: 9px; }
+.heart-drop:nth-child(8) { --x: 83%; --delay: 505ms; --fall: 1730ms; --size: 12px; }
+.heart-drop:nth-child(9) { --x: 9%; --delay: 580ms; --fall: 1670ms; --size: 10px; }
+.heart-drop:nth-child(10) { --x: 88%; --delay: 650ms; --fall: 1770ms; --size: 13px; }
+.heart-drop:nth-child(11) { --x: 16%; --delay: 725ms; --fall: 1750ms; --size: 11px; }
+.heart-drop:nth-child(12) { --x: 76%; --delay: 800ms; --fall: 1810ms; --size: 9px; }
+.heart-drop:nth-child(13) { --x: 4%; --delay: 875ms; --fall: 1680ms; --size: 10px; }
+.heart-drop:nth-child(14) { --x: 93%; --delay: 950ms; --fall: 1720ms; --size: 11px; }
+.heart-drop:nth-child(15) { --x: 12%; --delay: 1025ms; --fall: 1790ms; --size: 12px; }
+.heart-drop:nth-child(16) { --x: 82%; --delay: 1100ms; --fall: 1750ms; --size: 10px; }
 @media (prefers-reduced-motion: no-preference) {
-  #incoming-heart-effect:not([hidden]) { animation: incoming-heart-float 1.4s ease-out both; }
+  #heart-rain:not([hidden]) .heart-drop {
+    animation: heart-drizzle var(--fall) linear var(--delay) both,
+      heart-drizzle-fade var(--fall) linear var(--delay) both;
+  }
+  #heart-rain:not([hidden]) .heart-drop .glass-heart {
+    animation: heart-drizzle-sway var(--fall) ease-in-out var(--delay) both var(--sway-direction, normal);
+  }
+  .heart-drop:nth-child(even) { --sway-direction: reverse; }
+  .heart-drop::before {
+    content: ''; position: absolute; bottom: 84%; inset-inline-start: 50%; width: 1px; height: 8px;
+    background: linear-gradient(transparent, currentColor); opacity: .4;
+  }
   #sprite.heart-received { transform-origin: 50% 92%; animation: incoming-heart-bounce 640ms ease-out; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .heart-drop:nth-child(1), .heart-drop:nth-child(2) { top: 21px; opacity: .85; }
+}
+/* Two linear Y endpoints: opacity and sway must never slow the fall. */
+@keyframes heart-drizzle {
+  from { transform: translateY(-10px); }
+  to { transform: translateY(144px); }
+}
+@keyframes heart-drizzle-fade {
+  0% { opacity: 0; }
+  14%, 78% { opacity: .89; }
+  100% { opacity: 0; }
+}
+@keyframes heart-drizzle-sway {
+  0% { transform: translateX(-2px) rotate(-7deg); }
+  50% { transform: translateX(3px) rotate(4deg); }
+  100% { transform: translateX(-2px) rotate(-4deg); }
 }
 @keyframes incoming-heart-float {
   0% { opacity: 0; transform: translateY(7px) scale(.65); }
@@ -217,17 +268,86 @@ canvas:active {
   left: 50%;
   transform: translateX(-50%);
   pointer-events: none;
-  padding: 3px 9px;
-  border: 1px solid #d9ae83;
-  border-radius: 10px;
-  background: #fff6e8;
-  color: #80553e;
+  padding: 4px 9px;
+  border: 1px solid #ead6ba;
+  border-radius: 999px;
+  background: #fffaf0;
+  color: #69432a;
   font: 700 12px/1.25 system-ui, sans-serif;
   white-space: nowrap;
 }
 #incoming-message-notice[hidden] { display: none; }
+.pet-scaled:has(.pet-actions[hidden] + #pet-unread-envelope:not([hidden])) #incoming-message-notice {
+  top: 14px;
+  left: auto;
+  right: 54px;
+  transform: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  #incoming-message-notice:not([hidden]) { animation: new-message-label 2.4s ease both; }
+  .pet-scaled:has(#incoming-message-notice:not([hidden])) .pet-actions[hidden] + #pet-unread-envelope:not([hidden])::before {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border: 1px solid #d49643;
+    border-radius: 12px;
+    pointer-events: none;
+    animation: paper-envelope-pulse .58s ease-out both;
+  }
+}
+@keyframes new-message-label {
+  0%, 100% { opacity: 0; }
+  8%, 83% { opacity: 1; }
+}
+@keyframes paper-envelope-pulse {
+  from { transform: scale(.95); opacity: .8; }
+  to { transform: scale(1.24); opacity: 0; }
+}
 #incoming-text-effect[data-plain-message] { visibility: hidden; }
-
+#incoming-text-effect[data-knock] {
+  width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
+  clip-path: inset(50%); border: 0; white-space: nowrap; pointer-events: none;
+}
+#knock-tap {
+  position: absolute; z-index: 2; width: 0; height: 0;
+  pointer-events: none;
+}
+#knock-tap[hidden] { display: none; }
+#knock-tap i {
+  position: absolute; display: block; border-radius: 9px;
+  background: #c7782d; box-shadow: 0 0 0 1px #fff6db;
+}
+#knock-tap i:nth-child(1) { left: -6px; top: -9px; width: 2px; height: 5px; transform: rotate(-33deg); }
+#knock-tap i:nth-child(2) { left: 1px; top: -11px; width: 2px; height: 6px; background: #edac55; transform: rotate(8deg); }
+#knock-tap i:nth-child(3) {
+  left: 7px; top: -13px; width: 9px; height: 9px;
+  background: #e6a14c; clip-path: polygon(50% 0,61% 39%,100% 50%,61% 61%,50% 100%,39% 61%,0 50%,39% 39%);
+}
+#knock-tap[data-edge="top"] i { margin-top: 13px; margin-left: -11px; }
+@media (prefers-reduced-motion: no-preference) {
+  #sprite.knock-tapped, #knock-tap[data-nudge="true"]:not([hidden]) {
+    animation: knock-nudge 510ms ease-out both;
+  }
+  #knock-tap:not([hidden]) i { animation: knock-spark 510ms linear both; }
+  #knock-tap:not([hidden]) i:nth-child(3) { animation-name: knock-second-spark; }
+}
+@media (prefers-reduced-motion: reduce) {
+  #knock-tap i:nth-child(3) { display: none; }
+}
+@keyframes knock-nudge {
+  0%, 18%, 43%, 54%, 87%, 100% { translate: 0 0; }
+  25% { translate: 0 2.5px; }
+  63% { translate: 0 4px; }
+}
+@keyframes knock-spark {
+  0%, 19%, 45%, 55%, 93%, 100% { opacity: 0; }
+  24% { opacity: .9; }
+  62%, 67% { opacity: 1; }
+}
+@keyframes knock-second-spark {
+  0%, 55%, 94%, 100% { opacity: 0; }
+  63%, 69% { opacity: 1; }
+}
 #incoming-text-effect {
   position: absolute;
   z-index: 2;

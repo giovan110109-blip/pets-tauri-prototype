@@ -1,7 +1,21 @@
 const later = document.querySelector('#later')
+const reveal = document.querySelector('#reveal-installer')
 const download = document.querySelector('#download')
 const detail = document.querySelector('#detail')
 const notesSection = document.querySelector('#notes-section')
+const notesToggle = document.querySelector('#notes-toggle')
+const notesText = document.querySelector('#notes')
+let displayedNotes = ''
+let expanded = false
+function updateNotes() {
+  const long = displayedNotes.length > 140 || displayedNotes.split('\n').length > 4
+  notesSection.hidden = !displayedNotes
+  notesText.textContent = long && !expanded ? [...displayedNotes].slice(0, 140).join('').split('\n').slice(0, 4).join('\n').trimEnd() + '…' : displayedNotes
+  notesToggle.hidden = !long
+  notesToggle.textContent = expanded ? '收起更新日志' : '查看完整更新日志'
+  notesToggle.setAttribute('aria-expanded', String(expanded))
+}
+notesToggle.addEventListener('click', () => { expanded = !expanded; updateNotes() })
 const close = document.querySelector('#close')
 let type
 
@@ -13,22 +27,38 @@ window.pet.onUpdatePrompt((prompt) => {
   document.querySelector('#message').textContent = prompt.message
   detail.textContent = prompt.detail ?? ''
   detail.hidden = !prompt.detail
-  document.querySelector('#notes').textContent = prompt.notes ?? ''
-  notesSection.hidden = !prompt.notes
+  const notes = prompt.notes ?? ''
+  if (displayedNotes !== notes || typeChanged) expanded = false
+  displayedNotes = notes
+  updateNotes()
   const progress = type === 'progress'
+  const ready = type === 'ready'
+  const signedReady = type === 'signed-ready'
+  const fallback = type === 'fallback'
+  const hasInstaller = (ready || fallback) && prompt.installerAvailable === true
+  reveal.hidden = !hasInstaller
+  reveal.dataset.tone = hasInstaller ? 'primary' : 'outline'
+  download.disabled = false
   download.textContent = progress ? '取消下载' : prompt.confirmLabel || '下载更新'
-  download.hidden = type !== 'question' && !progress
+  download.hidden = type !== 'question' && !progress && !ready && !signedReady && (!fallback || hasInstaller)
   download.dataset.tone = progress ? 'outline' : 'primary'
-  later.textContent = progress ? '后台下载' : type === 'question' ? '稍后' : '知道了'
+  later.textContent = progress ? '后台下载' : type === 'question' || ready || signedReady || fallback ? '稍后' : '知道了'
   later.dataset.tone = progress ? 'primary' : 'outline'
   close.setAttribute('aria-label', progress ? '转后台下载' : '关闭更新窗口')
   close.title = progress ? '转后台下载' : '关闭更新窗口'
-  if (typeChanged) later.focus()
+  if (typeChanged || ready) later.focus()
 })
 const dismiss = () => type === 'progress' ? window.pet.backgroundUpdatePrompt() : window.pet.resolveUpdatePrompt(false)
 later.addEventListener('click', dismiss)
 close.addEventListener('click', dismiss)
-download.addEventListener('click', () => window.pet.resolveUpdatePrompt(type !== 'progress'))
+reveal.addEventListener('click', () => {
+  if (!reveal.hidden) window.pet.revealUpdateInstaller()
+})
+download.addEventListener('click', () => {
+  if (download.hidden || download.disabled) return
+  if (type === 'ready' || type === 'signed-ready') download.disabled = true
+  window.pet.resolveUpdatePrompt(type !== 'progress')
+})
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') dismiss()
 })

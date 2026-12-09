@@ -1,77 +1,63 @@
-* {
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 body {
-  color: #252d37;
-  font: 13px/1.45 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+  color: var(--pet-text, #352923);
+  font: 13px/1.45 var(--pet-font, system-ui, sans-serif);
   margin: 0;
   padding: 3px 5px 10px;
 }
 
 .bubble {
-  background: #fffcf7;
-  border: 1px solid #e8dfd2;
+  background: var(--pet-surface, #fffcf8);
+  border: 1px solid var(--pet-outline, #e4d5c8);
   border-radius: 15px;
   display: grid;
-  gap: 9px;
-  padding: 12px 13px 10px 15px;
+  gap: 10px;
+  padding: 11px 12px 10px;
   overflow-wrap: anywhere;
 }
 
-h1 {
-  font-size: 16px;
-  letter-spacing: .02em;
-  margin: 0 0 3px;
+.bubble-header { display: flex; min-width: 0; align-items: center; gap: 7px; }
+.bubble-badge {
+  width: 24px; height: 24px; flex: none; display: grid; place-items: center;
+  border-radius: 7px; background: #fff0d5; color: #874800;
 }
-
-p {
-  color: #4e5965;
-  margin: 0;
-  max-height: 135px;
-  overflow-y: auto;
-  white-space: pre-line;
+.bubble-badge svg {
+  display: none; width: 16px; height: 16px; fill: none; stroke: currentColor;
+  stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round;
 }
+.bubble:not([data-kind]) [data-icon="daily"],
+.bubble[data-kind="daily"] [data-icon="daily"],
+.bubble[data-kind="scheduled"] [data-icon="daily"],
+.bubble[data-kind="friend"] [data-icon="friend"],
+.bubble[data-kind="game"] [data-icon="game"] { display: block; }
+#reminder-category, time { color: var(--pet-muted, #76665d); font-size: 11px; }
+time { margin-inline-start: auto; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-.actions {
-  align-items: center;
-  display: flex;
-  justify-content: space-between;
+.copy { min-width: 0; min-height: 0; }
+h1 { font-size: 15px; line-height: 1.35; margin: 0 0 4px; }
+#body {
+  color: var(--pet-muted, #76665d);
+  margin: 0; max-height: 72px; overflow-y: auto; white-space: pre-line;
 }
-
-time {
-  color: #616c77;
-  font-variant-numeric: tabular-nums;
+.actions { display: grid; gap: 5px; }
+.bubble-controls { display: flex; justify-content: flex-end; align-items: center; gap: 6px; }
+.bubble-controls button {
+  background: #ffe4b9; border: 1px solid #efd0a1; border-radius: 8px;
+  color: #683900; cursor: pointer; font: inherit; font-weight: 650;
+  min-height: 29px; padding: 3px 11px;
 }
-
-button {
-  background: #304b68;
-  border: 0;
-  border-radius: 8px;
-  color: white;
-  cursor: pointer;
-  font: inherit;
-  min-height: 28px;
-  padding: 3px 12px;
-}
-
-button:hover {
-  background: #223c56;
-}
-
-button:focus-visible {
-  outline: 2px solid #304b68;
-  outline-offset: 2px;
-}
-
-.bubble-controls { display: flex; align-items: center; gap: 6px; }
-#confirm-reminder { background: #a84029; }
-#confirm-reminder:disabled { opacity: .65; cursor: wait; }
-#confirm-reminder:not([hidden]) + #dismiss-reminder { background: transparent; color: #5c4a43; padding-inline: 5px; }
-#receipt-status { font-size: 11px; color: #a52f31; }
+.bubble-controls button:hover:not(:disabled) { background: #ffdaa2; }
+.bubble-controls button:focus-visible { outline: 2px solid #a84029; outline-offset: 2px; }
+.bubble-controls button[data-secondary] { border-color: transparent; background: transparent; color: #6c594c; }
+.bubble-controls button[data-secondary]:hover { background: #f7ede4; }
+.bubble-controls button:disabled { opacity: .65; cursor: wait; }
+#receipt-status { margin: 0; max-height: 28px; overflow: auto; font-size: 11px; color: #a52f31; }
 
 body[data-popup-manual-size] { height: 100dvh; }
 body[data-popup-manual-size] .bubble {
   height: 100%; min-height: 0; grid-template-rows: auto minmax(0,1fr) auto;
 }
-body[data-popup-manual-size] .bubble > p#body { max-height: none; }
+body[data-popup-manual-size] .copy { overflow: auto; }
+body[data-popup-manual-size] #body { max-height: none; }

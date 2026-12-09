@@ -86,8 +86,18 @@ fn valid_row(row:&Value)->bool{
     matches!(row["sender"].as_str(),Some("pet"|"admin"))
 }
 fn clean_row(row:&Value)->Value {
-    safe_payload(row,&["id","conversationId","seq","sender","kind","text","createdAt","senderId","senderName",
-        "clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole"])
+    let mut out=safe_payload(row,&["id","conversationId","seq","sender","kind","text","createdAt","senderId","senderName",
+        "clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole"]);
+    if row["kind"]=="text"&&row["interaction"]=="knock"{out["interaction"]=json!("knock");}
+    out
+}
+#[cfg(test)]
+#[test]
+fn cached_knock_keeps_only_the_existing_server_marker(){
+    let row=json!({"kind":"text","interaction":"knock","text":"敲敲你"});
+    assert_eq!(clean_row(&row)["interaction"],"knock");
+    assert!(clean_row(&json!({"kind":"text","text":"敲敲你"}))["interaction"].is_null());
+    assert!(clean_row(&json!({"kind":"text","interaction":"unexpected"}))["interaction"].is_null());
 }
 fn remember_peek(saved:&mut Saved,row:&Value){
     let Some(id)=row["conversationId"].as_str().filter(|id|super::conversation(id)) else{return;};

@@ -9,7 +9,7 @@
         key=value.key
         const now=new Date()
         const time=[now.getHours(),now.getMinutes()].map(v=>String(v).padStart(2,'0')).join(':')
-        callback({title:value.title,body:value.body,time:value.time || time},value.confirmId)
+        callback({title:value.title,body:value.body,time:value.time || time,kind:value.kind},value.confirmId)
       }
       listen('prototype-reminder',({payload})=>render(payload))
         .then(()=>request('current')).then(render).catch(console.error)

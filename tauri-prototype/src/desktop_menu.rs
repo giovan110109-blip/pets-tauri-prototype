@@ -142,10 +142,7 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
             app,
             "实验工具",
             true,
-            &[
-                &passthrough,
-                &item("reveal-update", "打开安装包所在文件夹")?,
-            ],
+            &[&passthrough],
         )?)?;
     }
     root.append(&item("about", "关于醒酒器")?)?;
@@ -233,6 +230,7 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             }
             chat::reset(&app);
             app.state::<Accounts>().logout().await;
+            updates::account_changed(&app);
             roles::refresh(&app);
         }
         "login-start" => {
@@ -259,8 +257,7 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             settings.passthrough.store(next, Ordering::Relaxed);
             refresh(&app);
         }
-        "reveal-update" if settings.extras => updates::reveal(&app),
-        "check-update" if updates::available() && updates::menu_state(&app) == updates::MenuState::Idle => {
+        "check-update" if updates::available() && updates::menu_state(&app).presentation().1 => {
             tauri::async_runtime::spawn(updates::run(app.clone()));
         }
         "about" => {

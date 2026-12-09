@@ -7,7 +7,8 @@
     "dev": "node tauri-prototype/run.mjs dev",
     "check": "node tauri-prototype/run.mjs check",
     "pack:mac": "node tauri-prototype/run.mjs mac",
-    "pack:win": "node tauri-prototype/run.mjs win"
+    "pack:win": "node tauri-prototype/run.mjs win",
+    "update:manifest": "node tauri-prototype/signed-update-manifest.mjs"
   },
   "devDependencies": {
     "@awesome.me/webawesome": "3.15.0",

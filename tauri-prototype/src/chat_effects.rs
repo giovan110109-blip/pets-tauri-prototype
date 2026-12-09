@@ -33,6 +33,7 @@ impl Effects{
             let (kind,timestamp,ttl)=match (row["sender"].as_str(),row["kind"].as_str()){
                 (Some("pet"),Some("reminder")) if !group=>("confirmation",&row["confirmedAt"],1_600),
                 (Some("admin"),Some("heart")) if !group=>("heart",&row["createdAt"],WINDOW_MS),
+                (Some("admin"),Some("knock")) if !group=>("knock",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("text")) if row["interaction"]=="knock"&&!group=>("knock",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("text")) if row["interaction"].is_null()=>("text",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("reminder")) if row["gameNotice"]==true && row["confirmedAt"].is_null()=>("interaction",&row["createdAt"],WINDOW_MS),
@@ -105,6 +106,15 @@ mod tests{
         assert_eq!(got.len(),1);
         assert_eq!(got[0]["kind"],"text");
         assert!(effects.collect(&data,&[reminder],true).is_empty());
+    }
+    #[test]
+    fn knock_formats_are_routed_once_and_text_is_not_guessed() {
+        let mut tagged=row(1,"text","2026-01-01T00:00:01.000Z");
+        tagged["interaction"]=json!("knock");
+        let legacy=row(2,"knock","2026-01-01T00:00:01.000Z");
+        let text=row(3,"text","2026-01-01T00:00:01.000Z");
+        let events=Effects::default().collect(&json!({"serverTime":NOW,"recentKnocks":[tagged.clone()]}),&[tagged,legacy,text],true);
+        assert_eq!(events.iter().map(|fx|fx["kind"].as_str().unwrap()).collect::<Vec<_>>(),["knock","knock","text"]);
     }
     #[test]
     fn classifies_delivery_without_group_hearts_or_own_text_and_drops_hidden_effects(){

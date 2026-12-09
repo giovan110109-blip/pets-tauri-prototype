@@ -3,10 +3,11 @@ use base64::{engine::general_purpose::STANDARD,Engine};
 use reqwest::{Client,Url};
 use serde_json::{json,Value};
 use sha2::{Digest,Sha512};
-use std::{fs,io::Write,path::{Path,PathBuf},sync::{Mutex,atomic::{AtomicU64,Ordering}},time::Duration};
+use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::{Arc,Mutex,atomic::{AtomicBool,AtomicU64,Ordering}},time::Duration};
 use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
 use tauri_plugin_opener::OpenerExt;
-use tokio::sync::{Mutex as AsyncMutex,oneshot};
+use tauri_plugin_updater::UpdaterExt;
+use tokio::sync::{Mutex as AsyncMutex,Notify,oneshot};
 const MAX_MANIFEST:usize=128*1024;
 const MAX_INSTALLER:u64=250*1024*1024;
 const CHANNEL:&str="tauri-prototype";
@@ -81,6 +82,36 @@ impl Feed {
         }
     }
 }
+const MAX_RELEASE_NOTES:usize=4000;
+fn official_notes(mut lines:std::str::Lines<'_>)->String{
+    // Notes are display-only. Permit the plain, quoted and indented styles emitted by
+    // the version admin, without interpreting YAML tags or applying them to installer fields.
+    let Some(raw)=lines.find_map(|line|line.strip_prefix("releaseNotes:"))else{return String::new();};
+    let raw=raw.trim();
+    let text=if raw=="|"||raw=="|-"||raw=="|+"||raw==">"||raw==">-"||raw==">+"{
+        let indent=lines.clone().find(|line|!line.trim().is_empty()).map(|line|line.bytes().take_while(|&b|b==b' ').count()).unwrap_or(0);
+        if indent==0{return String::new();}
+        let mut text=String::new();
+        for line in lines{
+            let trimmed=if line.is_empty(){""}else{
+                let Some(line)=line.get(indent..).filter(|_|line.as_bytes()[..indent].iter().all(|&b|b==b' '))else{break;};
+                line
+            };
+            if !text.is_empty(){text.push('\n');}
+            text.push_str(trimmed);
+        }
+        text
+    }else if raw.starts_with('"'){
+        serde_json::from_str::<String>(raw).unwrap_or_default()
+    }else if let Some(quoted)=raw.strip_prefix('\'').and_then(|t|t.strip_suffix('\'')){
+        quoted.replace("''","'")
+    }else if matches!(raw,"null"|"~")||raw.starts_with(['!','&','*','{','[']){
+        String::new()
+    }else{
+        raw.to_owned()
+    };
+    text.trim().chars().take(MAX_RELEASE_NOTES).collect()
+}
 // Accept the server-generated scalar layout only. No YAML tags, links, or arbitrary installer paths.
 fn official_manifest(bytes:&[u8],os:&str,arch:&str)->Result<Option<Release>,String>{
     fn field<'a>(lines:&mut std::str::Lines<'a>,prefix:&str)->Option<&'a str>{
@@ -100,9 +131,7 @@ fn official_manifest(bytes:&[u8],os:&str,arch:&str)->Result<Option<Release>,Stri
         let decoded=STANDARD.decode(sha).ok()?;
         if STANDARD.encode(&decoded)!=sha{return None;}
         let digest=decoded.try_into().ok()?;
-        let notes=lines.next().and_then(|line|line.strip_prefix("releaseNotes: "))
-            .filter(|note|!note.starts_with(['|','>','\'','"']))
-            .unwrap_or_default().chars().take(600).collect();
+        let notes=official_notes(lines);
         Some(Some(Release{version:v.into(),file,digest,size,notes}))
     }
     parse(bytes,os,arch).ok_or_else(||"更新清单格式无效。".into())
@@ -244,27 +273,36 @@ pub(crate) enum MenuState {
     Checking,
     AwaitingConfirmation,
     Downloading(u64),
+    Verifying,
     Finished,
+    Ready,
+    Installing,
     Failed,
 }
 impl MenuState {
     pub(crate) fn presentation(self) -> (String, bool) {
         let text = match self {
             Self::Idle => "检查更新…",
-            Self::Checking => "正在检查更新…",
-            Self::AwaitingConfirmation => "等待确认更新…",
-            Self::Downloading(percent) => return (format!("正在下载更新 · {percent}%"), false),
-            Self::Finished => "更新下载完成",
-            Self::Failed => "更新下载未完成",
+            Self::Checking => "检查中…",
+            Self::AwaitingConfirmation => "待确认",
+            Self::Downloading(percent) => return (format!("下载中 · {percent}%"), true),
+            Self::Ready => "安装更新",
+            Self::Verifying => "校验中…",
+            Self::Finished => "下载完成",
+            Self::Installing => "安装中…",
+            Self::Failed => "下载失败",
         };
-        (text.into(), self == Self::Idle)
+        (text.into(), self != Self::Installing)
     }
 }
 
+struct Pending{
+    owner:String, release:Release, update:tauri_plugin_updater::Update, path:PathBuf,
+}
 struct Prompt{id:u64,view:Value,choice:oneshot::Sender<bool>}
 #[derive(Default)]
 pub struct Update{
-    task:AsyncMutex<()>,menu:Mutex<MenuState>,prompt:Mutex<Option<Prompt>>,last:Mutex<Option<PathBuf>>,serial:AtomicU64,
+    task:AsyncMutex<()>,foreground:AtomicBool,account_changed:Notify,pending:Mutex<Option<Arc<Pending>>>,menu:Mutex<MenuState>,prompt:Mutex<Option<Prompt>>,last:Mutex<Option<PathBuf>>,serial:AtomicU64,
 }
 fn contents(kind:&str,title:&str,message:&str,detail:&str,summary:&str,button:&str)->Value{
     json!({"type":kind,"title":title,"message":message,"detail":detail,"notes":summary,"confirmLabel":button})
@@ -279,8 +317,14 @@ fn set(app:&AppHandle,view:Value)->(u64,oneshot::Receiver<bool>){
 fn payload(app:&AppHandle)->Value{
     app.state::<Update>().prompt.lock().unwrap().as_ref().map(|p|json!({"id":p.id,"prompt":p.view})).unwrap_or(Value::Null)
 }
-fn window(app:&AppHandle)->tauri::Result<WebviewWindow>{
-    if let Some(window)=app.get_webview_window("update-prompt"){crate::placement::show(app,&window)?;return Ok(window);}
+fn present_window(app:&AppHandle,window:&WebviewWindow,focus:bool)->tauri::Result<()>{
+    if focus{return crate::placement::show(app,window);}
+    crate::desktop_appearance::restore_popup(window);
+    let _=crate::placement::position(app,window);
+    window.show()
+}
+fn window(app:&AppHandle,focus:bool)->tauri::Result<WebviewWindow>{
+    if let Some(window)=app.get_webview_window("update-prompt"){present_window(app,&window,focus)?;return Ok(window);}
     let window=WebviewWindowBuilder::new(app,"update-prompt",WebviewUrl::App("ui/update-prompt.html".into()))
         .title("醒酒器桌宠更新").inner_size(382.,326.).visible(false).focused(false).decorations(false).resizable(false)
         .on_navigation(|url|matches!((url.scheme(),url.host_str()),
@@ -290,9 +334,12 @@ fn window(app:&AppHandle)->tauri::Result<WebviewWindow>{
     let handle=app.clone();
     window.on_window_event(move|event|{
         match event {
-            tauri::WindowEvent::CloseRequested{api,..} if matches!(menu_state(&handle),MenuState::Downloading(_))=>{
+            tauri::WindowEvent::CloseRequested{api,..}=>{
                 api.prevent_close();
                 if let Some(window)=handle.get_webview_window("update-prompt"){let _=window.hide();}
+                if !matches!(menu_state(&handle),MenuState::Downloading(_)|MenuState::Verifying|MenuState::Installing){
+                    if let Some(p)=handle.state::<Update>().prompt.lock().unwrap().take(){let _=p.choice.send(false);}
+                }
             }
             tauri::WindowEvent::Destroyed=>{
                 let _=handle.state::<Update>().prompt.lock().unwrap().take();
@@ -300,22 +347,46 @@ fn window(app:&AppHandle)->tauri::Result<WebviewWindow>{
             _=>{}
         }
     });
-    crate::placement::show(app,&window)?;
+    present_window(app,&window,focus)?;
     Ok(window)
 }
 fn show(app:&AppHandle,prompt:Value)->(u64,oneshot::Receiver<bool>){
+    present(app,prompt,Some(true))
+}
+fn present(app:&AppHandle,prompt:Value,visible:Option<bool>)->(u64,oneshot::Receiver<bool>){
     let result=set(app,prompt);
-    if let Ok(window)=window(app){let _=window.emit("prototype-update-prompt",payload(app));}
-    else{let _=app.state::<Update>().prompt.lock().unwrap().take();}
+    if let Some(focus)=visible {
+        if let Ok(window)=window(app,focus){let _=window.emit("prototype-update-prompt",payload(app));}
+        else{let _=app.state::<Update>().prompt.lock().unwrap().take();}
+    }
     result
 }
+fn foreground(app:&AppHandle)->bool{
+    app.state::<Update>().foreground.load(Ordering::Relaxed)
+}
+fn show_during_check(app:&AppHandle,view:Value)->(u64,oneshot::Receiver<bool>){
+    present(app,view,foreground(app).then_some(true))
+}
 fn close(app:&AppHandle){
-    if let Some(window)=app.get_webview_window("update-prompt"){let _=window.close();}
+    if let Some(window)=app.get_webview_window("update-prompt"){let _=window.hide();}
     let _=app.state::<Update>().prompt.lock().unwrap().take();
 }
 #[tauri::command]
-pub fn update_reply(window:WebviewWindow,id:Option<u64>,choice:Option<bool>,background:Option<bool>)->Value{
+pub fn update_reply(window:WebviewWindow,id:Option<u64>,choice:Option<bool>,background:Option<bool>,reveal_file:Option<bool>)->Value{
     if window.label()!="update-prompt"{return Value::Null;}
+    if reveal_file==Some(true){
+        let mode=menu_state(window.app_handle());
+        let active=window.state::<Update>().prompt.lock().unwrap().as_ref()
+            .is_some_and(|prompt|Some(prompt.id)==id&&match prompt.view["type"].as_str(){
+                Some("ready")=>mode==MenuState::Finished&&prompt.view["installerAvailable"]==true,
+                Some("fallback")=>mode==MenuState::AwaitingConfirmation&&prompt.view["installerAvailable"]==true,
+                _=>false
+            });
+        if choice.is_none()&&background.is_none()&&active{
+            reveal(window.app_handle());
+        }
+        return Value::Null;
+    }
     if background==Some(true){
         let active=window.state::<Update>().prompt.lock().unwrap().as_ref()
             .is_some_and(|prompt|Some(prompt.id)==id&&prompt.view["type"]=="progress");
@@ -326,16 +397,279 @@ pub fn update_reply(window:WebviewWindow,id:Option<u64>,choice:Option<bool>,back
         let state=window.state::<Update>();let mut prompt=state.prompt.lock().unwrap();
         if prompt.as_ref().is_some_and(|p|p.id==id){
             if let Some(p)=prompt.take(){let _=p.choice.send(choice);}
+            if matches!(menu_state(window.app_handle()),MenuState::Verifying){let _=window.hide();}
         }
         return Value::Null;
     }
     if id.is_none()&&choice.is_none(){return payload(window.app_handle());}
     Value::Null
 }
-pub fn reveal(app:&AppHandle){
-    let file=app.state::<Update>().last.lock().unwrap().clone();
-    if let Some(path)=file.filter(|file|file.is_file()){let _=app.opener().reveal_item_in_dir(path);}
+fn update_root(app:&AppHandle)->tauri::Result<PathBuf>{
+    app.path().download_dir().map(|path|path.join("醒酒器桌宠更新"))
 }
+fn revealable(path:&Path,root:&Path)->bool{
+    let Some(folder)=path.parent()else{return false;};
+    folder.parent()==Some(root)
+        &&fs::symlink_metadata(folder).is_ok_and(|m|m.is_dir())
+        &&fs::symlink_metadata(path).is_ok_and(|m|m.is_file())
+        &&matches!(path.extension().and_then(|ext|ext.to_str()),Some("dmg"|"exe"))
+}
+fn reveal(app:&AppHandle){
+    let ok=update_root(app).ok().is_some_and(|root|{
+        if fs::create_dir_all(&root).is_err()||!fs::symlink_metadata(&root).is_ok_and(|m|m.is_dir()){return false;}
+        let last=app.state::<Update>().last.lock().unwrap().clone();
+        if let Some(file)=last.filter(|path|revealable(path,&root)){
+            if app.opener().reveal_item_in_dir(file).is_ok(){return true;}
+        }
+        // The directory is stable across restarts, including when the Windows installer ran and failed outside the app.
+        tauri_plugin_opener::open_path(root,None::<&str>).is_ok()
+    });
+    if !ok{crate::mcp_import::toast(app,"无法打开更新下载文件夹。","warning");}
+}
+fn verify_local_installer(path:&Path,root:&Path,release:&Release,extension:&str)->Result<(),String>{
+    let invalid=||"安装包已移动或内容有变化，请重新下载。".to_owned();
+    let folder=path.parent().ok_or_else(invalid)?;
+    if !root.is_absolute() || folder.parent()!=Some(root)
+        || path.file_name().and_then(|name|name.to_str())!=Some(release.file.as_str())
+        || path.extension().and_then(|ext|ext.to_str())!=Some(extension)
+        || [root,folder].iter().any(|&dir|!fs::symlink_metadata(dir).is_ok_and(|meta|meta.is_dir()))
+        || !fs::symlink_metadata(path).is_ok_and(|meta|meta.is_file()&&meta.len()==release.size) {
+        return Err(invalid());
+    }
+    let mut file=fs::File::open(path).map_err(|_|invalid())?.take(release.size+1);
+    let mut digest=Sha512::new();
+    let mut buf=[0u8;65536];
+    let mut count=0u64;
+    loop{
+        let n=file.read(&mut buf).map_err(|_|invalid())?;
+        if n==0{break;}
+        count+=n as u64;
+        digest.update(&buf[..n]);
+    }
+    if count!=release.size||digest.finalize()[..]!=release.digest[..]{return Err(invalid());}
+    Ok(())
+}
+
+fn ready_prompt(os:&str,notice:&str)->Value{
+    let (button,detail)=if os=="windows"{
+        ("启动安装程序","将打开 Windows 安装程序，请按屏幕上的提示继续。")
+    }else{
+        ("打开安装包","将打开 DMG，请将醒酒器桌宠拖到「应用程序」。")
+    };
+    let mut view=contents("ready","下载完成",if notice.is_empty(){"安装包已校验。"}else{notice},detail,"",button);
+    view["installerAvailable"]=json!(!notice.is_empty());
+    view
+}
+
+fn signed_artifact(os:&str,arch:&str,release:&Release)->Option<String>{
+    match (os,arch){
+        ("macos","arm64")=>Some(format!("Pets-Tauri-{}-arm64.app.tar.gz",release.version)),
+        ("windows","x64")=>Some(release.file.clone()),
+        _=>None
+    }
+}
+fn signed_candidate(data:&Value,release:&Release,os:&str,arch:&str)->bool{
+    let Some(file)=signed_artifact(os,arch,release)else{return false;};
+    let target=match (os,arch){("macos","arm64")=>"darwin-aarch64",("windows","x64")=>"windows-x86_64",_=>return false};
+    let expected=format!("{GITHUB_RELEASES}v{}/{file}",release.version);
+    let entry=&data["platforms"][target];
+    data["version"]==release.version&&entry["url"]==expected
+        &&entry["signature"].as_str().is_some_and(|v|!v.is_empty()&&v.len()<=4096&&STANDARD.decode(v).is_ok())
+        // No top-level or installer-specific entry may override the target we validated.
+        &&data["url"].is_null()&&data["signature"].is_null()
+}
+async fn check_signed(app:&AppHandle,client:&Client,release:&Release)->Result<Option<tauri_plugin_updater::Update>,String>{
+    if cfg!(debug_assertions)||!supported_official(){return Ok(None);}
+    let msg=||"暂时无法校验签名更新清单。".to_owned();
+    let url=Url::parse(&format!("{GITHUB_RELEASES}v{}/latest.json",release.version)).map_err(|_|msg())?;
+    let first=client.get(url.clone()).timeout(Duration::from_secs(8)).send().await.map_err(|_|msg())?;
+    if first.status()==reqwest::StatusCode::NOT_FOUND{return Ok(None);}
+    let response=if matches!(first.status().as_u16(),301|302|303|307|308){
+        let dest=first.headers().get(reqwest::header::LOCATION).and_then(|s|s.to_str().ok())
+            .and_then(github_asset_redirect).ok_or_else(msg)?;
+        client.get(dest).timeout(Duration::from_secs(8)).send().await.map_err(|_|msg())?
+    }else{first};
+    if response.status()!=reqwest::StatusCode::OK{return Err(msg());}
+    let bytes=crate::accounts::bounded(response,MAX_MANIFEST).await.map_err(|_|msg())?;
+    let value:Value=serde_json::from_slice(&bytes).map_err(|_|msg())?;
+    let (os,arch,_)=system();
+    if !signed_candidate(&value,release,os,arch){return Err(msg());}
+    let target=if os=="macos"{"darwin-aarch64"}else{"windows-x86_64"};
+    app.updater_builder().target(target).endpoints(vec![url]).map_err(|_|msg())?.build().map_err(|_|msg())?
+        .restore_update(value).map_err(|_|msg())
+}
+
+async fn fetch_signed(client:&Client,update:&tauri_plugin_updater::Update,release:&Release,
+    mut progress:impl FnMut(u64))->Result<Vec<u8>,String>{
+    let mut response=github_installer(client,update.download_url.clone()).await?;
+    let len=response.content_length();
+    let invalid=||"签名更新包大小无效，未安装。".to_owned();
+    if len.is_some_and(|n|n==0||n>MAX_INSTALLER||(cfg!(windows)&&n!=release.size)){return Err(invalid());}
+    let mut bytes=Vec::new();
+    let mut last=None;
+    while let Some(chunk)=response.chunk().await.map_err(|_|"下载中断，未安装。".to_owned())?{
+        if (bytes.len() as u64).saturating_add(chunk.len() as u64)>MAX_INSTALLER{return Err(invalid());}
+        bytes.extend_from_slice(&chunk);
+        let percent=len.map_or(0,|n|(bytes.len() as u64*100/n).min(99));
+        if last!=Some(percent){progress(percent);last=Some(percent);}
+    }
+    if bytes.is_empty()||len.is_some_and(|n|n!=bytes.len() as u64){return Err(invalid());}
+    if cfg!(windows)&&(release.size!=bytes.len() as u64||Sha512::digest(&bytes)[..]!=release.digest[..]){
+        return Err("Windows 安装包与官方更新清单不一致，未安装。".into());
+    }
+    Ok(bytes)
+}
+
+fn signed_ready_prompt(os:&str,release:&Release)->Value{
+    let (label,detail)=if os=="windows"{
+        ("退出并安装更新","桌宠会退出，然后打开 Windows 安装程序。")
+    }else{
+        ("重启并更新","桌宠会替换当前版本，然后重新打开。")
+    };
+    contents("signed-ready",&format!("新版 {} 已下载",release.version),
+        &format!("当前版本 {}",env!("CARGO_PKG_VERSION")),detail,&release.notes,label)
+}
+
+fn verified_bytes(path:&Path,update:&tauri_plugin_updater::Update,release:&Release)->Result<Vec<u8>,String>{
+    let invalid=||"更新包已移动，或内容、签名不匹配，请重新下载。".to_owned();
+    let meta=fs::symlink_metadata(path).map_err(|_|invalid())?;
+    if !meta.is_file()||!(1..=MAX_INSTALLER).contains(&meta.len()){return Err(invalid());}
+    let mut bytes=Vec::new();
+    fs::File::open(path).map_err(|_|invalid())?.take(MAX_INSTALLER+1)
+        .read_to_end(&mut bytes).map_err(|_|invalid())?;
+    if bytes.is_empty()||bytes.len() as u64>MAX_INSTALLER||
+        (cfg!(windows)&&(release.size!=bytes.len() as u64||Sha512::digest(&bytes)[..]!=release.digest[..])){
+        return Err(invalid());
+    }
+    update.verify(&bytes).map_err(|_|invalid())?;
+    Ok(bytes)
+}
+fn cache_signed(path:&Path,bytes:&[u8],verify:impl FnOnce(&[u8])->bool)->Result<(),String>{
+    if !verify(bytes){return Err("更新包签名或签名版本不匹配，未安装。".into());}
+    let failed=||"无法保存已下载的更新。".to_owned();
+    let root=path.parent().ok_or_else(failed)?;
+    fs::create_dir_all(root).map_err(|_|failed())?;
+    if !fs::symlink_metadata(root).is_ok_and(|m|m.is_dir()){return Err(failed());}
+    let mut file=tempfile::NamedTempFile::new_in(root).map_err(|_|failed())?;
+    file.write_all(bytes).and_then(|()|file.as_file().sync_all()).map_err(|_|failed())?;
+    file.persist(path).map_err(|_|failed())?;
+    Ok(())
+}
+fn pending_for(app:&AppHandle,owner:&str)->Option<Arc<Pending>>{
+    app.state::<Update>().pending.lock().unwrap().as_ref().filter(|p|p.owner==owner).cloned()
+}
+async fn offer_pending(app:&AppHandle,feed:&Feed,pending:Arc<Pending>,notify:bool)->bool{
+    if !feed.current_account(app){return false;}
+    set_menu_state(app,MenuState::Ready);
+    if !notify&&!foreground(app){return false;}
+    let (_,install)=present(app,signed_ready_prompt(system().0,&pending.release),Some(foreground(app)));
+    if !matches!(install.await,Ok(true))||!feed.current_account(app){return false;}
+    set_menu_state(app,MenuState::Installing);
+    let _=show(app,contents("info","正在安装更新","请稍候。","","",""));
+    let check=pending.clone();
+    let result=tauri::async_runtime::spawn_blocking(move||verified_bytes(&check.path,&check.update,&check.release)).await;
+    if !feed.current_account(app){return false;}
+    // Remove the ready state only after the explicit install decision, not when the window is dismissed.
+    app.state::<Update>().pending.lock().unwrap().take();
+    let bytes=match result{
+        Ok(Ok(bytes))=>bytes,
+        _=>return signed_fallback(app,"安装前校验失败，未安装。可重新检查更新。").await,
+    };
+    let release=&pending.release;
+    if cfg!(windows){
+        // Keep the download-zone mark and use the normal NSIS installer prompts.
+        let save=async{
+            let root=update_root(app).map_err(|_|())?;
+            fs::create_dir_all(&root).map_err(|_|())?;
+            if !fs::symlink_metadata(&root).is_ok_and(|m|m.is_dir()){return Err(());}
+            let staging=tempfile::Builder::new().prefix(&format!("signed-{}-",release.version)).tempdir_in(root).map_err(|_|())?;
+            let path=staging.path().join(&release.file);
+            let mut file=fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|_|())?;
+            file.write_all(&bytes).and_then(|()|file.sync_all()).map_err(|_|())?;
+            drop(file);
+            mark_quarantine(&path).await.map_err(|_|())?;
+            let _=staging.keep();
+            Ok::<PathBuf,()>(path)
+        }.await;
+        if let Ok(path)=save{
+            if !feed.current_account(app){return false;}
+            *app.state::<Update>().last.lock().unwrap()=Some(path.clone());
+            if tauri_plugin_opener::open_path(&path,None::<&str>).is_ok(){app.exit(0);return false;}
+            return signed_fallback_with_file(app,"系统未能启动 Windows 安装程序。",true).await;
+        }
+    }else{
+        let update=pending.update.clone();
+        let result=tauri::async_runtime::spawn_blocking(move||update.install(bytes)).await;
+        if matches!(result,Ok(Ok(()))){app.request_restart();return false;}
+    }
+    signed_fallback(app,"系统未能完成覆盖安装。").await
+}
+
+async fn signed_error(app:&AppHandle,reason:&str)->bool{
+    if foreground(app){signed_fallback(app,reason).await}else{false}
+}
+
+async fn run_signed(app:&AppHandle,client:&Client,feed:&Feed,release:&Release,update:tauri_plugin_updater::Update)->bool{
+    let Feed::Official{owner,..}=feed else{return false;};
+    if !feed.current_account(app){return false;}
+    let Ok(path)=app.path().app_cache_dir().map(|p|p.join("signed-update-v1").join("verified-update.bin"))
+        else{return signed_error(app,"无法访问本机更新缓存。").await;};
+    let (local,check,metadata)=(path.clone(),update.clone(),release.clone());
+    let cached=matches!(tauri::async_runtime::spawn_blocking(move||verified_bytes(&local,&check,&metadata)).await,Ok(Ok(_)));
+    if !feed.current_account(app){return false;}
+    if !cached{
+        // Once a different version is being downloaded the cache may be replaced, so do not
+        // leave a stale ready entry pointing at those bytes.
+        app.state::<Update>().pending.lock().unwrap().take();
+        let state=app.state::<Update>();
+        set_menu_state(app,MenuState::Downloading(0));
+        let (id,mut cancel)=show_during_check(app,contents("progress","正在下载更新","0%","关闭窗口只转到后台，不会取消下载。",&release.notes,""));
+        let progress=|percent|{
+            set_menu_state(app,MenuState::Downloading(percent));
+            if let Some(p)=state.prompt.lock().unwrap().as_mut().filter(|p|p.id==id){
+                p.view["message"]=json!(format!("{percent}%"));
+            }
+            if let Some(w)=app.get_webview_window("update-prompt"){let _=w.emit("prototype-update-prompt",payload(app));}
+        };
+        let bytes=match futures_util::future::select(Box::pin(fetch_signed(client,&update,release,progress)),Box::pin(&mut cancel)).await{
+            futures_util::future::Either::Left((Ok(bytes),_))=>bytes,
+            futures_util::future::Either::Left((Err(msg),_))=>return signed_error(app,&msg).await,
+            futures_util::future::Either::Right((_closed,_))=>return false,
+        };
+        if !feed.current_account(app){return false;}
+        // State stays in progress during signature verification, including when no UI was opened.
+        set_menu_state(app,MenuState::Verifying);
+        let _verification=show_during_check(app,contents("info","正在校验更新","正在验证更新包签名。","关闭窗口不会中断校验。",&release.notes,""));
+        let (cache,checked)=(path.clone(),update.clone());
+        match tauri::async_runtime::spawn_blocking(move||cache_signed(&cache,&bytes,|data|checked.verify(data).is_ok())).await {
+            Ok(Ok(()))=>{},
+            Ok(Err(msg))=>return signed_error(app,&msg).await,
+            Err(_)=>return signed_error(app,"无法校验更新包。").await,
+        }
+    }
+    if !feed.current_account(app){return false;}
+    let pending=Arc::new(Pending{owner:owner.clone(),release:release.clone(),update,path});
+    *app.state::<Update>().pending.lock().unwrap()=Some(pending.clone());
+    offer_pending(app,feed,pending,!cached).await
+}
+
+fn signed_fallback_prompt(reason:&str,has_file:bool)->Value{
+    let detail=if has_file{"已验签的安装程序已保留。打开文件夹就能手动安装。"}
+        else if cfg!(windows){"可下载官方 EXE，然后打开安装包文件夹手动更新。"}
+        else{"可下载官方 DMG，然后打开安装包文件夹手动更新。"};
+    let mut view=contents("fallback","覆盖更新未完成",reason,detail,"","下载手动安装包");
+    view["installerAvailable"]=json!(has_file);
+    view
+}
+async fn signed_fallback_with_file(app:&AppHandle,reason:&str,has_file:bool)->bool{
+    set_menu_state(app,MenuState::AwaitingConfirmation);
+    let (_,reply)=show(app,signed_fallback_prompt(reason,has_file));
+    matches!(reply.await,Ok(true))&&!has_file
+}
+async fn signed_fallback(app:&AppHandle,reason:&str)->bool{
+    signed_fallback_with_file(app,reason,false).await
+}
+
 fn supported_official()->bool {
     matches!(system(),("macos","arm64","dmg")|("windows","x64","exe"))
 }
@@ -359,46 +693,141 @@ fn set_menu_state(app: &AppHandle, next: MenuState) {
 struct MenuSession<'a>(&'a AppHandle);
 impl Drop for MenuSession<'_> {
     fn drop(&mut self) {
-        set_menu_state(self.0, MenuState::Idle);
+        let app=self.0;
+        let state=app.state::<Update>();
+        let accounts=app.state::<crate::accounts::Accounts>();
+        let next=accounts.role_identity().and_then(|(owner,_)|pending_for(app,&owner))
+            .map(|_|MenuState::Ready).unwrap_or_default();
+        // Release the hide-on-close guard before closing the transfer's progress window.
+        set_menu_state(app,next);
+        state.foreground.store(false,Ordering::Relaxed);
+        close(app);
     }
 }
 
-pub async fn run(app:AppHandle){
+const AUTO_CHECK_INTERVAL:Duration=Duration::from_secs(4*60*60);
+
+pub fn account_changed(app:&AppHandle){
+    let state=app.state::<Update>();
+    let current=app.state::<crate::accounts::Accounts>().role_identity().map(|(owner,_)|owner);
+    let mut pending=state.pending.lock().unwrap();
+    if pending.as_ref().is_some_and(|p|Some(&p.owner)!=current.as_ref()){pending.take();}
+    let cleared=pending.is_none();
+    drop(pending);
+    if cleared&&matches!(menu_state(app),MenuState::Ready){
+        set_menu_state(app,MenuState::Idle);
+        close(app);
+    }
+    state.account_changed.notify_one();
+}
+
+pub async fn watch(app:AppHandle){
+    if cfg!(debug_assertions)||!supported_official()||independent_feed().is_some()||
+        app.state::<crate::accounts::Accounts>().is_isolated(){return;}
+    let state=app.state::<Update>();
+    loop{
+        run_mode(app.clone(),false).await;
+        let next=state.account_changed.notified();
+        let interval=tokio::time::sleep(AUTO_CHECK_INTERVAL);
+        let _=futures_util::future::select(Box::pin(next),Box::pin(interval)).await;
+    }
+}
+
+pub async fn run(app:AppHandle){run_mode(app,true).await;}
+
+async fn run_mode(app:AppHandle,manual:bool){
     if !available(){return;}
     let state=app.state::<Update>();
-    let Ok(_lease)=state.task.try_lock()else{if let Some(win)=app.get_webview_window("update-prompt"){let _=win.set_focus();}return;};
+    let Ok(_lease)=state.task.try_lock()else{
+        if manual{
+            state.foreground.store(true,Ordering::Relaxed);
+            if !matches!(menu_state(&app),MenuState::Installing)&&!payload(&app).is_null(){
+                if let Ok(win)=window(&app,true){let _=win.emit("prototype-update-prompt",payload(&app));}
+            }
+        }
+        return;
+    };
+    state.foreground.store(manual,Ordering::Relaxed);
     let _menu_session = MenuSession(&app);
-    set_menu_state(&app, MenuState::Checking);
     let report=|kind:&str,title:&str,message:&str|show(&app,contents(kind,title,message,"","",""));
     let feed=if let Some(base)=independent_feed(){Feed::Independent(base)}else{
         let accounts=app.state::<crate::accounts::Accounts>();
         if accounts.is_isolated(){
-            let _=report("info","检查更新","本地联调环境不连接正式更新服务。").1.await;close(&app);return;
+            if manual{let _=report("info","检查更新","本地联调环境不连接正式更新服务。").1.await;}
+            return;
         }
         let Some((owner,token))=accounts.role_identity().and_then(|(owner,_)|accounts.role_token(&owner).map(|token|(owner,token))) else {
-            let _=report("info","检查更新",SIGN_IN).1.await;close(&app);return;
+            if manual{let _=report("info","检查更新",SIGN_IN).1.await;}
+            return;
         };
         Feed::Official{owner,token}
     };
     let Ok(client)=client()else{return;};
-    let (_,mut dismissed)=show(&app,contents("info","检查更新","正在检查桌宠更新…","","",""));
+    if manual{
+        if let Feed::Official{owner,..}=&feed{
+            if let Some(pending)=pending_for(&app,owner){
+                let release=pending.release.clone();
+                if !offer_pending(&app,&feed,pending,false).await{return;}
+                download_manual(&app,&client,&feed,&release,true).await;
+                return;
+            }
+        }
+    }
+    set_menu_state(&app, MenuState::Checking);
+    let (_,mut dismissed)=show_during_check(&app,contents("info","检查更新","正在检查桌宠更新…","","",""));
     let outcome=match futures_util::future::select(Box::pin(check_feed(&client,&feed)),Box::pin(&mut dismissed)).await{
         futures_util::future::Either::Left((data,_))=>data,
-        futures_util::future::Either::Right((_closed,pending))=>{drop(pending);close(&app);return;}
+        futures_util::future::Either::Right((_closed,pending))=>{drop(pending);return;}
     };
+    if !feed.current_account(&app){return;}
     let release=match outcome{
         Ok(Some(data))=>data,
-        Ok(None)=>{let _=report("info","已是最新版本",env!("CARGO_PKG_VERSION")).1.await;close(&app);return;},
-        Err(message)=>{let _=report("warning","暂时无法检查更新",&message).1.await;close(&app);return;}
+        Ok(None)=>{
+            state.pending.lock().unwrap().take();
+            if foreground(&app){let _=report("info","已是最新版本",env!("CARGO_PKG_VERSION")).1.await;}
+            return;
+        },
+        Err(message)=>{
+            if foreground(&app){let _=report("warning","暂时无法检查更新",&message).1.await;}
+            return;
+        }
     };
-    set_menu_state(&app, MenuState::AwaitingConfirmation);
-    let (_,choice)=show(&app,contents("question","发现桌宠新版本",&format!("版本 {} 可以下载。",release.version),
-        "下载完成后由你手动安装。",&release.notes,"下载更新"));
-    if !matches!(choice.await,Ok(true)){close(&app);return;}
-    if !feed.current_account(&app){
-        let _=report("warning","无法下载","账号已切换，请重新检查更新。").1.await;close(&app);return;
+    let mut manual_confirmed=false;
+    if let Feed::Official{owner,..}=&feed {
+        if let Some(pending)=pending_for(&app,owner).filter(|p|p.release.version==release.version&&p.release.digest==release.digest){
+            if offer_pending(&app,&feed,pending,false).await{download_manual(&app,&client,&feed,&release,true).await;}
+            return;
+        }
+        match check_signed(&app,&client,&release).await{
+            Ok(Some(update))=>{
+                if !run_signed(&app,&client,&feed,&release,update).await{return;}
+                manual_confirmed=true;
+            }
+            Ok(None)=>{},
+            Err(message)=>{
+                if !signed_error(&app,&message).await{return;}
+                manual_confirmed=true;
+            }
+        }
     }
-    let Ok(root)=app.path().download_dir().map(|p|p.join("醒酒器桌宠更新"))else{
+    // Older and independent unsigned feeds keep the explicit manual download flow.
+    if !foreground(&app){return;}
+    if !manual_confirmed{
+        set_menu_state(&app, MenuState::AwaitingConfirmation);
+        let (_,choice)=show(&app,contents("question","发现桌宠新版本",&format!("版本 {} 可以下载。",release.version),
+            "下载完成后由你手动安装。",&release.notes,"下载更新"));
+        if !matches!(choice.await,Ok(true)){close(&app);return;}
+    }
+    download_manual(&app,&client,&feed,&release,manual_confirmed).await;
+}
+
+async fn download_manual(app:&AppHandle,client:&Client,feed:&Feed,release:&Release,from_fallback:bool){
+    let state=app.state::<Update>();
+    let report=|kind:&str,title:&str,message:&str|show(app,contents(kind,title,message,"","",""));
+    if !feed.current_account(app){
+        let _=report("warning","无法下载","账号已切换，请重新检查更新。").1.await;return;
+    }
+    let Ok(root)=update_root(&app)else{
         let _=report("warning","无法下载","找不到本机下载目录。").1.await;close(&app);return;
     };
     set_menu_state(&app, MenuState::Downloading(0));
@@ -422,9 +851,34 @@ pub async fn run(app:AppHandle){
     match finished{
         Ok(file)=>{
             set_menu_state(&app, MenuState::Finished);
-            *state.last.lock().unwrap()=Some(file);
-            let (_,choice)=show(&app,contents("question","下载完成","安装包已校验。","打开所在文件夹后，可自行安装。","","打开所在文件夹"));
-            if matches!(choice.await,Ok(true)){reveal(&app);}
+            *state.last.lock().unwrap()=Some(file.clone());
+            let (os,_,extension)=system();
+            let mut notice="";
+            loop {
+                let mut view=ready_prompt(os,notice);
+                view["notes"]=json!(release.notes);
+                // The DMG/EXE is also a valid fallback after a failed signed update,
+                // even before the user tries the manual open action.
+                if from_fallback { view["installerAvailable"]=json!(true); }
+                let (_,choice)=show(app,view);
+                if !matches!(choice.await,Ok(true)){break;}
+                let (path,base,metadata)=(file.clone(),root.clone(),release.clone());
+                let verified=tauri::async_runtime::spawn_blocking(move||
+                    verify_local_installer(&path,&base,&metadata,extension)).await;
+                if !matches!(verified,Ok(Ok(()))){
+                    *state.last.lock().unwrap()=None;
+                    let _=report("warning","未打开安装包","安装包已移动或内容有变化，请重新下载。").1.await;
+                    break;
+                }
+                if let Err(message)=mark_quarantine(&file).await{
+                    *state.last.lock().unwrap()=None;
+                    let _=report("warning","未打开安装包",&message).1.await;
+                    break;
+                }
+                if !feed.current_account(app){break;}
+                if tauri_plugin_opener::open_path(&file,None::<&str>).is_ok(){break;}
+                notice="系统未能打开安装包。可重试，或打开所在文件夹。";
+            }
         },
         Err(message)=>{
             set_menu_state(&app, MenuState::Failed);
@@ -438,20 +892,145 @@ pub async fn run(app:AppHandle){
 mod tests{
     use super::*;
     #[test]
-    fn update_menu_is_actionable_only_when_idle() {
+    fn update_menu_reopens_current_state_and_only_locks_during_install() {
         assert_eq!(MenuState::Idle.presentation(), ("检查更新…".into(), true));
         for state in [
             MenuState::Checking, MenuState::AwaitingConfirmation, MenuState::Downloading(0),
             MenuState::Downloading(43), MenuState::Downloading(99), MenuState::Finished, MenuState::Failed,
+            MenuState::Ready,MenuState::Verifying,
         ] {
-            assert!(!state.presentation().1);
+            assert!(state.presentation().1);
         }
-        assert_eq!(MenuState::Downloading(0).presentation().0, "正在下载更新 · 0%");
-        assert_eq!(MenuState::Downloading(43).presentation().0, "正在下载更新 · 43%");
-        assert_eq!(MenuState::Downloading(99).presentation().0, "正在下载更新 · 99%");
+        assert!(!MenuState::Installing.presentation().1);
+        assert_eq!(MenuState::Ready.presentation(),("安装更新".into(),true));
+        assert_eq!(MenuState::Downloading(0).presentation().0, "下载中 · 0%");
+        assert_eq!(MenuState::Downloading(43).presentation().0, "下载中 · 43%");
+        assert_eq!(MenuState::Downloading(99).presentation().0, "下载中 · 99%");
+    }
+
+    #[test]
+    fn notes_support_human_text_from_the_release_admin() {
+        assert_eq!(official_notes("releaseNotes: |-\n  第一条\n  第二条\nreleaseDate: tomorrow".lines()),"第一条\n第二条");
+        assert_eq!(official_notes("releaseNotes: 'Fix: Don''t retry'".lines()),"Fix: Don't retry");
+        assert_eq!(official_notes("releaseNotes: !malformed".lines()),"");
+        assert_eq!(official_notes("releaseDate: tomorrow".lines()),"");
+        let long=format!("releaseNotes: {}", "修".repeat(4100));
+        assert_eq!(official_notes(long.lines()).chars().count(),4000);
+    }
+
+    #[test]
+    fn signed_download_card_has_versions_notes_and_platform_install_action(){
+        let r=Release{version:"9.0.0".into(),file:"installer".into(),size:1,digest:[0;64],notes:"修复聊天。\n改进显示。".into()};
+        let mac=signed_ready_prompt("macos",&r);
+        let win=signed_ready_prompt("windows",&r);
+        assert_eq!(mac["type"],"signed-ready");
+        assert_eq!(mac["title"],"新版 9.0.0 已下载");
+        assert!(mac["message"].as_str().unwrap().contains(env!("CARGO_PKG_VERSION")));
+        assert_eq!(mac["notes"],r.notes);
+        assert_eq!(mac["confirmLabel"],"重启并更新");
+        assert_eq!(win["confirmLabel"],"退出并安装更新");
+        assert!(mac["installerAvailable"].is_null());
+        assert_eq!(AUTO_CHECK_INTERVAL.as_secs(),14400);
+        assert_eq!(ready_prompt("windows","")["installerAvailable"],false);
+        assert_eq!(ready_prompt("windows","系统未能打开安装包")["installerAvailable"],true);
     }
 
     const SAMPLE:&[u8]=b"fixture only; not an installer";
+
+    #[test]
+    fn only_verified_bytes_are_written_to_the_single_update_cache(){
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("signed-update-v1").join("verified-update.bin");
+        assert!(cache_signed(&path,SAMPLE,|_|false).is_err());
+        assert!(!path.exists());
+        cache_signed(&path,SAMPLE,|data|data==SAMPLE).unwrap();
+        assert_eq!(fs::read(&path).unwrap(),SAMPLE);
+        assert!(cache_signed(&path,b"corrupted",|data|data==SAMPLE).is_err());
+        assert_eq!(fs::read(&path).unwrap(),SAMPLE);
+        cache_signed(&path,b"new verified",|data|data==b"new verified").unwrap();
+        assert_eq!(fs::read(&path).unwrap(),b"new verified");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(),1);
+    }
+
+    #[test]
+    fn installer_folder_fallback_targets_only_an_installer_inside_the_download_root(){
+        let root=tempfile::tempdir().unwrap();
+        let folder=root.path().join("signed-fixture");
+        fs::create_dir(&folder).unwrap();
+        let file=folder.join("Pets-Setup-9.9.9-x64.exe");
+        fs::write(&file,SAMPLE).unwrap();
+        assert!(revealable(&file,root.path()));
+        assert!(!revealable(&file,&folder));
+        assert!(!revealable(&folder,root.path()));
+        let partial=folder.join("download.part");
+        fs::write(&partial,SAMPLE).unwrap();
+        assert!(!revealable(&partial,root.path()));
+        #[cfg(unix)]{
+            let link=folder.join("fake.exe");
+            std::os::unix::fs::symlink(&file,&link).unwrap();
+            assert!(!revealable(&link,root.path()));
+        }
+        assert_eq!(signed_fallback_prompt("failed",true)["installerAvailable"],true);
+        assert_eq!(signed_fallback_prompt("failed",false)["confirmLabel"],"下载手动安装包");
+    }
+
+    #[test]
+    fn signed_candidate_is_bound_to_the_authenticated_release_and_exact_github_asset(){
+        let r=Release{version:"9.9.9".into(),file:"Pets-Setup-9.9.9-x64.exe".into(),digest:[0;64],size:1,notes:String::new()};
+        let mac=format!("{GITHUB_RELEASES}v9.9.9/Pets-Tauri-9.9.9-arm64.app.tar.gz");
+        let win=format!("{GITHUB_RELEASES}v9.9.9/{}",r.file);
+        let sig=STANDARD.encode(b"syntactic test only");
+        let value=json!({"version":r.version,"platforms":{"darwin-aarch64":{"url":mac,"signature":sig},"windows-x86_64":{"url":win,"signature":sig}}});
+        assert!(signed_candidate(&value,&r,"macos","arm64"));
+        assert!(signed_candidate(&value,&r,"windows","x64"));
+        assert!(!signed_candidate(&value,&r,"windows","arm64"));
+        for value in [
+            json!({"version":"9.9.8","platforms":value["platforms"]}),
+            json!({"version":"9.9.9","url":"https://example.test/rogue.exe","platforms":value["platforms"]}),
+            json!({"version":"9.9.9","platforms":{"windows-x86_64":{"url":mac,"signature":sig}}}),
+            json!({"version":"9.9.9","platforms":{"windows-x86_64":{"url":format!("{win}?fake=1"),"signature":sig}}}),
+            json!({"version":"9.9.9","platforms":{"windows-x86_64":{"url":win,"signature":""}}}),
+        ]{assert!(!signed_candidate(&value,&r,"windows","x64"));}
+    }
+
+
+    #[test]
+    fn completed_prompt_distinguishes_windows_installer_from_macos_disk_image(){
+        let mac=ready_prompt("macos","");
+        let win=ready_prompt("windows","");
+        assert_eq!(mac["type"],"ready");
+        assert_eq!(win["type"],"ready");
+        assert_eq!(mac["confirmLabel"],"打开安装包");
+        assert_eq!(win["confirmLabel"],"启动安装程序");
+        assert!(mac["detail"].as_str().unwrap().contains("DMG"));
+        assert!(win["detail"].as_str().unwrap().contains("Windows"));
+    }
+
+    #[test]
+    fn opening_requires_the_exact_downloaded_file_and_rechecks_its_contents(){
+        let dir=tempfile::tempdir().unwrap();
+        let folder=dir.path().join("download-session");
+        fs::create_dir(&folder).unwrap();
+        for (os,arch,ext) in [("macos","arm64","dmg"),("windows","x64","exe")]{
+            let name=format!("Pets-Tauri-9.9.9-{os}-{arch}.{ext}");
+            let path=folder.join(&name);
+            let release=Release{version:"9.9.9".into(),file:name,digest:Sha512::digest(SAMPLE).into(),size:SAMPLE.len() as u64,notes:String::new()};
+            fs::write(&path,SAMPLE).unwrap();
+            assert!(verify_local_installer(&path,dir.path(),&release,ext).is_ok());
+            assert!(verify_local_installer(&path,dir.path(),&release,"zip").is_err());
+            assert!(verify_local_installer(&path,&folder,&release,ext).is_err());
+            fs::write(&path,vec![b'x';SAMPLE.len()]).unwrap();
+            assert!(verify_local_installer(&path,dir.path(),&release,ext).is_err());
+            fs::remove_file(&path).unwrap();
+            assert!(verify_local_installer(&path,dir.path(),&release,ext).is_err());
+            #[cfg(unix)] {
+                let sample=dir.path().join("not-the-download");
+                fs::write(&sample,SAMPLE).unwrap();
+                std::os::unix::fs::symlink(sample,&path).unwrap();
+                assert!(verify_local_installer(&path,dir.path(),&release,ext).is_err());
+            }
+        }
+    }
     fn release(sha:&str)->Value{
         let (os,arch,ext)=system();
         let [major,minor,patch]=version(env!("CARGO_PKG_VERSION")).unwrap();
@@ -547,8 +1126,8 @@ mod tests{
             let mut progress=vec![];
             let saved=download(&client,&url,&release,root.path(),false,|n| {
                 let (title, enabled) = MenuState::Downloading(n).presentation();
-                assert!(!enabled);
-                assert_eq!(title, format!("正在下载更新 · {n}%"));
+                assert!(enabled);
+                assert_eq!(title, format!("下载中 · {n}%"));
                 progress.push(n);
             }).await.unwrap();
             assert_eq!(fs::read(saved).unwrap(),SAMPLE);assert_eq!(progress.last(),Some(&99));

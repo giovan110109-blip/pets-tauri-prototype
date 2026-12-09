@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
+import { homedir, userInfo } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -10,8 +11,23 @@ const env = { ...process.env }
 const cargo = process.platform === 'win32' ? 'cargo.exe' : 'cargo'
 const mode = process.argv[2]
 const plan = process.argv.includes('--plan')
+const signedUpdater = process.argv.includes('--signed-updater')
 if (!['dev','check','win','mac'].includes(mode)) throw Error('用 npm start、npm run check、npm run pack:mac 或 npm run pack:win。')
 const packaging = ['mac','win'].includes(mode)
+if (signedUpdater && !packaging) throw Error('--signed-updater 只能用于打包。')
+if (signedUpdater && !plan && !env.TAURI_SIGNING_PRIVATE_KEY && process.platform === 'darwin') {
+  const key = join(homedir(), '.config', 'giovan-pets', 'updater', 'signing.key')
+  if (existsSync(key)) {
+    const credential = spawnSync('/usr/bin/security', ['find-generic-password',
+      '-s', 'cn.giovan.pets-tauri-prototype.updater-key', '-a', userInfo().username, '-w'],
+      {encoding:'utf8', stdio:['ignore','pipe','ignore'], timeout:15000})
+    if (credential.status !== 0 || !credential.stdout?.trim()) throw Error('无法从登录钥匙串读取桌宠更新密钥密码。')
+    env.TAURI_SIGNING_PRIVATE_KEY = key
+    env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD = credential.stdout.trim()
+  }
+}
+if (signedUpdater && !plan && !env.TAURI_SIGNING_PRIVATE_KEY) throw Error('签名打包需要本机签名密钥，或安全注入 TAURI_SIGNING_PRIVATE_KEY。')
+
 const localCargo = join(root, '.toolchain', 'cargo')
 const localRustup = join(root, '.toolchain', 'rustup')
 const cargoBin = join(localCargo, 'bin')
@@ -65,7 +81,12 @@ if (!packaging) {
   const cli = plan ? '@tauri-apps/cli/tauri.js' : require.resolve('@tauri-apps/cli/tauri.js')
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
   const target = mode === 'mac' ? arch + '-apple-darwin' : crossWin ? 'x86_64-pc-windows-gnu' : 'x86_64-pc-windows-msvc'
-  const options = crossWin ? ['--config', '{"bundle":{"useLocalToolsDir":true}}'] : []
+  const override = {}
+  if (crossWin || signedUpdater) override.bundle = {
+    ...(crossWin ? {useLocalToolsDir:true} : {}),
+    ...(signedUpdater ? {createUpdaterArtifacts:true} : {}),
+  }
+  const options = override.bundle ? ['--config', JSON.stringify(override)] : []
   run(process.execPath, [cli, 'build', '--target', target, '--bundles',
-    mode === 'mac' ? 'dmg' : 'nsis', ...options, '--', ...flags])
+    mode === 'mac' ? (signedUpdater ? 'app,dmg' : 'dmg') : 'nsis', ...options, '--', ...flags])
 }

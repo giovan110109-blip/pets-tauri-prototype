@@ -230,7 +230,52 @@ function renderMentionText(content, message, members) {
   content.append(rendered)
 }
 
-function addMessages(items, position, animateHearts = false) {
+function isChatKnock(message) {
+  // Current server stores knock as a text row with a typed interaction marker.
+  return message.kind === 'knock' || (message.kind === 'text' && message.interaction === 'knock')
+}
+
+function knockChip(isMine, animate = false) {
+  const card = document.createElement('button')
+  card.type = 'button'
+  card.className = 'knock-chip'
+  card.setAttribute('aria-label', isMine ? '轻轻敲了对方两下，重播' : '轻轻敲了你两下，重播')
+  card.title = '重播敲敲'
+  const mark = document.createElement('span')
+  mark.className = 'knock-mark'
+  mark.setAttribute('aria-hidden', 'true')
+  const text = document.createElement('span')
+  text.textContent = isMine ? '轻轻敲了对方两下' : '轻轻敲了你两下'
+  const replay = document.createElement('span')
+  replay.className = 'knock-replay'
+  replay.setAttribute('aria-hidden', 'true')
+  replay.textContent = '↻'
+  const move = () => {
+    card.classList.remove('knock-arrived')
+    void card.offsetWidth
+    card.classList.add('knock-arrived')
+  }
+  card.append(mark, text, replay)
+  card.addEventListener('animationend', () => card.classList.remove('knock-arrived'))
+  card.addEventListener('click', () => {
+    move()
+    window.pet.replayKnock?.()
+  })
+  if (animate) move()
+  return card
+}
+
+function upgradeKnockCard(entry, message, group) {
+  // Older local cache records didn't retain interaction. Hydrate in place when
+  // history supplies the real marker; don't turn literal "敲敲你" text into a knock.
+  if (group || !entry || isChatKnock(entry.message) || !isChatKnock(message)) return false
+  entry.bubble.classList.add('knock-card')
+  entry.content.replaceChildren(knockChip(message.sender === 'pet'))
+  entry.message = message
+  return true
+}
+
+function addMessages(items, position, animateReactions = false) {
   rememberPreviews(items.filter((item) => !item.localDelivery))
   const oldHeight = conversation.scrollHeight
   const nearEnd = oldHeight - conversation.scrollTop - conversation.clientHeight < 48
@@ -248,6 +293,7 @@ function addMessages(items, position, animateHearts = false) {
       }
     }
     if (messages.has(message.id)) {
+      upgradeKnockCard(messages.get(message.id), message, group)
       if (message.confirmedAt) applyConfirmation(message)
       continue
     }
@@ -262,22 +308,35 @@ function addMessages(items, position, animateHearts = false) {
     const content = document.createElement('p')
     if (message.kind === 'heart') {
       content.className = 'heart-message'
-      if (animateHearts) content.classList.add('heart-arrived')
+      bubble.classList.add('heart-card')
+      const replay = document.createElement('button')
+      replay.type = 'button'
+      replay.className = 'heart-replay'
+      replay.setAttribute('aria-label', '重播爱心雨')
+      replay.title = '重播爱心雨'
       const icon = document.createElement('span')
       icon.setAttribute('aria-hidden', 'true')
       icon.className = 'heart-icon'
-      icon.textContent = '♥'
-      content.append(icon, '爱心')
+      const glass = document.createElement('span')
+      glass.className = 'glass-heart'
+      icon.append(glass)
+      replay.append(icon, '爱心')
+      replay.addEventListener('click', () => {
+        content.classList.remove('heart-arrived')
+        void icon.offsetWidth
+        content.classList.add('heart-arrived')
+        window.pet.replayHeartRain?.()
+      })
+      glass.addEventListener('animationend', () => content.classList.remove('heart-arrived'))
+      if (animateReactions) content.classList.add('heart-arrived')
+      content.append(replay)
+    } else if (!group && isChatKnock(message)) {
+      bubble.classList.add('knock-card')
+      content.append(knockChip(message.sender === 'pet', animateReactions))
     } else if (group && message.kind === 'text') {
       renderMentionText(content, message, members)
     } else {
       content.textContent = message.text
-    }
-    if (message.kind === 'reminder') {
-      bubble.classList.add('reminder-card')
-      const title = document.createElement('strong')
-      title.textContent = message.sender === 'pet' ? '提醒对方' : '收到提醒'
-      bubble.append(title)
     }
     const time = document.createElement('time')
     time.dateTime = message.createdAt
@@ -289,7 +348,21 @@ function addMessages(items, position, animateHearts = false) {
       sender.textContent = message.senderName?.trim() || '群成员'
       bubble.append(sender)
     }
-    bubble.append(content, time)
+    if (message.kind === 'reminder') {
+      bubble.classList.add('reminder-card')
+      const heading = document.createElement('div')
+      heading.className = 'reminder-heading'
+      const badge = document.createElement('span')
+      badge.className = 'reminder-bell'
+      badge.setAttribute('aria-hidden', 'true')
+      const title = document.createElement('strong')
+      title.textContent = message.sender === 'pet' ? '提醒对方' : '收到提醒'
+      content.classList.add('reminder-body')
+      heading.append(title, time)
+      bubble.append(badge, heading, content)
+    } else {
+      bubble.append(content, time)
+    }
     if (!group && (message.social === 'visit' || message.social === 'photo')) {
       const details = document.createElement('button')
       details.type = 'button'
@@ -319,7 +392,7 @@ function addMessages(items, position, animateHearts = false) {
       }
       bubble.append(gameButton)
     }
-    const entry = { message, row, avatar, receipt, content, gameAction, gameButton }
+    const entry = { message, row, avatar, bubble, receipt, content, gameAction, gameButton }
     renderGameReminder(entry)
     messages.set(message.id, entry)
     renderConfirmation(entry)
@@ -383,8 +456,8 @@ function renderConfirmation(entry) {
       selected?.canSend && !isGroup(selected) && selected.conversationId === message.conversationId) {
     const confirm = document.createElement('button')
     confirm.type = 'button'
-    confirm.className = 'reminder-confirm-button'
-    confirm.textContent = '收到啦'
+    confirm.className = 'reminder-confirm-button reminder-ack'
+    confirm.textContent = '确认'
     confirm.onclick = async () => {
       const scope = selection
       confirm.disabled = true

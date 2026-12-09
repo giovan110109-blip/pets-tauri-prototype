@@ -145,7 +145,7 @@ test('incoming text without a peek motion still interrupts music and resumes onl
     })
     vm.runInContext(part('function incomingBuiltInSheet(', 'window.pet.onIncomingHeart?.(')+
       part('function clearIncomingText()', 'window.pet.onIncomingConfirmation')+
-      part('window.pet.onIncomingText?.(', 'window.pet.onMotion('),ctx)
+      part('function playTextFeedback(', 'window.pet.onMotion('),ctx)
     ctx.receiveText(1)
     assert.equal(ctx.currentMotion,'idle')
     assert.equal(notes.hidden,true)
@@ -209,7 +209,7 @@ function systemFixture() {
   const {ctx,log,timers}=setup()
   Object.assign(ctx,{
     windowVisible:true,systemAsleep:false,lowPower:false,
-    clearIncomingHeart:()=>{},clearIncomingText:()=>{},showMessageNotice:()=>{},
+    clearIncomingHeart:()=>{},clearIncomingText:()=>{},stopKnockEffect:()=>{},showMessageNotice:()=>{},
     idleTimer:undefined,lastIdleMotion:undefined,
   })
   Object.assign(ctx.window.pet,{

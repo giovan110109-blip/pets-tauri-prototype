@@ -10,7 +10,7 @@ const presets = JSON.parse(readFileSync(here('../ui/quick-reminder-defaults.json
 // dist is exclusively generated for this Tauri app; don't carry stale files into a bundle.
 rmSync(here('dist'), { recursive: true, force: true })
 for (const dir of ['dist/ui', 'dist/assets/brand', 'dist/build']) mkdirSync(here(dir), { recursive: true })
-for (const file of ['pet.css', 'pet.js', 'desktop-appearance.js', 'desktop-popup-resize.css', 'pet-motion-data.js', 'theme.css', 'feedback.css',
+for (const file of ['glass-heart.css', 'pet.css', 'pet.js', 'desktop-appearance.js', 'desktop-popup-resize.css', 'pet-motion-data.js', 'theme.css', 'feedback.css',
   'bubble.css', 'bubble.js', 'personal-reminders.css', 'personal-reminders.js','mcp-settings.css','mcp-settings.js','feedback-window.js','update-prompt.js','update-prompt.css', 'account.css', 'account.js', 'profile.css', 'profile.js', 'role-picker.js', 'role-picker.css', 'local-actions.js', 'local-actions.css',
   'local-actions-preview.js', 'local-actions-receiving.js', 'local-actions-community.js', 'local-actions-reminders.js', 'pet-select.css', 'pet-select-chevron.svg', 'chat.css', 'chat.js', 'chat-presence.css', 'chat-presence.js',
   'chat-mentions.js', 'pet-social.css', 'pet-social.js', 'pet-social-art.js', 'game-gomoku.js', 'game-gomoku.css', 'game-draw.js', 'game-draw.css', 'pet-visitor.css','pet-visitor.js']) {

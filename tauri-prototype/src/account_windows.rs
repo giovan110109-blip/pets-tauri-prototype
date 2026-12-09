@@ -92,6 +92,7 @@ pub async fn account_login(window: WebviewWindow, username: String, password: St
     if window.label() != "account" { return fail("请在登录窗口操作。"); }
     let Some(_busy) = Busy::enter(&requests.credentials) else { return fail("请等待上一项操作完成。"); };
     reply(accounts.login(&username, &password).await.map(|()| {
+        crate::updates::account_changed(window.app_handle());
         crate::chat::reset(window.app_handle());
         crate::roles::refresh(window.app_handle());
         json!({ "ok": true })

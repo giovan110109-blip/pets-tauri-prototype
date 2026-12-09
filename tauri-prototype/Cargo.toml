@@ -23,6 +23,7 @@ image = { version = "0.25", default-features = false, features = ["png", "webp"]
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 tauri = { version = "2.12.1", features = ["tray-icon", "image-png"] }
+tauri-plugin-updater = { version = "=2.14.1", default-features = false, features = ["native-tls"] }
 
 [features]
 default = ["custom-protocol"]

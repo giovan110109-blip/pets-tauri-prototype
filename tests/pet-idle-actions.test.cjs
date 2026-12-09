@@ -475,3 +475,23 @@ test('built-in 醒酒器 plays the 24-frame keyboard loop only while typing', as
   f.callbacks.typing(false)
   assert.equal(f.read('currentMotion'),'idle')
 })
+
+test('three distinct rapid knocks queue each reaction, while a repeated id is not replayed', () => {
+  const listeners=new Map(), played=[]
+  let next, now=0
+  const window={__TAURI__:{core:{invoke:async()=>{}},event:{listen:(name,fn)=>{listeners.set(name,fn);return Promise.resolve()}}}}
+  const script=fs.readFileSync(path.join(__dirname,'..','tauri-prototype','pet-prototype-bridge.js'),'utf8')
+  vm.runInNewContext(script,{window,document:{querySelector:()=>({addEventListener(){}})},console,
+    Date:{now:()=>now},clearTimeout(){},setTimeout:(fn,delay)=>{next=()=>{now+=delay;fn()};return 1}})
+  window.pet.onIncomingText((ticket,id,kind)=>{
+    assert.equal(kind,'knock')
+    played.push(id)
+    window.pet.incomingActionResult(ticket,true)
+  })
+  const ids=[1,2,3].map(i=>i.toString(16).padStart(24,'0'))
+  listeners.get('prototype-incoming')({payload:[ids[0],ids[1],ids[1],ids[2]].map(id=>({kind:'knock',id,ttlMs:5000}))})
+  assert.deepEqual(played,[ids[0]])
+  next()
+  next()
+  assert.deepEqual(played,ids)
+})

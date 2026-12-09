@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>阿强提醒</title>
+  <title>醒酒器 · 桌宠提醒</title>
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="bubble.css">
   <script src="bubble.js" defer></script>
@@ -12,18 +12,26 @@
 </head>
 <body>
   <section class="bubble" aria-live="polite">
+    <header class="bubble-header" data-popup-drag>
+      <span class="bubble-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" data-icon="daily"><circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/></svg>
+        <svg viewBox="0 0 24 24" data-icon="friend"><path d="M18 9a6 6 0 0 0-12 0c0 5-2 5-2 7h16c0-2-2-2-2-7ZM10 19a2 2 0 0 0 4 0"/></svg>
+        <svg viewBox="0 0 24 24" data-icon="game"><path d="M8 7h8a4 4 0 0 1 4 3l1 5a2 2 0 0 1-3 2l-3-2H9l-3 2a2 2 0 0 1-3-2l1-5a4 4 0 0 1 4-3ZM8 9v4m-2-2h4m5 0h.1m2 1h.1"/></svg>
+      </span>
+      <span id="reminder-category">日常提醒</span>
+      <time id="time"></time>
+    </header>
     <div class="copy">
       <h1 id="title" data-popup-drag></h1>
       <p id="body"></p>
     </div>
     <div class="actions">
-      <time id="time"></time>
+      <p id="receipt-status" role="status" hidden></p>
       <div class="bubble-controls">
-        <button id="confirm-reminder" type="button" hidden>收到啦</button>
         <button id="dismiss-reminder" type="button">知道了</button>
+        <button id="confirm-reminder" type="button" hidden>收到啦</button>
       </div>
     </div>
-    <p id="receipt-status" role="status" hidden></p>
   </section>
 </body>
 </html>

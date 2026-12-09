@@ -12,7 +12,7 @@ test('desktop unread envelope replaces the toolbar dot only while the toolbar is
   try {
     const ui = join(root,'ui')
     fs.mkdirSync(ui)
-    for (const name of ['pet.html','pet.js','pet.css','pet-motion-data.js','desktop-appearance.js']) {
+    for (const name of ['pet.html','pet.js','pet.css','glass-heart.css','pet-motion-data.js','desktop-appearance.js']) {
       fs.copyFileSync(join(__dirname,'../ui',name),join(ui,name))
     }
     fs.writeFileSync(join(ui,'fixture.js'),'('+fixture.toString()+')()')
@@ -31,10 +31,12 @@ test('desktop unread envelope replaces the toolbar dot only while the toolbar is
 })
 
 function fixture() {
-  let unread, toolbarChange, opens = 0
+  let unread, notice, visibility, toolbarChange, opens = 0
   window.pet = new Proxy({
     onChatUnread(callback) {unread = callback; callback(false)},
     openChat() {opens++},
+    onVisibility(callback) {visibility = callback},
+    onMessageNotice(callback) {notice = callback},
   },{get:(target,key)=>target[key] ?? (()=>{})})
   window.__TAURI__ = {
     core: {invoke: async name=>name === 'desktop_controls_visible' ? false : null},
@@ -53,6 +55,12 @@ function fixture() {
       check(!shown(dot) && shown(envelope),'hidden toolbar with unread')
       const {left,top,width,height} = envelope.getBoundingClientRect()
       check(envelope.contains(document.elementFromPoint(left+width/2,top+height/2)),'envelope is an actual hit target')
+      visibility(true)
+      notice(true)
+      const hint = document.querySelector('#incoming-message-notice')
+      check(shown(hint) && hint.textContent==='新消息' && hint.getBoundingClientRect().right < left,'new-message hint is next to the envelope')
+      notice(false)
+      check(!shown(hint) && shown(envelope),'clearing the transient hint leaves unread entry')
       envelope.focus()
       check(document.activeElement===envelope,'envelope is keyboard accessible')
       envelope.click()

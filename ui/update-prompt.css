@@ -9,5 +9,6 @@ h2 { font-size: 16px; }
 #notes-section { padding: var(--pet-space-3); border-radius: var(--pet-radius-card); background: var(--pet-canvas); }
 #notes-heading { font-size: 12px; margin-bottom: var(--pet-space-1); }
 #notes { white-space: pre-wrap; }
+#notes-toggle { margin-top: var(--pet-space-2); }
 body[data-type="warning"] h2 { color: var(--pet-danger); }
-footer { display: flex; justify-content: flex-end; gap: var(--pet-space-2); border-top: 1px solid var(--pet-line); padding: var(--pet-space-3) var(--pet-space-4); }
+footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--pet-space-2); border-top: 1px solid var(--pet-line); padding: var(--pet-space-3) var(--pet-space-4); }

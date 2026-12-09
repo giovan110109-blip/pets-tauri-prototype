@@ -70,6 +70,7 @@ fn main() {
             .build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![drag_pet,system_state::desktop_system_state,desktop_menu::pet_context_menu,ambient::ambient_ids,ambient::ambient_visual, account_windows::account_window,
             account_windows::account_login, account_windows::account_register, account_windows::profile_get,
             account_windows::profile_update, roles::current_role, roles::list_roles,
@@ -151,6 +152,7 @@ fn main() {
             tauri::async_runtime::spawn(async move {
                 restoring.state::<accounts::Accounts>().restore().await;
                 roles::refresh(&restoring);
+                tauri::async_runtime::spawn(updates::watch(restoring.clone()));
                 chat_sync::run(restoring).await;
             });
             Ok(())

@@ -15,6 +15,13 @@
       "csp": "default-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZFRUIzQkE4RDlFQUQxQTUKUldTbDBlclpxRHZyL3J0SEJOWCtuS05XQnllV0lTQ0Nhb2V4cm5ud294NGtEOXB5Rm1lMWtvZlkK",
+      "requireSignedVersion": true,
+      "windows": { "installMode": "basicUi" }
+    }
+  },
   "bundle": {
     "active": true,
     "publisher": "Giovan",

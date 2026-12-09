@@ -1,0 +1,8 @@
+/* A shared, scalable glass silhouette; no background raster or role frame changes. */
+.glass-heart {
+  display: block; inline-size: 100%; block-size: 100%;
+  background: radial-gradient(ellipse at 32% 29%, #fff 0 6%, #fff0 22%),
+    linear-gradient(155deg, #fff 3%, var(--heart-light, #ffc4d5) 26%, var(--heart-color, #db597f) 55%, #fff7f9 94%);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 21S2 15.6 2 8.8C2 3 8.7 1.7 12 6.2 15.3 1.7 22 3 22 8.8 22 15.6 12 21 12 21Z'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 21S2 15.6 2 8.8C2 3 8.7 1.7 12 6.2 15.3 1.7 22 3 22 8.8 22 15.6 12 21 12 21Z'/%3E%3C/svg%3E") center / contain no-repeat;
+}

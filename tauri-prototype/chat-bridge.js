@@ -25,6 +25,8 @@
   window.pet = {
     closeChat: () => control('close'),
     openMyActions: () => control('actions'),
+    replayHeartRain: () => control('replay-heart-rain'),
+    replayKnock: () => control('replay-knock'),
     rememberChatView() {}, // The main entry continues to open the recent-chat directory.
     chatFriends,
     chatHistory: (before,conversationId) => cmd('history',{before,conversationId}),

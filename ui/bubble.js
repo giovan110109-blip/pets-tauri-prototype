@@ -1,6 +1,10 @@
 const title = document.querySelector('#title')
 const body = document.querySelector('#body')
 const time = document.querySelector('#time')
+const category = document.querySelector('#reminder-category')
+const categories = new Map([
+  ['daily', '日常提醒'], ['scheduled', '定时提醒'], ['friend', '好友提醒'], ['game', '游戏提醒'],
+])
 const bubble = document.querySelector('.bubble')
 const confirm = document.querySelector('#confirm-reminder')
 const dismiss = document.querySelector('#dismiss-reminder')
@@ -9,6 +13,9 @@ let confirmId
 function size() { window.pet.resizeBubble(Math.ceil(bubble.getBoundingClientRect().bottom + 10)) }
 
 window.pet.onReminder((reminder, id) => {
+  const kind = categories.has(reminder.kind) ? reminder.kind : id ? 'friend' : 'daily'
+  bubble.dataset.kind = kind
+  category.textContent = categories.get(kind)
   title.textContent = reminder.title
   body.textContent = reminder.body
   time.textContent = reminder.time
@@ -16,8 +23,8 @@ window.pet.onReminder((reminder, id) => {
   confirmId = id
   confirm.hidden = !id
   confirm.disabled = false
-  dismiss.toggleAttribute('data-pet-close', Boolean(id))
-  dismiss.textContent = id ? '' : '知道了'
+  dismiss.toggleAttribute('data-secondary', Boolean(id))
+  dismiss.textContent = id ? '关闭' : '知道了'
   dismiss.setAttribute('aria-label', id ? '关闭提醒' : '知道了')
   dismiss.title = id ? '关闭提醒' : ''
   status.hidden = true
