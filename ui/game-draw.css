@@ -47,6 +47,7 @@
 .pet-draw-fill, .pet-draw .pet-draw-fill { flex: 1; min-width: 0; }
 .pet-draw input.pet-draw-fill { width: 0; min-height: 31px; font-size: 12px; }
 .pet-draw-progress { flex: 1; min-width: 16px; width: auto; height: 6px; accent-color: var(--pet-accent, #a84029); }
+.pet-draw-history { display: grid; gap: 4px; min-width: 0; }
 .pet-draw-guesses {
   display: grid; gap: 4px; max-height: 110px; overflow: auto; padding: 0; margin: 0; list-style: none;
 }
@@ -55,4 +56,6 @@
   border-bottom: 1px solid var(--pet-line, #eee4dc); padding: 4px 0; overflow-wrap: anywhere;
 }
 
+.pet-draw-guesses .is-correct { color: var(--pet-success, #37614b); }
+.pet-draw-guesses .is-wrong { color: var(--pet-danger, #a52f31); }
 .pet-draw-invite-clock { font-variant-numeric: tabular-nums; }

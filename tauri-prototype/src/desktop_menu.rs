@@ -257,8 +257,11 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             settings.passthrough.store(next, Ordering::Relaxed);
             refresh(&app);
         }
-        "check-update" if updates::available() && updates::menu_state(&app).presentation().1 => {
-            tauri::async_runtime::spawn(updates::run(app.clone()));
+        "check-update" if updates::available() => {
+            let state=updates::menu_state(&app);
+            if state.presentation().1 {
+                tauri::async_runtime::spawn(updates::run(app.clone(),state));
+            }
         }
         "about" => {
             if app

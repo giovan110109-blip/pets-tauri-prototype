@@ -367,16 +367,30 @@
       controls.append(button('↻ 重播', replay, 'soft'), progress, button('看全图', full))
       body.append(controls)
       if (autoplay && !mine && !ended && !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) replay()
+      const history = ended ? round.guesses : round.myGuesses
+      if (Array.isArray(history) && history.length) {
+        const log = $('section', 'pet-draw-history')
+        log.append($('strong', 'pet-draw-term', ended ? '作答记录' : '我的作答'))
+        const list = $('ol', 'pet-draw-guesses')
+        list.setAttribute('aria-label', ended ? '作答记录' : '我的作答')
+        history.forEach((g, index) => {
+          const name = !ended || String(g.userId) === String(target?.userId)
+            ? '我' : g.nickname || (scope.groupId ? '群友' : label)
+          const li = $('li')
+          li.append($('span', '', (index + 1) + '. ' + name + '：' + g.answer),
+            $('span', 'pet-draw-badge ' + (g.correct ? 'is-correct' : 'is-wrong'), g.correct ? '猜中' : '猜错'))
+          list.append(li)
+        })
+        log.append(list)
+        body.append(log)
+      }
+      const attempts = Number.isInteger(round.myAttemptsLeft) ? round.myAttemptsLeft : null
+      if (!ended && !mine && attempts !== null && round.myCanGuess !== false) {
+        body.append($('p', 'pet-draw-muted', '还可猜 ' + attempts + ' 次'))
+      }
       if (ended) {
-        if (Array.isArray(round.guesses) && round.guesses.length) {
-          const list = $('ul', 'pet-draw-guesses')
-          round.guesses.forEach((g, index) => {
-            const name = String(g.userId) === String(target?.userId) ? '我' : g.nickname || (scope.groupId ? '群友 ' + (index + 1) : label)
-            const li = $('li')
-            li.append($('span', '', name + '：' + g.answer), $('span', 'pet-draw-badge', g.correct ? '猜中' : '未猜中'))
-            list.append(li)
-          })
-          body.append(list)
+        if (round.myResult === 'wrong' && attempts === 0) {
+          body.append($('p', 'pet-draw-muted', '三次机会已用完，本局未猜中。'))
         }
         body.append(button(scope.groupId ? '画下一题' : '画一张回去', loadingTerms, 'primary'))
       } else if (mine) {
@@ -387,22 +401,15 @@
           },'soft')
           cancel.classList.add('pet-draw-cancel')
           body.append(cancel)
-        } else if (scope.groupId) body.append(button('揭晓答案', e => {
-          if (e.currentTarget.dataset.confirm !== '1') {
-            e.currentTarget.dataset.confirm = '1'
-            e.currentTarget.textContent = '确认揭晓'
-            note('揭晓后，这轮就不能再猜了。')
-            return
-          }
-          transact(() => api('draw/reveal', { ...scope, gameId: round.id }), data => {
-            applyGame(data)
-            render()
-          }, true)
-        }, 'soft'))
-      } else if (round.myCanGuess === false && round.myResult !== 'correct') {
-        body.append($('p', 'pet-draw-muted', '这轮已经开始了，可以等下一题。'))
+        }
+        if ((round.canReveal || scope.groupId && round.canReveal === undefined) && !round.invite?.canCancel) {
+          body.append(endRoundButton(round, scope.groupId ? '揭晓答案' : '结束本局'))
+        }
       } else if (round.myResult === 'correct') {
         body.append($('p', 'pet-draw-success', '你猜中了！等这一轮揭晓。'))
+      } else if (round.myCanGuess === false) {
+        body.append($('p', 'pet-draw-muted', attempts === 0
+          ? '三次机会已用完，等其他群友猜完。' : '这轮已经开始了，可以等下一题。'))
       } else {
         const form = $('form', 'pet-draw-row pet-draw-footer')
         const input = $('input', 'pet-field pet-draw-fill')
@@ -420,14 +427,31 @@
           if (!answer) { input.focus(); return }
           transact(() => api('draw/guess', { ...scope, gameId: round.id, answer }), data => {
             applyGame(data)
-            if (game?.myResult === 'wrong' && game.status === 'active') {
-              note('还没猜中，再看看细节。')
-              input.select()
-            } else render()
+            render()
+            if (game?.myResult === 'wrong' && game.status === 'active' && game.myCanGuess !== false) {
+              note('没猜中。')
+              if (document.activeElement === document.body) wrapper.querySelector('.pet-draw-footer input')?.focus()
+            }
           }, true)
         }
         body.append(form)
       }
+      if (!ended && !mine && round.canReveal) body.append(endRoundButton(round, '结束本局'))
+    }
+    function endRoundButton(round, label) {
+      return button(label, e => {
+        if (expiredLocally()) return
+        if (e.currentTarget.dataset.confirm !== '1') {
+          e.currentTarget.dataset.confirm = '1'
+          e.currentTarget.textContent = label === '结束本局' ? '确认结束' : '确认揭晓'
+          note('结束后会揭晓答案，本局不能再猜。')
+          return
+        }
+        transact(() => api('draw/reveal', { ...scope, gameId: round.id }), data => {
+          applyGame(data)
+          render()
+        }, true)
+      }, 'soft')
     }
     function render(autoplay = false) {
       note('')
@@ -439,7 +463,7 @@
     const inviteTimer = setInterval(async () => {
       if (!alive()) return cleanup()
       updateClock()
-      if (!game?.invite || pending || syncing || document.visibilityState !== 'visible') return
+      if (game?.status !== 'active' || pending || syncing || document.visibilityState !== 'visible') return
       const now = performance.now()
       if (now-lastSync < (expiredLocally() ? 4000 : 10000)) return
       lastSync = now

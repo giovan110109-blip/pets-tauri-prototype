@@ -57,15 +57,24 @@ async function testRunner() {
         captured = body.strokes
         round = { ...fixture, term: '猫砂盆' }
       } else if (path === 'draw/guess') {
-        if (body.answer === '浴缸') round = { ...fixture, myResult: 'wrong' }
-        else if (group) round = { ...fixture, myResult: 'correct', correctCount: 1 }
-        else round = { ...fixture, myResult: 'correct', status: 'revealed', term: '猫砂盆',
-          guesses: [{ userId: 'two', answer: '猫砂盆', correct: true }] }
-      } else if (path === 'draw/reveal') round = { ...fixture, status: 'revealed', term: '猫砂盆' }
+        const correct = body.answer === '猫砂盆'
+        const myGuesses = [...(round.myGuesses || []), { answer: body.answer, correct }]
+        const left = 3 - myGuesses.length
+        round = { ...fixture, version: (round.version || 1) + 1, myGuesses,
+          myAttemptsLeft: left, myCanGuess: !correct && left > 0, myResult: correct ? 'correct' : 'wrong',
+          correctCount: correct ? 1 : 0 }
+        if (!group && (correct || left === 0)) {
+          round.status = 'revealed'
+          round.term = '猫砂盆'
+          round.guesses = myGuesses.map(guess => ({userId:'two', ...guess}))
+        }
+      } else if (path === 'draw/reveal') round = { ...round, status: 'revealed', term: '猫砂盆',
+        guesses: (round.myGuesses || []).map(guess => ({userId:'two', ...guess})) }
       else throw Error('unexpected POST')
     }
     if (!round) return { game: null }
-    const game = { ...round, isDrawer: actor === 'one' }
+    const game = { ...round, isDrawer: actor === 'one', canReveal: round.status === 'active' && (!group || actor === 'one') }
+    if (actor === 'one') { delete game.myGuesses; delete game.myAttemptsLeft }
     if (actor === 'one') game.term = '猫砂盆'
     if (actor !== 'one' && game.status !== 'revealed') delete game.term
     return { game }
@@ -117,7 +126,9 @@ async function testRunner() {
     root.querySelector('input').value = '浴缸'
     click('猜一下')
     await wait()
-    check(root.textContent.includes('还没猜中'), 'wrong answer')
+    check(root.textContent.includes('猜错') && root.textContent.includes('浴缸') && root.textContent.includes('还可猜 2 次'), 'wrong answer recorded')
+    open('two'); await wait()
+    check(root.textContent.includes('我的作答') && root.textContent.includes('浴缸'), 'wrong history survives reopen')
     root.querySelector('input').value = '猫砂盆'
     click('猜一下')
     await wait()
@@ -128,7 +139,8 @@ async function testRunner() {
     root.querySelector('input').value = '猫砂盆'
     click('猜一下')
     await wait()
-    check(root.textContent.includes('你猜中了') && !root.textContent.includes('猫砂盆'), 'group correct kept private')
+    check(root.textContent.includes('你猜中了') && root.textContent.includes('我：猫砂盆') &&
+      !root.textContent.includes('答案：猫砂盆'), 'group sees its own guess without revealing the round')
     open('one', 'group-1')
     await wait()
     click('揭晓答案')
@@ -138,6 +150,26 @@ async function testRunner() {
     check(root.textContent.includes('答案：猫砂盆') && root.textContent.includes('画下一题'), 'group revealed')
     check(refreshed === 5, 'host callback')
     check(root.scrollWidth <= root.clientWidth, 'no horizontal overflow')
+    round = { ...fixture, myAttemptsLeft: 3 }
+    open('two')
+    await wait()
+    check(root.textContent.includes('还可猜 3 次'), 'attempt count displayed before guessing')
+    for (const word of ['浴缸','椅子','桌子']) {
+      root.querySelector('input').value = word
+      click('猜一下')
+      await wait()
+    }
+    check(!root.querySelector('input') && root.textContent.includes('三次机会已用完') &&
+      root.textContent.includes('答案：猫砂盆') && root.querySelectorAll('.pet-draw-guesses li').length === 3,
+      'three wrong guesses reveal and stop accepting guesses')
+    round = { ...fixture, myAttemptsLeft: 3 }
+    open('two')
+    await wait()
+    click('结束本局')
+    check(round.status === 'active', 'requires explicit confirmation')
+    click('确认结束')
+    await wait()
+    check(!root.querySelector('input') && root.textContent.includes('答案：猫砂盆'), 'direct guesser can end a round')
     let delayed
     cleanup?.()
     cleanup = window.PetDrawGame.mount({ root, target: { peerId: 'two' }, api: () => new Promise(resolve => { delayed = resolve }) })

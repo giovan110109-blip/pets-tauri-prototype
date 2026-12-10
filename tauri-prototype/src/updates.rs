@@ -286,7 +286,7 @@ impl MenuState {
             Self::Checking => "检查中…",
             Self::AwaitingConfirmation => "待确认",
             Self::Downloading(percent) => return (format!("下载中 · {percent}%"), true),
-            Self::Ready => "安装更新",
+            Self::Ready => signed_install_label(cfg!(windows)),
             Self::Verifying => "校验中…",
             Self::Finished => "下载完成",
             Self::Installing => "安装中…",
@@ -300,6 +300,11 @@ struct Pending{
     owner:String, release:Release, update:tauri_plugin_updater::Update, path:PathBuf,
 }
 struct Prompt{id:u64,view:Value,choice:oneshot::Sender<bool>}
+
+fn confirm_signed_prompt(prompt:&mut Option<Prompt>)->bool{
+    if !prompt.as_ref().is_some_and(|p|p.view["type"]=="signed-ready"){return false;}
+    prompt.take().is_some_and(|p|p.choice.send(true).is_ok())
+}
 #[derive(Default)]
 pub struct Update{
     task:AsyncMutex<()>,foreground:AtomicBool,account_changed:Notify,pending:Mutex<Option<Arc<Pending>>>,menu:Mutex<MenuState>,prompt:Mutex<Option<Prompt>>,last:Mutex<Option<PathBuf>>,serial:AtomicU64,
@@ -520,11 +525,16 @@ async fn fetch_signed(client:&Client,update:&tauri_plugin_updater::Update,releas
     Ok(bytes)
 }
 
+fn signed_install_label(windows:bool)->&'static str{
+    if windows{"退出并安装"}else{"安装并重启"}
+}
 fn signed_ready_prompt(os:&str,release:&Release)->Value{
-    let (label,detail)=if os=="windows"{
-        ("退出并安装更新","桌宠会退出，然后打开 Windows 安装程序。")
+    let windows=os=="windows";
+    let label=signed_install_label(windows);
+    let detail=if windows{
+        "桌宠会退出，然后打开 Windows 安装程序。"
     }else{
-        ("重启并更新","桌宠会替换当前版本，然后重新打开。")
+        "桌宠会替换当前版本，然后重新打开。"
     };
     contents("signed-ready",&format!("新版 {} 已下载",release.version),
         &format!("当前版本 {}",env!("CARGO_PKG_VERSION")),detail,&release.notes,label)
@@ -558,12 +568,17 @@ fn cache_signed(path:&Path,bytes:&[u8],verify:impl FnOnce(&[u8])->bool)->Result<
 fn pending_for(app:&AppHandle,owner:&str)->Option<Arc<Pending>>{
     app.state::<Update>().pending.lock().unwrap().as_ref().filter(|p|p.owner==owner).cloned()
 }
-async fn offer_pending(app:&AppHandle,feed:&Feed,pending:Arc<Pending>,notify:bool)->bool{
+async fn offer_pending(app:&AppHandle,feed:&Feed,pending:Arc<Pending>,notify:bool,install_from_menu:bool)->bool{
     if !feed.current_account(app){return false;}
-    set_menu_state(app,MenuState::Ready);
-    if !notify&&!foreground(app){return false;}
-    let (_,install)=present(app,signed_ready_prompt(system().0,&pending.release),Some(foreground(app)));
-    if !matches!(install.await,Ok(true))||!feed.current_account(app){return false;}
+    if !install_from_menu{
+        if !notify&&!foreground(app){
+            set_menu_state(app,MenuState::Ready);
+            return false;
+        }
+        let (_,install)=present(app,signed_ready_prompt(system().0,&pending.release),Some(foreground(app)));
+        set_menu_state(app,MenuState::Ready);
+        if !matches!(install.await,Ok(true))||!feed.current_account(app){return false;}
+    }
     set_menu_state(app,MenuState::Installing);
     let _=show(app,contents("info","正在安装更新","请稍候。","","",""));
     let check=pending.clone();
@@ -650,7 +665,7 @@ async fn run_signed(app:&AppHandle,client:&Client,feed:&Feed,release:&Release,up
     if !feed.current_account(app){return false;}
     let pending=Arc::new(Pending{owner:owner.clone(),release:release.clone(),update,path});
     *app.state::<Update>().pending.lock().unwrap()=Some(pending.clone());
-    offer_pending(app,feed,pending,!cached).await
+    offer_pending(app,feed,pending,!cached,false).await
 }
 
 fn signed_fallback_prompt(reason:&str,has_file:bool)->Value{
@@ -726,27 +741,40 @@ pub async fn watch(app:AppHandle){
         app.state::<crate::accounts::Accounts>().is_isolated(){return;}
     let state=app.state::<Update>();
     loop{
-        run_mode(app.clone(),false).await;
+        run_mode(app.clone(),false,false).await;
         let next=state.account_changed.notified();
         let interval=tokio::time::sleep(AUTO_CHECK_INTERVAL);
         let _=futures_util::future::select(Box::pin(next),Box::pin(interval)).await;
     }
 }
 
-pub async fn run(app:AppHandle){run_mode(app,true).await;}
+pub(crate) async fn run(app:AppHandle,menu:MenuState){
+    run_mode(app,true,menu==MenuState::Ready).await;
+}
 
-async fn run_mode(app:AppHandle,manual:bool){
+async fn run_mode(app:AppHandle,manual:bool,install_from_menu:bool){
     if !available(){return;}
     let state=app.state::<Update>();
-    let Ok(_lease)=state.task.try_lock()else{
-        if manual{
-            state.foreground.store(true,Ordering::Relaxed);
-            if !matches!(menu_state(&app),MenuState::Installing)&&!payload(&app).is_null(){
-                if let Ok(win)=window(&app,true){let _=win.emit("prototype-update-prompt",payload(&app));}
-            }
+    let _lease=match state.task.try_lock(){
+        Ok(lease)=>lease,
+        Err(_) if install_from_menu=>{
+            if menu_state(&app)!=MenuState::Ready{return;}
+            if confirm_signed_prompt(&mut state.prompt.lock().unwrap()){return;}
+            // A just-dismissed prompt may still be releasing its task lock.
+            let Ok(lease)=tokio::time::timeout(Duration::from_millis(500),state.task.lock()).await else{return;};
+            lease
         }
-        return;
+        Err(_)=>{
+            if manual{
+                state.foreground.store(true,Ordering::Relaxed);
+                if !matches!(menu_state(&app),MenuState::Installing)&&!payload(&app).is_null(){
+                    if let Ok(win)=window(&app,true){let _=win.emit("prototype-update-prompt",payload(&app));}
+                }
+            }
+            return;
+        }
     };
+    if install_from_menu&&menu_state(&app)!=MenuState::Ready{return;}
     state.foreground.store(manual,Ordering::Relaxed);
     let _menu_session = MenuSession(&app);
     let report=|kind:&str,title:&str,message:&str|show(&app,contents(kind,title,message,"","",""));
@@ -767,12 +795,14 @@ async fn run_mode(app:AppHandle,manual:bool){
         if let Feed::Official{owner,..}=&feed{
             if let Some(pending)=pending_for(&app,owner){
                 let release=pending.release.clone();
-                if !offer_pending(&app,&feed,pending,false).await{return;}
+                if !offer_pending(&app,&feed,pending,false,install_from_menu).await{return;}
                 download_manual(&app,&client,&feed,&release,true).await;
                 return;
             }
         }
     }
+    // A stale Install click must not start a new download or approve an unsigned prompt.
+    if install_from_menu{return;}
     set_menu_state(&app, MenuState::Checking);
     let (_,mut dismissed)=show_during_check(&app,contents("info","检查更新","正在检查桌宠更新…","","",""));
     let outcome=match futures_util::future::select(Box::pin(check_feed(&client,&feed)),Box::pin(&mut dismissed)).await{
@@ -795,7 +825,7 @@ async fn run_mode(app:AppHandle,manual:bool){
     let mut manual_confirmed=false;
     if let Feed::Official{owner,..}=&feed {
         if let Some(pending)=pending_for(&app,owner).filter(|p|p.release.version==release.version&&p.release.digest==release.digest){
-            if offer_pending(&app,&feed,pending,false).await{download_manual(&app,&client,&feed,&release,true).await;}
+            if offer_pending(&app,&feed,pending,false,false).await{download_manual(&app,&client,&feed,&release,true).await;}
             return;
         }
         match check_signed(&app,&client,&release).await{
@@ -902,10 +932,27 @@ mod tests{
             assert!(state.presentation().1);
         }
         assert!(!MenuState::Installing.presentation().1);
-        assert_eq!(MenuState::Ready.presentation(),("安装更新".into(),true));
+        assert_eq!(MenuState::Ready.presentation(),(signed_install_label(cfg!(windows)).into(),true));
         assert_eq!(MenuState::Downloading(0).presentation().0, "下载中 · 0%");
         assert_eq!(MenuState::Downloading(43).presentation().0, "下载中 · 43%");
         assert_eq!(MenuState::Downloading(99).presentation().0, "下载中 · 99%");
+    }
+
+    #[test]
+    fn install_menu_only_accepts_the_live_verified_prompt_once() {
+        for kind in ["question","progress","fallback","ready","signed-ready"]{
+            let (choice,mut reply)=oneshot::channel();
+            let mut prompt=Some(Prompt{id:1,view:json!({"type":kind}),choice});
+            if kind=="signed-ready"{
+                assert!(confirm_signed_prompt(&mut prompt));
+                assert!(reply.try_recv().unwrap());
+                assert!(!confirm_signed_prompt(&mut prompt));
+            }else{
+                assert!(!confirm_signed_prompt(&mut prompt));
+                assert!(prompt.is_some());
+                assert_eq!(reply.try_recv(),Err(oneshot::error::TryRecvError::Empty));
+            }
+        }
     }
 
     #[test]
@@ -927,8 +974,8 @@ mod tests{
         assert_eq!(mac["title"],"新版 9.0.0 已下载");
         assert!(mac["message"].as_str().unwrap().contains(env!("CARGO_PKG_VERSION")));
         assert_eq!(mac["notes"],r.notes);
-        assert_eq!(mac["confirmLabel"],"重启并更新");
-        assert_eq!(win["confirmLabel"],"退出并安装更新");
+        assert_eq!(mac["confirmLabel"],"安装并重启");
+        assert_eq!(win["confirmLabel"],"退出并安装");
         assert!(mac["installerAvailable"].is_null());
         assert_eq!(AUTO_CHECK_INTERVAL.as_secs(),14400);
         assert_eq!(ready_prompt("windows","")["installerAvailable"],false);
