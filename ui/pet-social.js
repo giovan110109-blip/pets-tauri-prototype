@@ -14,6 +14,7 @@
   const requests = new Map()
   let active = null
   let gameNotices = []
+  let drawerState
   const gameLabels = { gomoku: '五子棋', draw: '你画我猜' }
   const gameKinds = target => target ? target.groupId ? ['draw'] : ['gomoku','draw'] : []
   const gameTargetQuery = target => target.groupId
@@ -65,8 +66,10 @@
           else if (kind === 'gomoku') summary = game.status !== 'active' ? '已结束' : game.turn === game.you ? '轮到你' : '等好友'
           else summary = game.status === 'revealed' ? '已揭晓' : !game.isDrawer && game.myCanGuess !== false && game.myResult !== 'correct' ? '待猜' : '等揭晓'
           const row=button('',()=>openGame(s,kind))
-          row.classList.add('pet-social-recent-row')
-          row.append(el('span','',gameLabels[kind]),el('span','pet-social-time',summary))
+          row.classList.add('pet-social-recent-row','pet-social-game-record')
+          row.append(recordIcon(kind),el('strong','',gameLabels[kind]),recordBadge(summary,
+            closedInvite ? (game.status === 'declined' ? 'negative' : 'muted') :
+              ['已结束','已揭晓'].includes(summary) ? 'done' : 'pending'))
           list.append(row)
         }
         if (!list.childElementCount) list.append(el('p','pet-social-empty',results.some(r=>r.status==='rejected')?'暂未能读取游戏记录':'还没有游戏记录'))
@@ -128,6 +131,12 @@
   historyBack.setAttribute('aria-label', '返回桌宠互动')
   historyBack.onclick = () => {
     if (!active || active.busy) return
+    if (active.fromDrawer) {
+      const original = active.fromDrawer
+      dialog.close()
+      toggleDrawer(original)
+      return
+    }
     const wasGame = active.view === 'game'
     active.view = wasGame ? active.gameReturn || 'home' : 'home'
     setNote(active, '')
@@ -157,7 +166,7 @@
     const opener = active?.opener
     stopGame(active)
     active = null
-    if (opener?.isConnected) opener.focus()
+    if (drawer.hidden && opener?.isConnected) opener.focus()
   })
 
   function button(name, action, primary = false) {
@@ -199,6 +208,10 @@
         s.items.set(item.id, item)
         if (item.type === 'photo' && item.status === 'accepted') {
           openPhoto(s, item, 'history')
+        } else if (s.fromDrawer) {
+          dialog.close()
+          window.petFeedback?.toast(message)
+          return
         } else {
           s.view = homeOrHistory(s) ? s.view : s.returnView || 'home'
           if (s.view === 'history') s.filter = category(item)
@@ -356,7 +369,9 @@
         launchCard('双人合照', '邀请好友一起拍', '发出邀请', 'invite'))
       content.append(launch)
     }
-    if (s.games && (s.canInteract || s.group)) content.append(gameEntries(s, s.view === 'history'))
+    const hasGames = Boolean(s.games && (s.canInteract || s.group))
+    if (hasGames && s.view === 'home') content.append(gameEntries(s, false))
+    if (hasGames && s.view === 'history' && (s.group || !s.socialEnabled)) content.append(gameEntries(s, true))
     if (s.group || !s.socialEnabled) {
       if (s.view === 'home') {
         const link = button('互动记录',()=>{s.view='history';render(s)})
@@ -365,7 +380,7 @@
       }
       return
     }
-    if (s.historyError) {
+    if (s.historyError && s.filter !== 'games') {
       const warning = el('p', 'pet-social-history-warning', (s.items.size ? '互动记录暂未刷新，已保留当前记录。' : '暂时没能读取互动记录。') + s.historyError.message)
       warning.setAttribute('role', 'status')
       content.append(warning, button('重试读取', () => void refresh(s, s.historyError?.paginate === true)))
@@ -392,7 +407,7 @@
       const choices = el('div', 'pet-social-filters')
       choices.setAttribute('role', 'group')
       choices.setAttribute('aria-label', '互动记录分类')
-      for (const [key, label] of Object.entries(filters)) {
+      for (const [key, label] of Object.entries(hasGames ? {...filters, games:'游戏'} : filters)) {
         const chip = button(label, () => {
           s.filter = key
           s.historyPage = 0
@@ -400,10 +415,17 @@
           render(s)
           content.querySelector('[aria-pressed="true"]')?.focus({ preventScroll: true })
         })
+        chip.dataset.recordKind = key
         chip.setAttribute('aria-pressed', String(s.filter === key))
         choices.append(chip)
       }
       content.append(choices)
+      if (s.filter === 'games') {
+        if (hasGames) content.append(gameEntries(s,true))
+        else content.append(el('p','pet-social-empty','游戏记录暂不可用'))
+        if (!resetScroll) body.scrollTop = scroll
+        return
+      }
       const filtered = historyItems(s, items)
       const focusIndex = filtered.findIndex(item => item.id === s.focusId)
       if (focusIndex !== -1) s.historyPage = Math.floor(focusIndex / historyPageSize)
@@ -411,7 +433,17 @@
       s.historyPage = Math.min(s.historyPage, lastPage)
       const start = s.historyPage * historyPageSize
       const list = el('div', 'pet-social-history-list')
-      for (const item of filtered.slice(start, start + historyPageSize)) list.append(renderCard(s, item))
+      let section, lastDay
+      for (const item of filtered.slice(start, start + historyPageSize)) {
+        const {day,time} = historyDate(item.createdAt)
+        if (!section || lastDay !== day) {
+          section = el('section','pet-social-record-day')
+          section.append(el('h4','',day))
+          list.append(section)
+          lastDay = day
+        }
+        section.append(renderCard(s,item,time))
+      }
       content.append(list)
       if (!filtered.length && !s.historyError) content.append(el('p', 'pet-social-empty',
         s.loading ? '正在读取互动记录…' : s.more ? '最近记录里没有这一类。' : '还没有这类互动记录。'))
@@ -461,26 +493,46 @@
       ? '你给「' + friend(s) + '」送了一朵花'
       : (item.senderName || friend(s)) + '送来一朵花'
   }
-  function formatTime(value) {
+  function historyDate(value) {
     const at = new Date(value)
-    if (!Number.isFinite(at.getTime())) return ''
+    if (!Number.isFinite(at.getTime())) return {day:'日期未知',time:''}
     const today = new Date()
     const yesterday = new Date()
     yesterday.setDate(today.getDate() - 1)
     const day = at.toDateString()
     const date = day === today.toDateString() ? '今天' : day === yesterday.toDateString() ? '昨天'
       : (at.getFullYear() === today.getFullYear() ? '' : at.getFullYear() + ' 年 ') + (at.getMonth() + 1) + ' 月 ' + at.getDate() + ' 日'
-    return date + ' ' + String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0')
+    return {day:date,time:String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0')}
   }
 
-  function renderCard(s, item) {
+  function formatTime(value) {
+    const {day,time} = historyDate(value)
+    return time ? day + ' ' + time : ''
+  }
+  function recordIcon(kind) {
+    const icon = el('span','pet-social-record-icon')
+    icon.dataset.recordKind = kind
+    icon.append(lineIcon(drawerIcons[kind === 'photo' ? 'invite' : ['received','sent'].includes(kind) ? 'visit' : kind]))
+    return icon
+  }
+  function recordBadge(label, tone) {
+    const badge = el('span','pet-social-record-badge',label)
+    badge.dataset.tone = tone
+    return badge
+  }
+  function renderCard(s, item, time) {
     const card = el('article', 'pet-social-card pet-social-history-card')
     card.tabIndex = -1
     card.dataset.socialId = item.id
     const actions = el('div', 'pet-social-actions')
     const copy = el('div', 'pet-social-history-copy')
-    copy.append(el('h3', '', itemTitle(s, item)), el('p', 'pet-social-time', formatTime(item.createdAt)))
-    card.append(copy)
+    copy.append(el('h3','',itemTitle(s,item)))
+    const meta = el('div','pet-social-record-meta')
+    if (time) meta.append(el('span','pet-social-time',time))
+    if (item.type === 'photo') meta.append(recordBadge(states[item.status] || '状态暂不可用',
+      ({pending:'pending',accepted:'done',rejected:'negative'})[item.status] || 'muted'))
+    if (meta.childElementCount) copy.append(meta)
+    card.append(recordIcon(category(item)),copy)
     if (item.type === 'visit') {
       if (!item.mine && item.canReplay && s.canInteract) {
         actions.append(button('看串门', async () => {
@@ -495,7 +547,6 @@
         }))
       }
     } else {
-      copy.append(el('p', 'pet-social-state', states[item.status] || '状态暂不可用'))
       if (item.status === 'pending' && s.canInteract) {
         const respond = (action, message) => write(s, () => pet.socialPhotoRespond(s.id, item.id, action), message)
         if (item.mine) actions.append(button('取消邀请', () => void respond('cancel', '邀请已取消')))
@@ -606,6 +657,11 @@
 
   function back(s) {
     const photoId = s.view === 'photo' ? s.photoId : ''
+    if (!photoId && s.fromDrawer && !s.returnView) {
+      dialog.close()
+      toggleDrawer(s.fromDrawer)
+      return
+    }
     s.view = photoId ? s.photoReturn : s.returnView || 'home'
     if (photoId) {
       s.focusId = photoId
@@ -696,10 +752,10 @@
     if (!dialog.open) dialog.showModal()
     title.focus({ preventScroll: true })
   }
-  function open(id, name, photoVersion, focusId = '', games, socialEnabled = true) {
+  function open(id, name, photoVersion, focusId = '', games, socialEnabled = true, initialView = 'home', fromDrawer) {
     if (typeof id !== 'string' || !id || id.length > 150) return
-    const s = { id, name, photoVersion, focusId, games, socialEnabled, canInteract:Boolean(games)&&!socialEnabled,
-      openPhotoOnFocus: Boolean(focusId), items: new Map(), historyPage: 0, filter: 'received', view: focusId ? 'history' : 'home', loading: socialEnabled }
+    const s = { id, name, photoVersion, focusId, games, socialEnabled, fromDrawer, canInteract:Boolean(games)&&!socialEnabled,
+      openPhotoOnFocus: Boolean(focusId), items: new Map(), historyPage: 0, filter: 'received', view: focusId ? 'history' : initialView, loading: socialEnabled }
     show(s)
     if (socialEnabled) void refresh(s)
   }
@@ -707,12 +763,12 @@
     if (!/^pet-group:[a-f0-9]{24}$/i.test(id)) return
     show({id,name:label,games:{groupId:id,label},canInteract:true,group:true,view:'home'})
   }
-  function openGameFromReminder(kind, target) {
+  function openGameFromReminder(kind, target, fromDrawer) {
     if (!gameKinds(target).includes(kind)) return
     if (target.groupId ? !/^pet-group:[a-f0-9]{24}$/i.test(target.groupId) : !/^[a-f0-9]{24}$/i.test(target.peerId ?? '')) return
     show({ id: target.groupId || target.peerId, name: target.label, games: target,
       canInteract: true, group: Boolean(target.groupId), socialEnabled: false,
-      view: 'game', gameReturn: 'home', gameKind: kind, gameTarget: target })
+      view: 'game', gameReturn: 'home', gameKind: kind, gameTarget: target, fromDrawer })
   }
   function openInbox(resolveName) { show({view:'inbox',resolveName}) }
   pet.onSocialChanged?.(() => { if (active?.socialEnabled && dialog.open) void refresh(active) })
@@ -728,6 +784,84 @@
       else if (previous.some(matchesBoard)) active.gameNotice?.({}) // Game can end without a new turn notice.
     }
   })
-  globalThis.petSocial = { open,openGroup,openInbox,openGameFromReminder,
+  const drawerComposer = document.querySelector('.chat-shell > .composer')
+  const drawerTrigger = document.querySelector('#social-open')
+  const drawer = el('section', 'chat-social-drawer')
+  drawer.id = 'chat-social-drawer'
+  drawer.hidden = true
+  drawer.setAttribute('aria-label', '桌宠互动')
+  drawerComposer?.before(drawer)
+  const drawerIcons = {
+    visit: 'M12 21v-8m0 5c2-3 5-3 6-3m-6 3c-2-3-5-3-6-3M12 5c-2-4-6-1-4 2-4 1-2 5 1 4 0 4 5 4 6 0 4 1 5-3 1-4 2-4-3-5-4-2Z',
+    invite: 'M4 7h4l2-3h4l2 3h4a1 1 0 0 1 1 1v11H3V8a1 1 0 0 1 1-1ZM15 12.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
+    football: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 8l4 3-1.5 4.5h-5L8 11zM12 8V3m4 8 4.5-1.5M14.5 15.5l3 3.5m-8-3.5L6.5 19M8 11l-4.5-1.5',
+    gomoku: 'M4 4h16v16H4zM9 4v16m6-16v16M4 9h16M4 15h16m6-6h.1M9 15h.1',
+    draw: 'm4 16 1 4 4-1L20 8l-4-4zM14 6l4 4M4 16l4 3',
+  }
+  function scrollAnchor() {
+    const log = document.querySelector('#conversation')
+    if (log && log.scrollHeight - log.scrollTop - log.clientHeight <= 28) return () => { log.scrollTop = log.scrollHeight }
+    return () => {}
+  }
+  function closeDrawer(restoreFocus = false) {
+    if (drawer.hidden) return false
+    const anchor = scrollAnchor()
+    drawer.hidden = true
+    drawerState = undefined
+    drawerTrigger?.setAttribute('aria-expanded', 'false')
+    anchor()
+    if (restoreFocus) drawerTrigger?.focus()
+    return true
+  }
+  function retainDrawer(id) { if (drawerState?.id !== id) closeDrawer() }
+  function toggleDrawer(state) {
+    if (!drawerComposer || !drawerTrigger) return
+    if (drawerState?.id === state.id) { closeDrawer(true); return }
+    const anchor = scrollAnchor()
+    drawerState = state
+    const { id, name, photoVersion, games, group, socialEnabled } = state
+    const row = el('div', 'chat-social-drawer-heading')
+    row.append(el('strong', '', group ? '群互动' : '桌宠互动'))
+    const record = button('', () => {
+      closeDrawer(true)
+      if (group) show({ id, name, games, canInteract: true, group: true, view: 'history', fromDrawer: state })
+      else open(id, name, photoVersion, '', games, socialEnabled, 'history', state)
+    })
+    record.className = 'chat-social-drawer-record'
+    record.append(lineIcon('M4 9a8 8 0 1 1 1 9M4 4v5h5m3-2v5l3 2'), el('span', '', '记录'))
+    const dismiss = el('button', 'chat-social-drawer-close')
+    dismiss.type = 'button'
+    dismiss.setAttribute('aria-label', '关闭互动面板')
+    dismiss.append(lineIcon('m6 6 12 12M18 6 6 18'))
+    dismiss.onclick = () => closeDrawer(true)
+    row.append(record, dismiss)
+    const grid = el('div', 'chat-social-drawer-grid')
+    function add(key, name, run) {
+      const tile = button('', () => { closeDrawer(true); run() })
+      tile.className = 'chat-social-tile'
+      const mark = el('span', 'chat-social-tile-mark ' + key)
+      mark.append(lineIcon(drawerIcons[key]))
+      tile.append(mark, el('span', '', name))
+      grid.append(tile)
+    }
+    if (socialEnabled && !group) {
+      add('visit', '送花', () => open(id, name, photoVersion, '', games, socialEnabled, 'visit', state))
+      add('invite', '合照', () => open(id, name, photoVersion, '', games, socialEnabled, 'invite', state))
+    }
+    if (state.footballEnabled && !group && typeof state.onFootball === 'function') {
+      add('football', '踢足球', state.onFootball)
+    }
+    for (const kind of gameKinds(games)) {
+      const pending = gameNotices.some(notice => notice.kind === kind && sameGameTarget(notice, games))
+      add(kind, gameLabels[kind], () => openGameFromReminder(kind, games, state))
+      if (pending) grid.lastElementChild.append(el('span', 'chat-social-tile-dot'))
+    }
+    drawer.replaceChildren(row, grid)
+    drawer.hidden = false
+    drawerTrigger.setAttribute('aria-expanded', 'true')
+    anchor()
+    grid.querySelector('button')?.focus({ preventScroll: true })
+  }
+  globalThis.petSocial = { open,openGroup,openInbox,openGameFromReminder,toggleDrawer,closeDrawer,retainDrawer,
     openRecord: (conversationId, itemId, name, photoVersion, games) => open(conversationId, name, photoVersion, itemId, games) }
 })()

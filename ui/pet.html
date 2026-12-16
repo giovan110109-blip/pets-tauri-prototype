@@ -8,12 +8,14 @@
   <link rel="stylesheet" href="glass-heart.css">
   <link rel="stylesheet" href="pet.css">
   <script src="pet-motion-data.js"></script>
+  <script src="typing-bricks.js" defer></script>
   <script src="pet.js" defer></script>
   <script src="desktop-appearance.js" defer></script>
 </head>
 <body>
   <div class="pet-scaled">
   <canvas id="sprite" width="208" height="208" role="img" aria-label="桌宠角色"></canvas>
+  <div id="typing-bricks" aria-hidden="true"></div>
   <div id="music-notes" aria-hidden="true" hidden>
     <span class="music-note music-note-left">♪</span>
     <span class="music-note music-note-right">♫</span>
@@ -41,6 +43,10 @@
     <span class="heart-drop lilac" aria-hidden="true"><i class="glass-heart"></i></span>
     <span class="heart-drop mint" aria-hidden="true"><i class="glass-heart"></i></span>
   </div>
+  <div id="pet-football" hidden>
+    <button id="pet-football-reply" type="button" aria-label="回踢足球"><img src="football-ball.svg" alt=""></button>
+  </div>
+  <img id="pet-football-flight" src="football-ball.svg" alt="" aria-hidden="true" hidden>
   <div class="pet-actions" role="group" aria-label="桌宠操作">
     <button id="pet-message" type="button" aria-label="消息">
       <svg viewBox="0 0 24 24" aria-hidden="true">

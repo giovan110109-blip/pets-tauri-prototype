@@ -5,7 +5,7 @@ use image::{ImageEncoder,RgbaImage,imageops::{self,FilterType}};
 use reqwest::Method;
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,HashSet,VecDeque},sync::Mutex,time::{Duration,Instant}};
-use tauri::{AppHandle,Manager,WebviewWindow,WebviewUrl,WebviewWindowBuilder};
+use tauri::{AppHandle,Emitter,Manager,WebviewWindow,WebviewUrl,WebviewWindowBuilder};
 use tokio::sync::Notify;
 const LEGACY_ART_LIMIT:usize=180_000;
 const VISIT_ART_LIMIT:usize=360_000;
@@ -259,6 +259,11 @@ pub fn play(app:&AppHandle,token:&str,item:&Value,phase:&str)->Result<(),PlayFai
         "targetX":(f64::from(pos.x-area.position.x)+f64::from(bounds.width)/2.)/dpi,
         "targetY":(f64::from(pos.y-area.position.y)+f64::from(bounds.height))/dpi-7.})));
     drop(state);
+    open_overlay(app,seq,area.position,area.size)
+}
+fn open_overlay(app:&AppHandle,seq:u64,position:tauri::PhysicalPosition<i32>,size:tauri::PhysicalSize<u32>)->Result<(),PlayFailure>{
+    use PlayFailure::Unavailable;
+    let store=app.state::<Visitor>();
     let win=WebviewWindowBuilder::new(app,"visitor",WebviewUrl::App("ui/pet-visitor.html".into()))
         .title("醒酒器 · 桌宠串门").visible(false).focused(false).focusable(false).decorations(false)
         .transparent(true).shadow(false).resizable(false).skip_taskbar(true).always_on_top(true)
@@ -273,9 +278,10 @@ pub fn play(app:&AppHandle,token:&str,item:&Value,phase:&str)->Result<(),PlayFai
     };
     #[cfg(target_os = "macos")]
     crate::mac_spaces::configure_overlay(&win);
-    let _=win.set_ignore_cursor_events(true);
-    let _=win.set_size(area.size);
-    let _=win.set_position(area.position);
+    if win.set_ignore_cursor_events(true).is_err()||win.set_size(size).is_err()||win.set_position(position).is_err(){
+        clear(app);
+        return Err(Unavailable("无法显示桌面动画。"));
+    }
     let handle=app.clone();
     tauri::async_runtime::spawn(async move{
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -285,8 +291,38 @@ pub fn play(app:&AppHandle,token:&str,item:&Value,phase:&str)->Result<(),PlayFai
     });
     Ok(())
 }
+fn football_overlay(pet:&WebviewWindow,incoming:bool,variant:u8,head:Option<[f64;3]>,revision:Option<u32>,returned:bool)->bool{
+    let app=pet.app_handle();
+    let Some(token)=current_token(app) else{return false;};
+    if !pet.is_visible().unwrap_or(false)||app.get_webview_window("visitor").is_some(){return false;}
+    let (Ok(Some(monitor)),Ok(pos),Ok(bounds))=(pet.current_monitor(),pet.outer_position(),pet.outer_size()) else{return false;};
+    let area=monitor.work_area();
+    let dpi=monitor.scale_factor();
+    let scale=(f64::from(bounds.width)/dpi/176.).clamp(0.75,2.);
+    let origin_x=(f64::from(pos.x)-f64::from(area.position.x))/dpi;
+    let origin_y=(f64::from(pos.y)-f64::from(area.position.y))/dpi;
+    let store=app.state::<Visitor>();
+    let mut state=store.state.lock().unwrap();
+    if state.current.is_some(){return false;}
+    Visitor::scope(&mut state,&token);
+    state.seq=state.seq.wrapping_add(1);
+    let seq=state.seq;
+    let head=head.filter(|[x,y,r]| incoming && (0. ..=176.).contains(x) && (0. ..=106.).contains(y) &&
+        (5. ..=38.).contains(r)).map(|[x,y,r]|[origin_x+x*scale,origin_y+y*scale,r*scale]);
+    state.current=Some((seq,json!({"head":head,"football":true,"incoming":incoming,"variant":variant.min(3),"revision":revision,"returned":returned,"targetX":origin_x+128.5*scale,
+        "targetY":origin_y+136.5*scale,"ballSize":35.*scale})));
+    drop(state);
+    open_overlay(app,seq,area.position,area.size).is_ok()
+}
 #[tauri::command]
-pub async fn visitor_control(window:WebviewWindow,action:String)->Value{
+pub async fn visitor_control(window:WebviewWindow,action:String,football_variant:Option<u8>,football_head:Option<[f64;3]>,football_revision:Option<u32>,football_returned:Option<bool>)->Value{
+    if window.label()=="pet"{
+        return match action.as_str(){
+            "football-in"=>json!(football_overlay(&window,true,0,football_head,football_revision,football_returned.unwrap_or(false))),
+            "football-out"=>json!(football_overlay(&window,false,football_variant.unwrap_or(0),None,football_revision,false)),
+            _=>Value::Null,
+        };
+    }
     if window.label()!="visitor"{return Value::Null;}
     let store=window.state::<Visitor>();
     match action.as_str(){
@@ -299,7 +335,38 @@ pub async fn visitor_control(window:WebviewWindow,action:String)->Value{
                 }
             }
         },
-        "done"=>clear(window.app_handle()),
+        "football-contact"=>{
+            let mut state=store.state.lock().unwrap();
+            if let Some((_,data))=state.current.as_mut(){
+                if data["football"]==true && data["incoming"]==false && data["contactEmitted"]!=true{
+                    data["contactEmitted"]=json!(true);
+                    if let Some(pet)=window.get_webview_window("pet").filter(|pet|pet.is_visible().unwrap_or(false)){
+                        let _=pet.emit("prototype-football-contact",data["revision"].clone());
+                    }
+                }
+            }
+        },
+        "football-bump"=>{
+            let mut state=store.state.lock().unwrap();
+            if let Some((_,data))=state.current.as_mut(){
+                if data["football"]==true && data["incoming"]==true && data["head"].is_array() && data["bumpEmitted"]!=true{
+                    data["bumpEmitted"]=json!(true);
+                    if let Some(pet)=window.get_webview_window("pet").filter(|pet|pet.is_visible().unwrap_or(false)){
+                        let _=pet.emit("prototype-football-bump",());
+                    }
+                }
+            }
+        },
+        "done"=>{
+            let revision=store.state.lock().unwrap().current.as_ref()
+                .filter(|(_,data)|data["football"]==true)
+                .and_then(|(_,data)|data["revision"].as_u64());
+            let pet=window.get_webview_window("pet");
+            clear(window.app_handle());
+            if let (Some(revision),Some(pet))=(revision,pet){
+                let _=pet.emit("prototype-football-landed",revision);
+            }
+        },
         _=>{}
     }
     Value::Null

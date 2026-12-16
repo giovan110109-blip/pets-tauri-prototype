@@ -41,6 +41,8 @@ mod drag_motion;
 mod audio_capture;
 #[cfg(target_os = "macos")]
 mod mac_spaces;
+#[cfg(target_os = "macos")]
+mod mac_keycaps;
 #[cfg(target_os = "windows")]
 mod windows_typing;
 
@@ -64,6 +66,12 @@ fn main() {
     let _instance=if let Some(plan)=&lifecycle{
         match plan.lock_ui(){Ok(Some(file))=>Some(file),Ok(None)=>return,Err(_)=>None}
     }else{None};
+    #[cfg(windows)]
+    if let Some(plan) = &lifecycle {
+        if let Err(error) = plan.repair_legacy_login() {
+            eprintln!("prototype login migration: {error}");
+        }
+    }
     tauri::Builder::default()
         .plugin(tauri::plugin::Builder::<_, ()>::new("pet-context-menu-policy")
             .js_init_script(include_str!("../webview-context-menu.js"))

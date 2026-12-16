@@ -35,6 +35,7 @@ impl Effects{
                 (Some("admin"),Some("heart")) if !group=>("heart",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("knock")) if !group=>("knock",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("text")) if row["interaction"]=="knock"&&!group=>("knock",&row["createdAt"],WINDOW_MS),
+                (Some("admin"),Some("text")) if row["interaction"]=="football"&&row["footballReplied"]!=true&&row["conversationId"].as_str().is_some_and(crate::chat::football_conversation)=>("football",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("text")) if row["interaction"].is_null()=>("text",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("reminder")) if row["gameNotice"]==true && row["confirmedAt"].is_null()=>("interaction",&row["createdAt"],WINDOW_MS),
                 (Some("admin"),Some("reminder")) if group=>("text",&row["createdAt"],WINDOW_MS),
@@ -50,7 +51,14 @@ impl Effects{
                 if let Some(old)=self.order.pop_front(){self.seen.remove(&old);}
             }
             if visible{
-                effects.push(json!({"kind":kind,"id":id,"ttlMs":(WINDOW_MS-age.max(0)).min(ttl)}));
+                let mut effect=json!({"kind":kind,"id":id,"ttlMs":(WINDOW_MS-age.max(0)).min(ttl)});
+                if kind=="football"{
+                    effect["conversationId"]=row["conversationId"].clone();
+                    effect["returned"]=json!(row["footballReplyTo"].as_str().is_some_and(asset_id));
+                    let name:String=row["senderName"].as_str().unwrap_or("").chars().filter(|ch|!ch.is_control()).take(32).collect();
+                    effect["senderName"]=json!(name);
+                }
+                effects.push(effect);
             }
         }
         effects
@@ -106,6 +114,27 @@ mod tests{
         assert_eq!(got.len(),1);
         assert_eq!(got[0]["kind"],"text");
         assert!(effects.collect(&data,&[reminder],true).is_empty());
+    }
+    #[test]
+    fn football_effects_only_show_a_valid_pending_direct_turn_once(){
+        let mut pass=row(8,"text","2026-01-01T00:00:01.000Z");
+        pass["interaction"]=json!("football");
+        pass["conversationId"]=json!(format!("pet-friends:{}:{}", "a".repeat(24), "b".repeat(24)));
+        pass["senderName"]=json!("阿甲");
+        let mut legacy=pass.clone();
+        legacy["id"]=json!("d".repeat(24));
+        legacy["conversationId"]=json!(format!("{}:jingjing","b".repeat(24)));
+        let mut answered=pass.clone(); answered["id"]=json!("c".repeat(24)); answered["footballReplied"]=json!(true);
+        let mut group=pass.clone(); group["id"]=json!("e".repeat(24)); group["conversationId"]=json!(format!("pet-group:{}", "a".repeat(24)));
+        let mut effects=Effects::default();
+        let data=json!({"serverTime":NOW});
+        let result=effects.collect(&data,&[pass.clone(),legacy.clone(),answered,group],true);
+        assert_eq!(result.len(),2);
+        assert_eq!(result[1]["conversationId"],legacy["conversationId"]);
+        assert_eq!(result[0]["kind"],"football");
+        assert_eq!(result[0]["conversationId"],pass["conversationId"]);
+        assert_eq!(result[0]["senderName"],"阿甲");
+        assert!(effects.collect(&data,&[pass],true).is_empty());
     }
     #[test]
     fn knock_formats_are_routed_once_and_text_is_not_guessed() {

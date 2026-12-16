@@ -89,6 +89,11 @@ fn clean_row(row:&Value)->Value {
     let mut out=safe_payload(row,&["id","conversationId","seq","sender","kind","text","createdAt","senderId","senderName",
         "clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole"]);
     if row["kind"]=="text"&&row["interaction"]=="knock"{out["interaction"]=json!("knock");}
+    if row["kind"]=="text"&&row["interaction"]=="football"{
+        out["interaction"]=json!("football");
+        if row["footballReplyTo"].as_str().is_some_and(crate::public_catalog::asset_id){out["footballReplyTo"]=row["footballReplyTo"].clone();}
+        if row["footballReplied"]==true{out["footballReplied"]=json!(true);}
+    }
     out
 }
 #[cfg(test)]
@@ -153,7 +158,7 @@ impl Cache {
     }
     pub fn remember_directory(&self,owner:&str,data:&Value){
         let clean=safe_payload(data,&["selfId","code","friendships","requests","groups","groupInvitations","legacy",
-            "interactions","friendProfiles","gamesVersion","pushVersion","mentionsVersion","mentionAllVersion","personalReminderVersion","roleReminderVersion","conversations"]);
+            "interactions","friendProfiles","gamesVersion","footballVersion","pushVersion","mentionsVersion","mentionAllVersion","personalReminderVersion","roleReminderVersion","conversations"]);
         if serde_json::to_vec(&clean).is_ok_and(|bytes|bytes.len()<=1024*1024){
             self.access(owner,true,|s|{
                 if clean["legacy"]!=true {

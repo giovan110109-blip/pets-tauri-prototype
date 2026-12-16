@@ -95,3 +95,60 @@
   .pet-social-dialog { width: min(620px, calc(100vw - 24px)); }
   .pet-social-dialog.pet-social-game-dialog { width: min(680px, calc(100vw - 24px)); }
 }
+
+/* The interaction picker is part of the conversation; only detailed flows use the dialog. */
+.chat-social-drawer {
+  flex: none; padding: 5px 12px 9px; background: var(--pet-surface, #fffcf8);
+  border-top: 1px solid var(--pet-line, #eee4dc); color: var(--pet-text, #352923);
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+.chat-social-drawer[hidden] { display: none !important; }
+.chat-social-drawer-heading { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; }
+.chat-social-drawer-heading strong { font-size: 13px; }
+.chat-social-drawer-heading button, .chat-social-tile {
+  background: transparent; border: 0; border-radius: 8px; font: inherit; cursor: pointer;
+  color: var(--pet-text, #352923);
+}
+.chat-social-drawer-heading button { min-height: 31px; min-width: 31px; display: flex; align-items: center; justify-content: center; gap: 4px; padding: 3px 6px; }
+.chat-social-drawer-heading .chat-social-drawer-record { margin-left: auto; color: var(--pet-muted, #76665d); font-size: 12px; }
+.chat-social-drawer button:hover, .chat-social-drawer button:focus-visible { background: var(--pet-canvas, #f8f2eb); }
+.chat-social-drawer button:focus-visible { outline: 2px solid var(--pet-accent, #a84029); outline-offset: -2px; }
+.chat-social-drawer svg { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; }
+.chat-social-drawer-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
+.chat-social-tile { position: relative; display: grid; justify-items: center; gap: 4px; padding: 2px 0 4px; white-space: nowrap; font-size: 11px; font-weight: 650; }
+.chat-social-tile-mark { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; }
+.chat-social-tile-mark svg { width: 21px; height: 21px; }
+.chat-social-tile-mark.visit { background: #fae2d8; color: #9f4638; }
+.chat-social-tile-mark.invite { background: #f6ebcf; color: #7c551b; }
+.chat-social-tile-mark.football { background: #e5edda; color: #366341; }
+.chat-social-tile-mark.gomoku { background: #efe5f1; color: #704e7a; }
+.chat-social-tile-mark.draw { background: #e5ebf3; color: #45657d; }
+.chat-social-tile-dot { position: absolute; top: 1px; left: calc(50% + 13px); width: 7px; height: 7px; border-radius: 50%; background: var(--pet-accent, #a84029); }
+#social-open[aria-expanded="true"] { background: var(--pet-accent-soft, #f9e7dc); color: var(--pet-accent, #a84029); }
+
+/* Record colors follow the launcher. Outcomes remain readable without color. */
+.pet-social-filters { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 3px; padding: 4px; border-radius: 10px; background: var(--pet-canvas,#f5eee7); }
+.pet-social-filters button { min-width: 0; padding-inline: 2px; border: 1px solid transparent; border-radius: 7px; background: transparent; color: var(--pet-muted,#634f43); white-space: nowrap; }
+.pet-social-filters [aria-pressed="true"], .pet-social-record-icon { color: var(--record-ink); background: var(--record-tint); }
+[data-record-kind="received"] { --record-ink:#873737; --record-tint:#fbe4e1; }
+[data-record-kind="sent"] { --record-ink:#804521; --record-tint:#f9e8d9; }
+[data-record-kind="photo"] { --record-ink:#785018; --record-tint:#f6ebcf; }
+[data-record-kind="games"], [data-record-kind="gomoku"] { --record-ink:#5f3b73; --record-tint:#efe4f5; }
+[data-record-kind="draw"] { --record-ink:#345973; --record-tint:#e3edf7; }
+.pet-social-history-list { gap: 10px; }
+.pet-social-record-day { display: grid; gap: 5px; }
+.pet-social-record-day h4 { margin: 1px 0 0; font-size: 12px; color: var(--pet-muted,#71594b); }
+.pet-social-record-icon { flex: none; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; }
+.pet-social-record-icon svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+.pet-social-history-card, .pet-social-recent-row.pet-social-game-record { min-width: 0; padding: 7px 8px; gap: 8px; border: 1px solid var(--pet-line,#eee1d6); border-radius: 10px; background: var(--pet-field,#fffefd); }
+.pet-social-history-card .pet-social-actions { flex: none; max-width: 48%; justify-content: flex-end; }
+.pet-social-history-card .pet-social-actions button { white-space: nowrap; }
+.pet-social-history-card .pet-social-actions button:not(.pet-social-primary) { border-color: transparent; background: var(--pet-accent-soft,#fff3ee); color: var(--pet-accent,#8b3e32); }
+.pet-social-history-card .pet-social-actions button:hover:not(:disabled) { border-color: currentColor; }
+.pet-social-record-meta { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.pet-social-record-badge { border-radius: 20px; padding: 2px 6px; font-size: 11px; line-height: 1.4; white-space: nowrap; color: #5d5050; background: #eee9e8; }
+.pet-social-record-badge[data-tone="pending"] { color:#74490d; background:#f8e9c8; }
+.pet-social-record-badge[data-tone="done"] { color:#225438; background:#deeee1; }
+.pet-social-record-badge[data-tone="negative"] { color:#873737; background:#fbe4e1; }
+.pet-social-recent-row.pet-social-game-record { grid-template-columns: auto minmax(0,1fr) auto; }
+.pet-social-pagination button { border-color: transparent; background: transparent; color: var(--pet-accent,#8b3e32); }

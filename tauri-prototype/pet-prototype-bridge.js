@@ -16,6 +16,7 @@
     listen(name, ({ payload }) => callback(payload)).catch(console.error)
   }
   const incoming = new Map()
+  let footballArrival, footballClear
   let queue = [], attempt, sequence = 0, nextText = 0, retry, messageNotice
   const priority = { heart: 0, confirmation: 1, knock: 2, text: 2, interaction: 2 }
   const clearEffects = () => {
@@ -24,6 +25,7 @@
     attempt = undefined
     nextText = 0
     messageNotice?.(false)
+    footballClear?.()
   }
   const tryEffect = () => {
     clearTimeout(retry)
@@ -48,7 +50,13 @@
     const now = Date.now()
     let hasMessage = false
     for (const item of items) {
-      if (!Object.hasOwn(priority,item.kind) || !/^[0-9a-f]{24}$/.test(item.id) ||
+      if (item?.kind === 'football' && /^[0-9a-f]{24}$/i.test(item.id) &&
+        /^(?:pet-friends:[0-9a-f]{24}:[0-9a-f]{24}|[0-9a-f]{24}:jingjing)$/i.test(item.conversationId) &&
+        Number.isSafeInteger(item.ttlMs) && item.ttlMs > 0 && item.ttlMs <= 120000) {
+        footballArrival?.(item)
+        continue
+      }
+      if (!item || !Object.hasOwn(priority,item.kind) || !/^[0-9a-f]{24}$/.test(item.id) ||
           !Number.isSafeInteger(item.ttlMs) || item.ttlMs <= 0 || item.ttlMs > 120000) continue
       hasMessage ||= item.kind === 'text'
       if (item.kind === 'confirmation' && (attempt || queue.some(other => other.kind === 'heart' || other.kind === 'confirmation'))) continue
@@ -90,6 +98,8 @@
       }).catch(console.error)
     },
     onTyping: callback => subscribe('prototype-typing', callback, false),
+    onKeycap: callback => subscribe('prototype-keycap', callback),
+    onKeycapsClear: callback => subscribe('prototype-keycaps-clear', callback),
     onMusicChoice: callback => subscribe('prototype-music-choice', callback),
     musicAction: roleId => invoke('active_music_action',{roleId}),
     onMusicAudio: callback => subscribe('prototype-music-audio', callback),
@@ -139,6 +149,19 @@
     idleAction: (role,id) => invoke("ambient_visual",{role,id}),
     incomingAction: (roleId,event) => invoke('active_incoming_action',{roleId,event}),
     incomingActionPending: serial => attempt?.serial === serial && attempt.item.until > Date.now(),
+    onFootballArrival: callback => { footballArrival = callback },
+    onFootballClear: callback => { footballClear = callback },
+    playFootballOnDesktop: (incoming,footballVariant,footballHead,footballRevision,footballReturned) => invoke('visitor_control',{
+      action: incoming ? 'football-in' : 'football-out', footballVariant, footballHead, footballRevision, footballReturned,
+    }),
+    onFootballKick: callback => subscribe('prototype-football-kick',callback),
+    onFootballContact: callback => subscribe('prototype-football-contact',callback),
+    onFootballLanded: callback => subscribe('prototype-football-landed',callback),
+    onFootballBump: callback => subscribe('prototype-football-bump',callback),
+    onFootballReplied: callback => subscribe('prototype-football-replied',callback),
+    replyFootball: (conversationId, id, clientId) => invoke('chat_request', {
+      op: 'footballReply', payload: { kind: 'football', conversationId, footballReplyTo: id, clientId },
+    }),
     onIncomingHeart: callback => incoming.set('heart',callback),
     onHeartRainReplay: callback => subscribe('prototype-heart-rain-replay',callback),
     onKnockReplay: callback => subscribe('prototype-knock-replay',callback),

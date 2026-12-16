@@ -14,6 +14,7 @@ const REMINDERS: &str="/api/pets/quick-reminders";
 fn get(path:String)->Plan{Plan{method:Method::GET,path,body:None}}
 fn post(path:String,body:Value)->Plan{Plan{method:Method::POST,path,body:Some(body)}}
 pub fn group_id(value:&str)->Option<&str>{value.strip_prefix("pet-group:").filter(|id|asset_id(id))}
+pub(crate) fn football_conversation(value:&str)->bool{conversation(value)&&group_id(value).is_none()}
 fn pair(value:&str)->bool{value.split_once(':').is_some_and(|(first,second)|asset_id(first)&&asset_id(second))}
 pub fn conversation(value:&str)->bool{
     group_id(value).is_some() || value.strip_prefix("pet-friends:").is_some_and(pair) ||
@@ -48,6 +49,7 @@ fn body(draft:&Value,owner:&str)->Option<Value>{
     let group=conv.is_some_and(|c|group_id(c).is_some());
     let kind=draft["kind"].as_str()?;
     if group && kind!="text"{return None;}
+    if kind!="football"&&draft.get("footballReplyTo").is_some(){return None;}
     let mention_all=draft.get("mentionAll");
     if mention_all.is_some_and(|flag| !group || kind!="text" || flag.as_bool()!=Some(true)
         || draft.get("mentionIds").is_some()){return None;}
@@ -68,6 +70,9 @@ fn body(draft:&Value,owner:&str)->Option<Value>{
             }
         },
         "heart" if text.is_none()&&!any_reminder&&draft.get("mentionIds").is_none()=>{},
+        "football" if conv.is_some_and(football_conversation)&&draft.get("text").is_none()&&!any_reminder&&draft.get("mentionIds").is_none()=>{
+            if let Some(id)=optional(draft,"footballReplyTo",asset_id)?{out["footballReplyTo"]=json!(id);}
+        },
         "knock" if conv.is_some()&&text.is_none()&&!any_reminder&&draft.get("mentionIds").is_none()=>{},
         "reminder" if draft.get("mentionIds").is_none()=>{
             match (draft.get("reminderId"),draft.get("reminderRole"),draft.get("preset")){
@@ -335,8 +340,26 @@ pub async fn chat_window(window:WebviewWindow,action:String)->Result<(),String>{
         _=>Err("聊天窗口操作无效。".into())
     }
 }
+fn football_sent(window:&WebviewWindow,row:&Value){
+    if row["interaction"]!="football"||row["sender"]!="pet"||!row["id"].as_str().is_some_and(asset_id){return;}
+    if let Some(pet)=window.get_webview_window("pet").filter(|pet|pet.is_visible().unwrap_or(false)){
+        let _=pet.emit("prototype-football-kick",json!({"id":row["id"],"replyTo":row["footballReplyTo"]}));
+    }
+}
+async fn desktop_football_reply(window:&WebviewWindow,payload:Value)->Value{
+    let fail=|message:&str|json!({"ok":false,"message":message});
+    if window.label()!="pet"||!window.is_visible().unwrap_or(false)||payload["kind"]!="football"||
+        !payload["footballReplyTo"].as_str().is_some_and(asset_id){return fail("无效的回踢请求。");}
+    let accounts=window.state::<Accounts>();
+    let Some((owner,_))=accounts.role_identity()else{return fail("请登录桌宠。");};
+    let Some(token)=accounts.role_token(&owner)else{return fail("请登录桌宠。");};
+    let result=wire(&accounts,&token,&owner,"send",payload).await;
+    if accounts.role_token(&owner).as_deref()!=Some(token.as_str()){return fail("账号已切换。");}
+    result
+}
 #[tauri::command]
 pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
+    if op=="footballReply"{return desktop_football_reply(&window,payload).await;}
     let Ok((owner,token))=authorization(&window) else {return json!({"ok":false,"message":"请先登录桌宠。"});};
     let snapshot=window.state::<crate::chat_sync::Snapshot>();
     let cache=window.state::<cache::Cache>();
@@ -380,6 +403,7 @@ pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
         if op=="read" {snapshot.note_read(window.app_handle(), &token, read_id.as_deref(), &result["data"]);}
         if is_initial_history {cache.remember_history(&owner,history_id.as_deref(),&result["data"]);}
         if matches!(op.as_str(),"send"|"confirm") {cache.remember_live(&owner,std::slice::from_ref(&result["data"]));}
+        if op=="send"{football_sent(&window,&result["data"]);}
     } else if matches!(op.as_str(),"directory"|"history") && matches!(result["status"].as_u64(),Some(401|403|404)) {
         cache.forbid(&owner, if matches!(result["status"].as_u64(),Some(401)) {None} else {history_id.as_deref()});
         if op=="directory" {snapshot.retain_directory(None);}
@@ -440,6 +464,27 @@ mod tests{
         draft.as_object_mut().unwrap().remove("mentionIds");
         draft["conversationId"]=json!("legacy-chat-fixture");
         assert!(body(&draft,owner).is_none());
+    }
+
+    #[test]
+    fn football_send_accepts_legacy_friend_threads_and_rejects_groups(){
+        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";
+        let peer="bbbbbbbbbbbbbbbbbbbbbbbb";
+        let original="cccccccccccccccccccccccc";
+        for thread in [format!("{owner}:jingjing"),format!("pet-friends:{owner}:{peer}")] {
+            let draft=json!({"clientId":"aabbccdd-aabb-aabb-aabb-aabbccddeeff","conversationId":thread,"kind":"football"});
+            let sent=plan("send",&draft,owner).expect("both private conversation formats must work");
+            assert_eq!(sent.body.unwrap(),draft);
+            let mut reply=draft.clone();
+            reply["footballReplyTo"]=json!(original);
+            assert_eq!(plan("send",&reply,owner).unwrap().body.unwrap(),reply);
+            reply["footballReplyTo"]=json!("wrong");
+            assert!(plan("send",&reply,owner).is_none());
+        }
+        for thread in [format!("pet-group:{peer}"),"arbitrary:jingjing".into()] {
+            let draft=json!({"clientId":"aabbccdd-aabb-aabb-aabb-aabbccddeeff","conversationId":thread,"kind":"football"});
+            assert!(plan("send",&draft,owner).is_none());
+        }
     }
 
     #[test]

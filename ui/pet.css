@@ -460,3 +460,56 @@ canvas:active {
 [data-desktop-resize="ne"], [data-desktop-resize="sw"] { --resize-arrow: '⤢'; }
 [data-desktop-resize]::after { --grip-arrow: var(--resize-arrow, '⤡'); }
 [data-desktop-resize]:hover::after, [data-desktop-resize]:focus-visible::after { opacity: 1; }
+
+#pet-football { position: absolute; z-index: 12; left: 106px; top: 114px; width: 45px; height: 46px; }
+#pet-football[hidden], #pet-football-flight[hidden] { display: none; }
+#pet-football-reply {
+  width: 45px; height: 45px; padding: 5px; border: 0; border-radius: 50%;
+  background: transparent; cursor: pointer; pointer-events: auto;
+}
+#pet-football-reply img { display: block; width: 100%; height: 100%; pointer-events: none; filter: drop-shadow(1px 3px 1.5px #141c2366); }
+#pet-football-reply:hover:not(:disabled), #pet-football-reply:focus-visible { background: #b0c6a8a1; outline: 2px solid #476b4e; outline-offset: -2px; }
+#pet-football-reply:disabled { cursor: wait; opacity: .65; }
+#pet-football-flight { position: absolute; z-index: 13; width: 35px; height: 35px; left: 111px; top: 119px; pointer-events: none; }
+
+/* Decorative and click-through: stay within the scaled desktop-pet view. */
+#typing-bricks {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.typing-brick {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0 2px 1.5px;
+  overflow: hidden;
+  white-space: nowrap;
+  border-radius: 2.5px;
+  font: 700 var(--brick-font, 9px)/1 system-ui, sans-serif;
+  color: #302420;
+  text-shadow: 0 .45px 0 #fff8;
+  user-select: none;
+  background: linear-gradient(145deg, var(--brick-base) 18%, var(--brick-edge) 82%);
+  box-shadow: inset 0 0 0 .5px #38271944, inset 0 -.7px .5px #3e271e35,
+    0 .6px 1.1px #32201840;
+}
+/* A shallow matte cap with a beveled lip; all geometry stays inside the collider. */
+.typing-brick::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: .7px .85px 2px .7px;
+  border-radius: 1.8px;
+  background:
+    radial-gradient(ellipse at 24% 12%, #fff6, transparent 82%),
+    linear-gradient(165deg, var(--brick-top) 25%, var(--brick-base));
+  box-shadow: inset 0 .65px .3px #fff9,
+    inset 0 -.5px .75px #503a2a2b, 0 .55px .4px #3f2a2440;
+}
+@media (prefers-reduced-motion: reduce) { #typing-bricks { display: none; } }

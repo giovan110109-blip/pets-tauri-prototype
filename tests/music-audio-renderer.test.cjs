@@ -145,7 +145,7 @@ test('incoming text without a peek motion still interrupts music and resumes onl
     })
     vm.runInContext(part('function incomingBuiltInSheet(', 'window.pet.onIncomingHeart?.(')+
       part('function clearIncomingText()', 'window.pet.onIncomingConfirmation')+
-      part('function playTextFeedback(', 'window.pet.onMotion('),ctx)
+      part('function playTextFeedback(', 'const football = '),ctx)
     ctx.receiveText(1)
     assert.equal(ctx.currentMotion,'idle')
     assert.equal(notes.hidden,true)
@@ -210,6 +210,7 @@ function systemFixture() {
   Object.assign(ctx,{
     windowVisible:true,systemAsleep:false,lowPower:false,
     clearIncomingHeart:()=>{},clearIncomingText:()=>{},stopKnockEffect:()=>{},showMessageNotice:()=>{},
+    localTypingTimer:undefined,desktopTyping:false,clearFootball:()=>{},typingBricks:{clear:()=>{ctx.clearedBricks=(ctx.clearedBricks??0)+1}},
     idleTimer:undefined,lastIdleMotion:undefined,
   })
   Object.assign(ctx.window.pet,{
@@ -228,6 +229,7 @@ test('sleep pauses audio readiness; wake respects a manually hidden pet',()=>{
   ctx.system({asleep:true,lowPower:false})
   assert.equal(ctx.isVisible,false)
   assert.equal(ctx.isMusicActive,false)
+  assert.equal(ctx.clearedBricks,1)
   assert.deepEqual(log[0],['ready',null,null])
   ctx.visibility(false)
   ctx.system({asleep:false,lowPower:false})
@@ -244,6 +246,7 @@ test('low battery suppresses only background idle scheduling without interruptin
   ctx.isReminderMotion=true
   ctx.system({asleep:false,lowPower:true})
   assert.deepEqual(log,[])
+  assert.equal(ctx.clearedBricks,1)
   ctx.scheduleIdleMotion()
   assert.equal(timers.size,0)
   ctx.system({asleep:false,lowPower:false})

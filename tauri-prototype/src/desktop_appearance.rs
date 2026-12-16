@@ -12,13 +12,14 @@ const CHAT_MAX: (f64, f64) = (980.0, 1000.0);
 #[serde(default)]
 struct Preferences {
     controls_visible: bool,
+    cross_app_keycaps: bool,
     pet_scale: f64,
     chat_size: (f64, f64),
     popup_sizes: BTreeMap<String,(f64,f64)>,
 }
 
 impl Default for Preferences {
-    fn default() -> Self { Self { controls_visible: true, pet_scale: 1.0, chat_size: CHAT_DEFAULT, popup_sizes: BTreeMap::new() } }
+    fn default() -> Self { Self { controls_visible: true, cross_app_keycaps: true, pet_scale: 1.0, chat_size: CHAT_DEFAULT, popup_sizes: BTreeMap::new() } }
 }
 
 pub struct Appearance { file: Option<PathBuf>, value: Mutex<Preferences> }
@@ -75,6 +76,14 @@ impl Appearance {
     pub fn toggle_controls(&self, window: &WebviewWindow) -> Result<(), String> {
         self.set(|p|p.controls_visible = !p.controls_visible)?;
         window.emit("prototype-controls-visible", self.controls_visible()).map_err(|e|e.to_string())
+    }
+    #[cfg(target_os = "macos")]
+    pub fn cross_app_keycaps(&self) -> bool {
+        self.value.lock().map(|p| p.cross_app_keycaps).unwrap_or(false)
+    }
+    #[cfg(target_os = "macos")]
+    pub fn set_cross_app_keycaps(&self, enabled: bool) -> Result<(), String> {
+        self.set(|p| p.cross_app_keycaps = enabled)
     }
     fn popup_size(&self, label: &str) -> Option<(f64,f64)> {
         let state=self.value.lock().ok()?;
@@ -204,6 +213,17 @@ mod tests {
         assert_eq!(anchored_origin(Ne,p,before,after),(-200,230));
         assert_eq!(anchored_origin(Sw,p,before,after),(-260,300));
         assert_eq!(anchored_origin(Se,p,before,after),p);
+    }
+    #[test]
+    fn keycaps_default_to_on_for_old_settings_but_respect_a_saved_off_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appearance.json");
+        fs::write(&path, r#"{"controls_visible":false}"#).unwrap();
+        let old = Appearance::new(Some(path.clone()));
+        assert!(old.value.lock().unwrap().cross_app_keycaps);
+        old.set(|p| p.cross_app_keycaps = false).unwrap();
+        let reopened = Appearance::new(Some(path));
+        assert!(!reopened.value.lock().unwrap().cross_app_keycaps);
     }
     #[test]
     fn appearance_is_persistent_and_default_layout_keeps_the_controls() {

@@ -84,6 +84,16 @@ pub fn visible(value: bool) {
 pub fn awake(value: bool) {
     change(None, Some(value));
 }
+#[cfg(target_os = "macos")]
+static KEYCAPS_LOW_POWER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "macos")]
+pub fn keycaps_low_power(value: bool) {
+    KEYCAPS_LOW_POWER.store(value, std::sync::atomic::Ordering::Relaxed);
+}
+#[cfg(target_os = "macos")]
+pub fn keycaps_active() -> bool {
+    !KEYCAPS_LOW_POWER.load(std::sync::atomic::Ordering::Relaxed) && GATE.lock().unwrap().active()
+}
 pub fn wait_active() -> u64 {
     SIGNAL
         .wait_while(GATE.lock().unwrap(), |gate| !gate.active())

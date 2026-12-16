@@ -39,7 +39,7 @@ function fixture() {
     }
   }
   const ctx=vm.createContext({
-    window:{pet}, role, roleGeneration:1, roleSheets:reads, Image,
+    document:{querySelector:()=>null}, window:{pet}, role, roleGeneration:1, roleSheets:reads, Image,
     incomingHeart:heart, heartRain:rain, knockTap:waves, incomingText:text, incomingHeartTimer:undefined, incomingTextTimer:undefined,
     pendingHeartSheet:undefined, isVisible:true, pressedPointer:undefined, dragMotion:undefined,
     isReminderMotion:false, isTyping:false,isMusicActive:true,currentMotion:'idle', MUSIC:'enjoyMusic',

@@ -5,8 +5,6 @@ use std::{collections::VecDeque,fs::{self,File,OpenOptions},io,io::Write,path::{
 const APP:&str="cn.giovan.pets-tauri-prototype";
 const SUBPROCESS:&str="--pets-guarded";
 const TEN:Duration=Duration::from_secs(600);
-#[cfg(target_os="windows")]
-const NAMESPACE:&str="GiovanPetsTauriPrototype";
 
 #[derive(Clone)]
 pub struct Plan{exe:PathBuf,dir:PathBuf,bundle:Option<PathBuf>}
@@ -151,48 +149,155 @@ impl Plan{
             atomic(&path,plist(self.bundle.as_deref().ok_or_else(||io::Error::other("invalid app bundle"))?).as_bytes())
         }else{fs::remove_file(path)}
     }
-    #[cfg(target_os="windows")]
-    fn reg(&self,args:&[&str])->io::Result<std::process::Output>{
-        use std::os::windows::process::CommandExt;
-        let system=std::env::var_os("SystemRoot").map(PathBuf::from).ok_or_else(||io::Error::other("SystemRoot unavailable"))?;
-        Command::new(system.join("System32/reg.exe")).args(args).creation_flags(0x08000000).output()
+    #[cfg(windows)]
+    fn login_command(&self) -> io::Result<WindowsLoginCommand> {
+        let path = self.exe.to_str().ok_or_else(|| io::Error::other("invalid executable path"))?;
+        Ok(WindowsLoginCommand::new(path))
     }
-    #[cfg(target_os="windows")]
-    fn run_value(&self)->String{format!("\"{}\"",self.exe.display())}
-    #[cfg(target_os="windows")]
-    pub fn login_enabled(&self)->io::Result<bool>{
-        let _=&self.bundle;
-        let result=self.reg(&["query",r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run","/v",NAMESPACE])?;
-        if !result.status.success(){
-            // Distinguish a missing entry from a blocked registry hive.
-            let parent=self.reg(&["query",r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run"])?;
-            return if parent.status.success(){Ok(false)}else{Err(io::Error::other("cannot query startup items"))};
+
+    #[cfg(windows)]
+    pub fn login_enabled(&self) -> io::Result<bool> {
+        match self.login_command()?.state(windows_login::read()?.as_deref()) {
+            WindowsLoginState::Missing => Ok(false),
+            WindowsLoginState::Current | WindowsLoginState::Legacy => Ok(true),
+            WindowsLoginState::Other => Err(io::Error::other("existing login item differs")),
         }
-        let output=String::from_utf8_lossy(&result.stdout);
-        let expected=self.run_value();
-        for line in output.lines(){
-            if let Some((key,value))=line.trim().split_once("REG_SZ"){
-                if key.trim().eq_ignore_ascii_case(NAMESPACE){
-                    return if value.trim().eq_ignore_ascii_case(&expected){Ok(true)}
-                        else{Err(io::Error::other("existing login item differs"))};
-                }
-            }
-        }
-        Err(io::Error::other("invalid startup item"))
     }
-    #[cfg(target_os="windows")]
-    pub fn login_set(&self,on:bool)->io::Result<()>{
-        if self.login_enabled()?==on{return Ok(());}
-        const KEY:&str=r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        let result=if on{self.reg(&["add",KEY,"/v",NAMESPACE,"/t","REG_SZ","/d",&self.run_value(),"/f"])?}
-            else{self.reg(&["delete",KEY,"/v",NAMESPACE,"/f"])?};
-        if !result.status.success()||self.login_enabled()?!=on{return Err(io::Error::other("could not set login item"));}
+
+    #[cfg(windows)]
+    pub fn login_set(&self, on: bool) -> io::Result<()> {
+        let command = self.login_command()?;
+        match (on, command.state(windows_login::read()?.as_deref())) {
+            (_, WindowsLoginState::Other) => Err(io::Error::other("existing login item differs")),
+            (true, WindowsLoginState::Missing | WindowsLoginState::Legacy) =>
+                windows_login::write(&command.current),
+            (false, WindowsLoginState::Current | WindowsLoginState::Legacy) =>
+                windows_login::remove(),
+            _ => Ok(()),
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn repair_legacy_login(&self) -> io::Result<()> {
+        let command = self.login_command()?;
+        if command.state(windows_login::read()?.as_deref()) == WindowsLoginState::Legacy {
+            windows_login::write(&command.current)?;
+        }
         Ok(())
     }
 }
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum WindowsLoginState { Missing, Current, Legacy, Other }
+
+#[cfg(any(windows, test))]
+struct WindowsLoginCommand {
+    current: String,
+    legacy: String,
+}
+
+#[cfg(any(windows, test))]
+impl WindowsLoginCommand {
+    fn new(path: &str) -> Self {
+        // canonicalize() returns an extended-length Win32 path on Windows.
+        // Use a normal shell path for the Run entry, not for internal file IO.
+        let shell_path = match path.strip_prefix(r"\\?\") {
+            Some(rest) if rest.get(..4).is_some_and(|prefix| prefix.eq_ignore_ascii_case("UNC\\")) =>
+                format!(r"\\{}", &rest[4..]),
+            Some(rest) if rest.as_bytes().get(1..3) == Some(b":\\")
+                && rest.as_bytes()[0].is_ascii_alphabetic() => rest.to_owned(),
+            _ => path.to_owned(),
+        };
+        Self { current: format!("\"{shell_path}\""), legacy: format!("\"{path}\"") }
+    }
+
+    fn state(&self, entry: Option<&str>) -> WindowsLoginState {
+        match entry {
+            None => WindowsLoginState::Missing,
+            Some(value) if value.eq_ignore_ascii_case(&self.current) => WindowsLoginState::Current,
+            Some(value) if value.eq_ignore_ascii_case(&self.legacy) => WindowsLoginState::Legacy,
+            Some(_) => WindowsLoginState::Other,
+        }
+    }
+}
+
+#[cfg(windows)]
+mod windows_login {
+    use super::io;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, WIN32_ERROR};
+    use windows::Win32::System::Registry::{
+        RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ,
+        RRF_RT_REG_SZ,
+    };
+
+    const RUN: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
+    const NAME: PCWSTR = w!("GiovanPetsTauriPrototype");
+
+    fn check(status: WIN32_ERROR) -> io::Result<()> {
+        if status.0 == 0 { Ok(()) } else { Err(io::Error::from_raw_os_error(status.0 as i32)) }
+    }
+
+    pub fn read() -> io::Result<Option<String>> {
+        // Read UTF-16 directly; reg.exe output is code-page dependent for Chinese paths.
+        let mut buffer = [0u16; 1024];
+        let mut size = std::mem::size_of_val(&buffer) as u32;
+        let result = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, RUN, NAME, RRF_RT_REG_SZ, None,
+                Some(buffer.as_mut_ptr().cast()), Some(&mut size))
+        };
+        if matches!(result, ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND) {
+            return Ok(None);
+        }
+        check(result)?;
+        let len = size as usize / 2;
+        if size % 2 != 0 || len == 0 || len > buffer.len() || buffer[len - 1] != 0 {
+            return Err(io::Error::other("invalid login item"));
+        }
+        String::from_utf16(&buffer[..len - 1]).map(Some).map_err(io::Error::other)
+    }
+
+    pub fn write(command: &str) -> io::Result<()> {
+        let value: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
+        check(unsafe {
+            RegSetKeyValueW(HKEY_CURRENT_USER, RUN, NAME, REG_SZ.0,
+                Some(value.as_ptr().cast()), std::mem::size_of_val(value.as_slice()) as u32)
+        })?;
+        if read()?.as_deref() != Some(command) {
+            return Err(io::Error::other("could not verify login item"));
+        }
+        Ok(())
+    }
+
+    pub fn remove() -> io::Result<()> {
+        check(unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, NAME) })
+    }
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn windows_login_normalizes_the_real_install_path_and_only_owns_its_entry() {
+        let legacy = r#""\\?\C:\Users\Administrator\AppData\Local\醒酒器桌宠\GiovanPets.exe""#;
+        let current = r#""C:\Users\Administrator\AppData\Local\醒酒器桌宠\GiovanPets.exe""#;
+        let command = WindowsLoginCommand::new(legacy.trim_matches('"'));
+        assert_eq!(command.current, current);
+        assert_eq!(command.state(Some(legacy)), WindowsLoginState::Legacy);
+        assert_eq!(command.state(Some(current)), WindowsLoginState::Current);
+        assert_eq!(command.state(None), WindowsLoginState::Missing);
+        assert_eq!(command.state(Some(r#""C:\Other\GiovanPets.exe""#)), WindowsLoginState::Other);
+        assert_eq!(command.state(Some(&format!("{current} --other"))), WindowsLoginState::Other);
+    }
+
+    #[test]
+    fn windows_login_preserves_quotes_spaces_and_handles_unc_paths() {
+        assert_eq!(WindowsLoginCommand::new(r"\\?\UNC\host\share\My Pets\GiovanPets.exe").current,
+            r#""\\host\share\My Pets\GiovanPets.exe""#);
+        assert_eq!(WindowsLoginCommand::new(r"D:\My Pets\GiovanPets.exe").current,
+            r#""D:\My Pets\GiovanPets.exe""#);
+    }
+
     #[test]
     fn limits_two_crashes_and_never_restarts_normal_exit_or_opt_out(){
         let t=Instant::now();

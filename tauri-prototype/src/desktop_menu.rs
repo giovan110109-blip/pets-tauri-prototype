@@ -60,8 +60,6 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
         "toggle",
         &format!("{}{name}", if visible { "隐藏" } else { "显示" }),
     )?)?;
-    let controls_visible = app.state::<crate::desktop_appearance::Appearance>().controls_visible();
-    root.append(&item("toggle-pet-controls", if controls_visible { "隐藏底部按钮" } else { "显示底部按钮" })?)?;
     if let Some(owner) = owner.as_deref() {
         root.append(&item("chat", "桌宠聊天")?)?;
         root.append(&item("roles", "角色选择…")?)?;
@@ -115,12 +113,24 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
         config.lifecycle.as_ref().is_some_and(Plan::enabled),
         None::<&str>,
     )?;
-    root.append(&Submenu::with_items(
+    let controls_visible = app
+        .state::<crate::desktop_appearance::Appearance>()
+        .controls_visible();
+    let controls = CheckMenuItem::with_id(
         app,
-        "启动与恢复",
+        "toggle-pet-controls",
+        "显示底部按钮",
         true,
-        &[&login, &recover],
+        controls_visible,
+        None::<&str>,
+    )?;
+    let preferences = Submenu::with_items(app, "设置", true, &[&controls, &login, &recover])?;
+    #[cfg(target_os = "macos")]
+    preferences.append(&CheckMenuItem::with_id(
+        app, "cross-app-keycaps", "跨应用按键落砖", true,
+        crate::mac_keycaps::enabled(), None::<&str>,
     )?)?;
+    root.append(&preferences)?;
     let update_item = if updates::available() {
         let (label, enabled) = updates::menu_state(app).presentation();
         let entry = MenuItem::with_id(app, "check-update", label, enabled, None::<&str>)?;
@@ -214,6 +224,30 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             }
             refresh(&app);
         }
+        #[cfg(target_os = "macos")]
+        "cross-app-keycaps" => {
+            let handle = app.clone();
+            app.run_on_main_thread(move || {
+                use crate::{desktop_appearance::Appearance, mac_keycaps};
+                let prefs = handle.state::<Appearance>();
+                let result = if mac_keycaps::enabled() {
+                    mac_keycaps::stop(&window);
+                    prefs.set_cross_app_keycaps(false)
+                } else if !mac_keycaps::request_permission() {
+                    Err("请在「隐私与安全性 → 输入监控」允许桌宠，再开启跨应用按键落砖。".into())
+                } else {
+                    match mac_keycaps::start_if_allowed(window.clone()) {
+                        Ok(true) => prefs.set_cross_app_keycaps(true),
+                        Ok(false) => Err("输入监控授权尚未生效，请稍后重试。".into()),
+                        Err(error) => Err(error.into()),
+                    }
+                };
+                if let Err(error) = result {
+                    mcp_import::toast(&handle, &error, "warning");
+                }
+                refresh(&handle);
+            })?;
+        }
         "account" => account_windows::open_account(&app, None)?,
         "profile" => account_windows::open_profile(&app)?,
         "chat" => chat::open(&app)?,
@@ -303,12 +337,19 @@ pub fn setup(app: &App, window: &WebviewWindow, lifecycle: Option<Plan>) -> taur
         passthrough: AtomicBool::new(false),
         update_items: Mutex::new(UpdateItems::default()),
     });
-    let (tray_menu, update_item) = menu(app.handle())?;
-    app.state::<Settings>().update_items.lock().unwrap().tray = update_item;
     #[cfg(target_os = "macos")]
-    crate::mac_typing::start(window.clone());
+    {
+        crate::mac_typing::start(window.clone());
+        if app.state::<crate::desktop_appearance::Appearance>().cross_app_keycaps() {
+            if let Err(error) = crate::mac_keycaps::start_if_allowed(window.clone()) {
+                eprintln!("prototype keycaps: {error}");
+            }
+        }
+    }
     #[cfg(target_os = "windows")]
     crate::windows_typing::start(window.clone());
+    let (tray_menu, update_item) = menu(app.handle())?;
+    app.state::<Settings>().update_items.lock().unwrap().tray = update_item;
     TrayIconBuilder::with_id(TRAY)
         .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
         .tooltip("醒酒器桌宠")

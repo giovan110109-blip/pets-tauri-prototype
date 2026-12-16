@@ -155,6 +155,8 @@ pub fn start(pet: WebviewWindow) {
             if new != old {
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 crate::typing_activity::awake(!new.asleep);
+                #[cfg(target_os = "macos")]
+                crate::typing_activity::keycaps_low_power(new.low_power);
                 let _ = pet.emit("prototype-desktop-system", new);
             }
             let waking = old.asleep || wake_gap;

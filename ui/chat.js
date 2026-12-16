@@ -35,7 +35,7 @@ async function openSocialRecord(id) {
   const label = conversationName(entry)
   const games = friends?.gamesVersion === 1
   if (isGroup(entry)) {
-    if (games && !id) window.petSocial?.openGroup(entry.conversationId, label)
+    if (games && !id) window.petSocial?.toggleDrawer({ id: entry.conversationId, name: label, group: true, games: { groupId: entry.conversationId, label } })
     return
   }
   const target = games && /^[a-f0-9]{24}$/i.test(entry.peer?.id ?? '') ? { peerId: entry.peer.id, label } : undefined
@@ -43,11 +43,42 @@ async function openSocialRecord(id) {
   try { cap = await window.pet.socialCapabilities?.() } catch {}
   if (selected !== entry) return
   const version = cap?.ok ? cap.data?.version : undefined
-  if (version !== 1 && !target) return
+  const footballEnabled = friends?.footballVersion === 1 && entry.canSend
+  if (version !== 1 && !target && !footballEnabled) return
   if (version === 1) socialVersion = version
   const photoVersion = cap?.data?.photoVersion
   if (id) window.petSocial?.openRecord(entry.conversationId, id, label, photoVersion, target)
-  else window.petSocial?.open(entry.conversationId, label, photoVersion, '', target, version === 1)
+  else window.petSocial?.toggleDrawer({ id: entry.conversationId, name: label, photoVersion, games: target, socialEnabled: version === 1, footballEnabled, onFootball: () => void beginFootball(entry) })
+}
+function isFootball(message) {
+  return message?.kind === 'text' && message.interaction === 'football'
+}
+async function beginFootball(entry) {
+  if (selected?.conversationId !== entry.conversationId || friends?.footballVersion !== 1 || !canSend() || sending) return
+  const accepted = await petFeedback.confirm({ title: '踢足球', message: '传给「' + conversationName(entry) + '」？', confirmLabel: '传球' })
+  if (accepted && selected?.conversationId === entry.conversationId && friends?.footballVersion === 1 && !isGroup(selected)) {
+    void sendCurrent({ kind: 'football' })
+  }
+}
+function refreshFootballCards() {
+  let latest
+  const replied = new Set()
+  for (const { message } of messages.values()) {
+    if (!isFootball(message)) continue
+    if (!latest || compareMessages(message, latest) > 0) latest = message
+    if (message.sender === 'pet' && message.footballReplyTo) replied.add(message.footballReplyTo)
+  }
+  for (const { message, row, footballButton, footballStatus } of messages.values()) {
+    if (!isFootball(message)) continue
+    // One football status per conversation, even for unrelated rallies.
+    row.hidden = message !== latest
+    if (!footballButton) continue
+    const done = message.footballReplied === true || replied.has(message.id)
+    const allowed = !mode && selected?.canSend && !isGroup(selected) && friends?.footballVersion === 1
+    footballButton.hidden = row.hidden || done || !allowed
+    footballButton.disabled = sending
+    footballStatus.textContent = done ? '已回踢' : allowed ? '轮到你了' : ''
+  }
 }
 // Older servers send fixed reminder copy without a game ID. The button only
 // opens the selected conversation's game, and never accepts or starts a round.
@@ -293,7 +324,9 @@ function addMessages(items, position, animateReactions = false) {
       }
     }
     if (messages.has(message.id)) {
-      upgradeKnockCard(messages.get(message.id), message, group)
+      const existing = messages.get(message.id)
+      upgradeKnockCard(existing, message, group)
+      if (isFootball(message) && message.footballReplied === true) existing.message.footballReplied = true
       if (message.confirmedAt) applyConfirmation(message)
       continue
     }
@@ -330,6 +363,14 @@ function addMessages(items, position, animateReactions = false) {
       glass.addEventListener('animationend', () => content.classList.remove('heart-arrived'))
       if (animateReactions) content.classList.add('heart-arrived')
       content.append(replay)
+    } else if (!group && isFootball(message)) {
+      bubble.classList.add('football-card')
+      const icon = document.createElement('span')
+      icon.className = 'football-chat-icon'
+      icon.setAttribute('aria-hidden', 'true')
+      const title = document.createElement('strong')
+      title.textContent = message.sender === 'pet' ? (message.footballReplyTo ? '你把球踢回去了' : '你传球给好友') : (message.footballReplyTo ? '好友把球踢回来了' : '好友传球给你')
+      content.append(icon, title)
     } else if (!group && isChatKnock(message)) {
       bubble.classList.add('knock-card')
       content.append(knockChip(message.sender === 'pet', animateReactions))
@@ -392,7 +433,22 @@ function addMessages(items, position, animateReactions = false) {
       }
       bubble.append(gameButton)
     }
-    const entry = { message, row, avatar, bubble, receipt, content, gameAction, gameButton }
+    let footballButton, footballStatus
+    if (!group && isFootball(message) && message.sender === 'admin' && /^[0-9a-f]{24}$/i.test(message.id)) {
+      footballStatus = document.createElement('span')
+      footballStatus.className = 'football-chat-status'
+      footballButton = document.createElement('button')
+      footballButton.type = 'button'
+      footballButton.className = 'reminder-confirm-button football-chat-return'
+      footballButton.textContent = '回踢'
+      footballButton.onclick = () => {
+        if (!footballButton.hidden && message.conversationId === selected?.conversationId && !isGroup(selected)) {
+          void sendCurrent({ kind: 'football', footballReplyTo: message.id })
+        }
+      }
+      bubble.append(footballStatus, footballButton)
+    }
+    const entry = { message, row, avatar, bubble, receipt, content, gameAction, gameButton, footballButton, footballStatus }
     renderGameReminder(entry)
     messages.set(message.id, entry)
     renderConfirmation(entry)
@@ -400,9 +456,11 @@ function addMessages(items, position, animateReactions = false) {
       .sort((a, b) => compareMessages(a.message, b.message))[0]
     timeline.insertBefore(row, next?.row ?? null)
   }
+  refreshFootballCards()
   for (const divider of timeline.querySelectorAll('.date-divider')) divider.remove()
   let lastDay
   for (const row of [...timeline.children]) {
+    if (row.hidden) continue
     const date = new Date(row.querySelector('time').dateTime)
     const day = date.toDateString()
     if (day === lastDay) continue
@@ -574,7 +632,8 @@ async function loadHistory(before, passive = false, fresh = false) {
           messages.delete(id)
         }
         cachedOnly.clear()
-        for (const divider of timeline.querySelectorAll('.date-divider')) divider.remove()
+        refreshFootballCards()
+  for (const divider of timeline.querySelectorAll('.date-divider')) divider.remove()
       }
       if (!passive) {
         reload.hidden = Boolean(before)
@@ -1125,12 +1184,14 @@ function updateView() {
   groupManage.hidden = !activeGroup
   reminderToggle.hidden = heart.hidden = activeGroup
   knock.hidden = !inChat || activeGroup || friends?.interactions !== true || !selected?.canSend
-  if (socialOpen) socialOpen.hidden = !inChat || (activeGroup ? friends?.gamesVersion !== 1 : !selected?.canSend || (socialVersion !== 1 && friends?.gamesVersion !== 1))
+  if (socialOpen) socialOpen.hidden = !inChat || (activeGroup ? friends?.gamesVersion !== 1 : !selected?.canSend || (socialVersion !== 1 && friends?.gamesVersion !== 1 && friends?.footballVersion !== 1))
+  window.petSocial?.retainDrawer(inChat && !socialOpen?.hidden ? selected?.conversationId : undefined)
   for (const entry of messages.values()) if (entry.receipt && entry.message.sender === 'admin' && !entry.message.confirmedAt) {
     const canConfirm = !knock.hidden && entry.message.sender === 'admin' && entry.message.conversationId === selected?.conversationId
     if (canConfirm !== !entry.receipt.hidden) renderConfirmation(entry)
   }
   for (const entry of messages.values()) renderGameReminder(entry)
+  refreshFootballCards()
   if (!inChat || activeGroup) toggleReminders(false)
   panel.hidden = !contacts
   chatHeading.hidden = !inChat
@@ -1259,7 +1320,7 @@ async function lookup() {
 }
 
 function savedDraft(conversationId, channel, value) {
-  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId, value.reminderRole, value.mentionIds, value.mentionAll])
+  const key = JSON.stringify([conversationId ?? '', channel, value.kind, value.text, value.preset, value.reminderId, value.reminderRole, value.mentionIds, value.mentionAll, value.footballReplyTo])
   let item = retryDrafts.get(key)
   if (!item) {
     item = { ...value, conversationId, clientId: crypto.randomUUID() }
@@ -1325,6 +1386,7 @@ function stageReminder(item, key, value, existing) {
 
 async function sendCurrent(value, retry) {
   if (!canSend() || sending || mode || (isGroup(selected) && value.kind !== 'text') ||
+      (value.kind === 'football' && friends?.footballVersion !== 1) ||
       (value.kind === 'knock' && (friends?.interactions !== true || !selected?.canSend))) return
   const scope = selection
   if (retry && (retry.item.conversationId !== selected?.conversationId ||
@@ -1338,6 +1400,7 @@ async function sendCurrent(value, retry) {
   enableSend()
   showError()
   showStatus()
+  if (value.kind === 'football') refreshFootballCards()
   const draft = value.kind === 'reminder' ? stageReminder(item, key, value, retry) : undefined
   if (draft) toggleReminders(false)
   try {
@@ -1367,6 +1430,12 @@ async function sendCurrent(value, retry) {
     }
     if (!sameConversation) return
     if (!result.ok) {
+      if (value.kind === 'football' && value.footballReplyTo && result.status === 409 && result.message === '这次传球已经回踢') {
+        const prior = messages.get(value.footballReplyTo)
+        if (prior) prior.message.footballReplied = true
+        retryDrafts.delete(key)
+        return
+      }
       if (!draft || draft.stale) showError('未能发给' + recipient + '：' + result.message)
       if (draft?.stale) toggleReminders(true)
       else if (!friends?.legacy) void refreshFriends()
@@ -1382,6 +1451,7 @@ async function sendCurrent(value, retry) {
   } finally {
     sending = false
     enableSend()
+    if (value.kind === 'football') refreshFootballCards()
     if (value.kind === 'text' && scope === selection && !mode) field.focus()
   }
 }
@@ -1869,6 +1939,7 @@ field.addEventListener('keydown', (event) => {
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || petFeedback.confirming() || quickDialog.open || groupDialog.open || profileDialog.open || document.querySelector('.pet-social-dialog[open]')) return
   if (mentions?.isOpen()) { mentions.close(); event.preventDefault(); return }
+  if (window.petSocial?.closeDrawer(true)) { event.preventDefault(); return }
   if (!quickReminders.hidden) { toggleReminders(false); reminderToggle.focus() }
   else if (mode === 'heart') void setMode(undefined)
   else if (mode && mode !== 'directory') void setMode('directory')
@@ -1882,7 +1953,11 @@ form.addEventListener('submit', (event) => {
 })
 heart.addEventListener('click', () => void sendCurrent({ kind: 'heart' }))
 knock.addEventListener('click', () => void sendCurrent({ kind: 'knock' }))
-socialOpen?.addEventListener('click', () => void openSocialRecord())
+socialOpen?.addEventListener('click', () => {
+  if (window.petSocial?.closeDrawer()) return
+  toggleReminders(false)
+  void openSocialRecord()
+})
 if (window.pet.socialCapabilities) void window.pet.socialCapabilities().then((cap) => {
   if (!cap?.ok) return
   socialVersion = cap.data?.version

@@ -1,5 +1,6 @@
 const canvas = document.querySelector('#sprite')
 const context = canvas.getContext('2d')
+const typingBricks = globalThis.petTypingBricks?.mount(document.querySelector('#typing-bricks'))
 const sheet = new Image()
 const reminderSheet = new Image()
 const reactionSheet = new Image()
@@ -39,7 +40,7 @@ let currentMotion = 'idle'
 let isReminderMotion = false
 let isVisible = false
 let windowVisible = false, systemAsleep = false, lowPower = false
-let isTyping = false
+let isTyping = false, desktopTyping = false, localTypingTimer
 let isMusicActive = false
 let musicRevision = 0
 let musicChoice, musicChoiceRequest = 0
@@ -288,7 +289,7 @@ function scheduleIdleMotion() {
   const pendingTimer = idleTimer
 }
 
-function play(name, restart = false, reminderMotion = false, once = false) {
+function play(name, restart = false, reminderMotion = false, once = false, pose) {
   const customMusic = name === MUSIC && !once && !reminderMotion && !musicChoice?.builtIn ? musicChoice : undefined
   if (!customMusic && role?.motions && !role.motions[name]) {
     // 未随角色提供的动作只回到本角色待机，不借用另一角色的图集。
@@ -316,6 +317,12 @@ function play(name, restart = false, reminderMotion = false, once = false) {
   const motion = customMusic?.motion ?? roleMotion ?? typing ?? reminder ?? reaction ?? motions[name]
   if (!motion) return
   const { row, frames, loop } = motion
+  if (pose && frames.length) {
+    const index = Math.min(frames.length - 1, Math.floor(frames.length / 4))
+    draw(source, row, frames[index])
+    frameTimer = setTimeout(() => playResting(true), pose.holdMs)
+    return
+  }
   let delay = motion.delayMs ?? motion.delay
   if (name === 'loveYou' && heartLitUntil > performance.now() && Array.isArray(delay)) {
     // 延长比心完成的那一帧，不把抬手和收手也放慢。
@@ -779,6 +786,198 @@ window.pet.onIncomingText?.(async (attempt, _id, kind) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
+const football = document.querySelector('#pet-football')
+const footballReply = document.querySelector('#pet-football-reply')
+const footballFlight = document.querySelector('#pet-football-flight')
+const footballTurns = new Map()
+const footballAnimated = new Set()
+const footballQueue = []
+const reduceFootballMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
+let footballBusy, footballAnimation, footballTimer, footballTransit, footballTransitTimer, footballFlightRevision = 0
+function paintFootball() {
+  if (!football) return
+  clearTimeout(footballTimer)
+  const now = Date.now()
+  for (const [id, turn] of footballTurns) if (turn.until <= now) footballTurns.delete(id)
+  const turn = footballTurns.values().next().value
+  football.hidden = !turn || !isVisible || Boolean(footballTransit)
+  if (turn) {
+    footballReply.disabled = Boolean(footballBusy)
+    footballTimer = setTimeout(paintFootball, Math.max(0, turn.until - now + 5))
+  }
+}
+function clearFootball() {
+  footballTurns.clear()
+  footballAnimated.clear()
+  footballQueue.length = 0
+  clearTimeout(footballTransitTimer)
+  footballTransit = undefined
+  footballFlightRevision++
+  footballBusy = undefined
+  footballAnimation?.cancel()
+  if (footballFlight) footballFlight.hidden = true
+  paintFootball()
+}
+let footballKickIndex = 0
+function showFootballContact() {
+  if (reduceFootballMotion() || !isVisible || dragMotion) return
+  const motion = 'runRight'
+  if (canPlayIncomingAction() && !isTyping && !isMusicActive && incomingBuiltInSheet(motion)?.naturalWidth) {
+    play(motion, true, false, true, { holdMs: 140 })
+  } else {
+    // Idle-only roles still make a single kick gesture without borrowing another role's frames.
+    canvas.animate?.([{ transform: 'translateX(0)' }, { transform: 'translateX(3px)', offset: .22 },
+      { transform: 'translateX(0)' }], { duration: 140, easing: 'ease-out' })
+  }
+}
+window.pet.onFootballContact?.(revision => {
+  if (revision === footballFlightRevision) showFootballContact()
+})
+function settleFootball(revision) {
+  if (footballTransit?.revision !== revision) return
+  clearTimeout(footballTransitTimer)
+  footballTransit = undefined
+  advanceFootball()
+  paintFootball()
+}
+window.pet.onFootballLanded?.(revision => {
+  if (!footballTransit?.local) settleFootball(revision)
+})
+window.pet.onFootballBump?.(() => {
+  if (reduceFootballMotion() || !canPlayIncomingAction() || isTyping || isMusicActive) return
+  canvas.animate?.([
+    { transform: 'translateX(0)' }, { transform: 'translateX(-2px)', offset: .25 },
+    { transform: 'translateX(0)' },
+  ], { duration: 155, easing: 'ease-out' })
+})
+function footballHead() {
+  // Locate the top of the current role, not a fixed coordinate shared by every sprite.
+  try {
+    const { width, height } = canvas
+    const rgba = context.getImageData(0, 0, width, height).data
+    const row = (y, fn) => {
+      for (let x = 0; x < width; x++) if (rgba[(y * width + x) * 4 + 3] >= 100) fn(x)
+    }
+    let top = -1, bottom = -1
+    for (let y = 0; y < height; y++) {
+      let count = 0
+      row(y, () => count++)
+      if (count < width * .035) continue
+      if (top < 0) top = y
+      bottom = y
+    }
+    if (top < 0 || bottom - top < height * .3) return
+    const extent = bottom - top
+    const y = Math.round(top + extent * .12)
+    let first = width, last = 0
+    for (let j = Math.max(top,y - 3); j <= y + 3; j++) row(j, x => {
+      first = Math.min(first,x); last = Math.max(last,x)
+    })
+    if (last - first < width * .08) return
+    const xScale = canvas.offsetWidth / width, yScale = canvas.offsetHeight / height
+    if (!xScale || !yScale) return
+    return [canvas.offsetLeft + (first+last)/2*xScale, canvas.offsetTop + y*yScale,
+      Math.min(38, (last-first)/2*xScale)]
+  } catch { /* Unreadable composition: play the normal ball flight. */ }
+}
+function animateFootball(id, incoming = false, returned = false) {
+  if (!isVisible || !footballFlight || footballAnimated.has(id + incoming)) return
+  footballAnimated.add(id + incoming)
+  if (footballAnimated.size > 1024) footballAnimated.delete(footballAnimated.values().next().value)
+  if (reduceFootballMotion() || !footballFlight.animate) return
+  footballQueue.push({ id, incoming, returned })
+  advanceFootball()
+}
+function advanceFootball() {
+  if (footballTransit || !isVisible || !footballQueue.length) return
+  // The visible reply is independent of playback: every accepted ball
+  // gets its turn, even when a newer ball replaces the visible reply target.
+  const ball = footballQueue.shift()
+  const transit = footballTransit = { ...ball, revision: ++footballFlightRevision, local: false }
+  paintFootball()
+  void playFootballFlight(transit)
+}
+async function playFootballFlight(transit) {
+  const { incoming, returned, revision } = transit
+  const variant = incoming ? 0 : footballKickIndex++ % 4
+  if (window.pet.playFootballOnDesktop) {
+    footballTransitTimer = setTimeout(() => playFootballFallback(transit, variant), 5400)
+    let opened = false
+    try { opened = await window.pet.playFootballOnDesktop(incoming, variant, incoming && !returned ? footballHead() : undefined, revision, returned) } catch {}
+    if (opened || footballTransit !== transit || !isVisible) return
+    clearTimeout(footballTransitTimer)
+  }
+  playFootballFallback(transit, variant)
+}
+function playFootballFallback(transit, variant) {
+  if (footballTransit !== transit || !isVisible || transit.local) return
+  transit.local = true
+  const { incoming, returned, revision } = transit
+  if (!incoming) showFootballContact()
+  const ease = { duration: incoming ? 650 : 490, delay: 0 }
+  footballFlight.hidden = false
+  const [peak, landing, rebound] = [[8,.44,0],[33,.70,8],[24,.52,15],[47,.86,3]][variant]
+  const animation = footballFlight.animate(incoming ? (returned ? [
+    { transform: 'translateX(65px) rotate(213deg)', offset: 0 },
+    { transform: 'translateX(27px) rotate(88deg)', offset: .39 },
+    { transform: 'translateX(7px) rotate(23deg)', offset: .73 },
+    { transform: 'translateX(0) rotate(0)', offset: 1 },
+  ] : [
+    { transform: 'translate(39px,-33px) rotate(-170deg)', opacity: .2, offset: 0 },
+    { transform: 'translate(19px,0) rotate(-55deg)', opacity: 1, offset: .49 },
+    { transform: 'translate(11px,-8px) rotate(-29deg)', opacity: 1, offset: .67 },
+    { transform: 'translate(0,0) rotate(0)', opacity: 1, offset: 1 },
+  ]) : [
+    { transform: 'translate(0,0) rotate(0)', opacity: 1, offset: 0 },
+    { transform: 'translate(' + 47 * landing * .52 + 'px,-' + peak + 'px) rotate(130deg)', opacity: 1, offset: landing * .52 },
+    { transform: 'translate(' + 47 * landing + 'px,0) rotate(245deg)', opacity: 1, offset: landing },
+    { transform: 'translate(44px,-' + rebound + 'px) rotate(298deg)', opacity: 1, offset: (1 + landing) / 2 },
+    { transform: 'translate(47px,0) rotate(350deg)', opacity: 0, offset: 1 },
+  ], ease)
+  footballAnimation = animation
+  animation.onfinish = () => {
+    if (footballAnimation === animation) {
+      footballFlight.hidden = true
+      settleFootball(revision)
+    }
+  }
+}
+window.pet.onFootballArrival?.(item => {
+  if (!isVisible || footballTurns.has(item.id) || footballAnimated.has(item.id + true)) return
+  footballTurns.clear()
+  footballTurns.set(item.id, { ...item, until: Date.now() + item.ttlMs })
+  animateFootball(item.id, true, item.returned === true)
+  paintFootball()
+})
+window.pet.onFootballClear?.(clearFootball)
+window.pet.onFootballKick?.(item => {
+  if (item?.replyTo) footballTurns.delete(item.replyTo)
+  if (item?.id) animateFootball(item.id)
+  paintFootball()
+})
+window.pet.onFootballReplied?.(id => { footballTurns.delete(id); paintFootball() })
+footballReply?.addEventListener('click', async () => {
+  const turn = footballTurns.values().next().value
+  if (!turn || footballTransit || footballBusy || !window.pet.replyFootball) return
+  turn.clientId ??= crypto.randomUUID()
+  footballBusy = turn
+  paintFootball()
+  let reply
+  try { reply = await window.pet.replyFootball(turn.conversationId, turn.id, turn.clientId) } catch {}
+  if (footballBusy !== turn) return
+  footballBusy = undefined
+  if (reply?.ok) {
+    footballTurns.delete(turn.id)
+    animateFootball(reply.data?.id || turn.id)
+  } else if ([403,404,409].includes(reply?.status)) {
+    footballTurns.delete(turn.id)
+    showMessageNotice(true)
+  } else {
+    footballReply.setAttribute('aria-label', '回踢失败，点球重试')
+  }
+  paintFootball()
+})
+
 window.pet.onContextGreeting?.(() => {
   if (!isVisible || dragMotion || isReminderMotion || isMusicActive || currentMotion !== 'idle') return
   if (role?.motions?.lookAround) play('lookAround', true)
@@ -818,12 +1017,52 @@ window.pet.onDragMotion?.((name) => {
   dragMotion = name
   playResting()
 })
-window.pet.onTyping((typing) => {
+function syncTyping() {
+  const typing = desktopTyping || localTypingTimer !== undefined
   if (!isVisible || typing === isTyping) return
   isTyping = typing
+  if (!typing) typingBricks?.resetBounds()
   // New-message peek gets its one turn, then restingMotion resumes typing if needed.
   if (!isReminderMotion && incomingText?.hidden !== false) playResting()
+}
+window.pet.onTyping((typing) => {
+  desktopTyping = typing
+  syncTyping()
 })
+function readTypingBounds() {
+  // Cache the silhouette per burst, never read back pixels for every key press.
+  try {
+    return globalThis.petTypingBricks.measure(context.getImageData(0, 0, canvas.width, canvas.height),
+      canvas.clientWidth, canvas.clientHeight, canvas.offsetLeft, canvas.offsetTop)
+  } catch {
+    return null // A restricted custom image should never interrupt the typing pose.
+  }
+}
+function showKeycap(label) {
+  if (!globalThis.petTypingBricks?.validLabel(label) || !isVisible ||
+      dragMotion || pressedPointer !== undefined || lowPower) return
+  clearTimeout(localTypingTimer)
+  localTypingTimer = setTimeout(() => {
+    localTypingTimer = undefined
+    syncTyping()
+  }, 650)
+  syncTyping()
+  if (currentMotion === 'typing') typingBricks?.spawn(label, readTypingBounds)
+}
+window.addEventListener('keydown', (event) => {
+  if (document.hasFocus()) showKeycap(globalThis.petTypingBricks?.keyLabel(event))
+})
+window.pet.onKeycap?.((label) => {
+  if (!document.hasFocus()) showKeycap(label) // Do not paint a focused press twice.
+})
+function clearKeycaps() {
+  clearTimeout(localTypingTimer)
+  localTypingTimer = undefined
+  typingBricks?.clear()
+  syncTyping()
+}
+window.addEventListener('blur', clearKeycaps)
+window.pet.onKeycapsClear?.(clearKeycaps)
 window.pet.onMusicAudio?.((event) => {
   if (!Number.isSafeInteger(event?.revision) || event.revision <= musicRevision || event.roleId !== role?.id) return
   musicRevision = event.revision
@@ -842,7 +1081,9 @@ function updateVisibility() {
   if (visible === isVisible) return
   isVisible = visible
   if (!visible) {
-    clearIncomingHeart(); clearIncomingText(); stopKnockEffect(); showMessageNotice(false)
+    clearIncomingHeart(); clearIncomingText(); stopKnockEffect(); showMessageNotice(false); clearFootball()
+    typingBricks?.clear()
+    clearTimeout(localTypingTimer); localTypingTimer = undefined; desktopTyping = false
     dragMotion = undefined; pressedPointer = undefined; isTyping = false
     isMusicActive = false; resetMusicResume()
   }
@@ -859,12 +1100,14 @@ window.pet.onDesktopSystem?.((state) => {
   lowPower = state.lowPower === true
   systemAsleep = state.asleep === true
   updateVisibility()
+  if (lowPower) typingBricks?.clear()
   // Do not interrupt a reminder, an explicit action, or music to save power.
   if (changedPower && wasVisible && isVisible && currentMotion === 'idle') playResting(true)
 })
 
 canvas.addEventListener('pointerdown', (event) => {
   if (event.isPrimary === false || event.button !== 0 || !isVisible) return
+  typingBricks?.clear()
   // The OS may not give a pointerup back after native drag. A new press can always recover.
   pressedPointer = event.pointerId
   if (dragMotion) {

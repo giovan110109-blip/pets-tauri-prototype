@@ -389,3 +389,11 @@ dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
 .mention-directory-label, .mention-message-label { color: var(--accent); font-weight: 700; }
 .mention-message-label { font-size: 11px; padding: 1px 4px; border-radius: 5px; background: var(--accent-soft); }
 .mention-highlight { background: transparent; color: var(--accent); font-weight: 700; }
+
+.message.football-card { position: relative; border-color: #cbd9c3; background: #f5f8ef; min-width: 148px; }
+.football-card > p { display: flex; align-items: center; gap: 5px; padding-right: 0; }
+.football-chat-icon { display: inline-block; flex: 0 0 22px; height: 23px; background: center/contain no-repeat url("football-ball.svg"); }
+.football-chat-status { color: #41624a; font-size: 11px; }
+.football-chat-status:empty { display: none; }
+.message .football-chat-return { color: #fff; background: #426749; border-color: #426749; margin-left: 7px; }
+.message .football-chat-return:hover:not(:disabled) { background: #34553a; }

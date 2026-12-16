@@ -206,6 +206,9 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
         let incoming=effects.collect(&data,&rows,pet.is_visible().unwrap_or(false));
         crate::bubble::ingest(app,token,&rows,&data,effects.floor());
         if !incoming.is_empty(){let _=pet.emit("prototype-incoming",incoming);}
+        for row in rows.iter().filter(|row|row["interaction"]=="football"&&row["sender"]=="pet"){
+            if let Some(id)=row["footballReplyTo"].as_str().filter(|id|asset_id(id)){let _=pet.emit("prototype-football-replied",id);}
+        }
     }
     if let Some(notices)=data.get("gameNotices"){crate::games::publish(app,owner,notices);}
     crate::visitor::signal(app,token,effects.floor(),page.reset||data["sync"]["social"]==true||rows.iter().any(|row|row["social"]=="visit"));

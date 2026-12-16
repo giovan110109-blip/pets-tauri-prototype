@@ -1,7 +1,7 @@
 {
   "productName": "醒酒器桌宠",
   "mainBinaryName": "GiovanPets",
-  "version": "0.2.21",
+  "version": "0.2.27",
   "identifier": "cn.giovan.pets-tauri-prototype",
   "build": { "frontendDist": "dist" },
   "app": {
@@ -35,7 +35,8 @@
         "sidebarImage": "icons/installer-sidebar.bmp",
         "uninstallerHeaderImage": "icons/installer-header.bmp",
         "languages": ["SimpChinese"],
-        "displayLanguageSelector": false
+        "displayLanguageSelector": false,
+        "installerHooks": "windows-autostart.nsh"
       }
     }
   }

@@ -1,5 +1,4 @@
-// Handle only the count of keyboard make events. The renderer receives a boolean,
-// never a key, device identifier, or timestamp. Nothing is persisted.
+// Count keyboard make events only. Never forward key identity, device ID or timestamp.
 use crate::typing_activity::{self, TypingActivity};
 use std::{
     ffi::c_void,
@@ -186,7 +185,8 @@ pub fn start<R: Runtime>(window: WebviewWindow<R>) {
         };
         let mut activity = TypingActivity::default();
         while typing_activity::current(epoch) {
-            if let Some(next) = activity.update(Instant::now(), true, input.drain()) {
+            let count = input.drain();
+            if let Some(next) = activity.update(Instant::now(), true, count) {
                 if window.emit("prototype-typing", next).is_err() {
                     return;
                 }

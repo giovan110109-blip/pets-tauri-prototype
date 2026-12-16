@@ -93,6 +93,7 @@ async function run(){
     check(node().querySelector('.pet-social-header').hasAttribute('data-popup-drag'),'game title is a drag handle')
     node().querySelector('.pet-social-header-back').click()
     button('全部记录').click();await wait()
+    button('游戏').click();await wait()
     check(button('五子棋轮到你'),'game history includes state')
     window.petSocial.openGroup(group,'摄影群')
     check(state()==='群互动'&&button('你画我猜')&&!button('五子棋')&&!button('送一朵花'),'group only Draw')

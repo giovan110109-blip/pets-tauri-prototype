@@ -15,6 +15,7 @@ async function simulate({ role = 'jingjing', tile = 'idle', phase = 'enter', red
   const sheet = { naturalWidth: 768, naturalHeight: 624, id: 'tile' }
   const canvas = { getContext: () => ({ scale() {}, clearRect() {}, drawImage: (image, ...args) => drawn.push([image.id, ...args]) }) }
   runInNewContext(renderer, {
+    Image: class Image {},
     document: {
       querySelector: () => canvas,
       createElement: () => ({ getContext: () => ({
