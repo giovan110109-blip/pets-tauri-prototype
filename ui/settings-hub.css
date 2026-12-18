@@ -2,7 +2,7 @@ html { height: 100%; background: transparent; }
 body.pet-window { margin: 0; height: 100vh; height: 100dvh; }
 h1,h2,p { margin: 0; }
 h2:not(.pet-section-heading) { font:var(--pet-section-type); margin-block:8px 4px; }
-.settings-content { padding: 12px var(--pet-space-4) 16px; }
+.settings-content { padding: var(--pet-space-4); }
 #notice { background: var(--pet-accent-soft); color: var(--pet-accent); border-radius: var(--pet-radius-control); padding: 8px 10px; margin-bottom: 8px; overflow-wrap: anywhere; }
 #notice .pet-button { margin-inline-start: 8px; }
 #search { height: var(--pet-control-height); margin: 8px 0 4px; }

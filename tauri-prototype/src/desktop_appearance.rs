@@ -107,6 +107,14 @@ impl Appearance {
         let state=self.value.lock().ok()?;
         if label=="chat" { Some(state.chat_size) } else { state.popup_sizes.get(label).copied() }
     }
+    pub(crate) fn layout_size(&self,key:&str)->Option<(f64,f64)>{self.popup_size(key)}
+    pub(crate) fn remember_layout(&self,key:&str,size:(f64,f64))->Result<(),String>{
+        if self.popup_size(key)==Some(size){return Ok(());}
+        self.set(|p|{
+            p.popup_sizes.insert(key.to_string(),size);
+            if key.starts_with("chat-"){p.chat_size=size;}
+        })
+    }
     pub fn chat_size(&self) -> (f64, f64) { self.value.lock().map(|p|p.chat_size).unwrap_or(CHAT_DEFAULT) }
 }
 

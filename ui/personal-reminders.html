@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'">
-  <title>醒酒器 · 我的定时提醒</title>
+  <title>醒酒器 · 定时提醒</title>
   <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="settings-controls.css">
   <link rel="stylesheet" href="personal-reminders.css">
   <link rel="stylesheet" href="pet-select.css">
@@ -24,7 +24,7 @@
   <section class="pet-window-body reminder-panel">
     <wa-callout id="status" class="pet-callout" role="status" size="s">正在读取本机提醒…</wa-callout>
     <div id="overview">
-      <nav class="reminder-tabs" aria-label="提醒视图">
+      <nav class="reminder-tabs" data-pet-tabs aria-label="提醒视图">
         <button type="button" data-reminder-tab="today" aria-pressed="true">今天</button>
         <button type="button" data-reminder-tab="rules" aria-pressed="false">全部规则</button>
         <button type="button" data-reminder-tab="paused" aria-pressed="false">已暂停</button>

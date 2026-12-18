@@ -45,18 +45,19 @@ function fixture() {
     isReminderMotion:false, isTyping:false,isMusicActive:true,currentMotion:'idle', MUSIC:'enjoyMusic',
     context:{getImageData:()=>({data:solidAlpha(32,32,11,7,24,30)})},
     canvas:{width:32,height:32,clientWidth:160,clientHeight:160,offsetLeft:8,offsetTop:0,classList:{add:x=>classes.add(x),remove:x=>classes.delete(x)}},
-    play:(...args)=>output.push(['builtIn',...args]),
+    play:(...args)=>{if(args.length===6){assert.equal(args.pop(),2);assert.equal(args.pop(),undefined)}output.push(['builtIn',...args]);return true},
     playLocalAction:(action,ambient,image)=>output.push(['local',action.id,ambient,image.naturalWidth]),
     holdMusicResume:()=>{},playResting:()=>{}, clearTimeout:id=>timers.delete(id),
     setTimeout:(fn,ms)=>{timers.set(++serial,{fn,ms});return serial},
-    messageNotice:undefined,messageNoticeTimer:undefined,
+    lowPower:false,
   })
-  vm.runInContext(excerpt('function clearIncomingHeart(', 'window.pet.onMotion('),ctx)
+  vm.runInContext(excerpt('const RANK=', 'function queueScheduled(')+excerpt('function clearIncomingHeart(', 'window.pet.onMotion('),ctx)
   return {ctx,pet,settings,role,local,output,requests,acks,heart,rain,waves,text,classes,timers}
 }
 test('message, knock and heart independently select the exact assigned action and retain feedback', async () => {
   const f=fixture()
   await f.ctx.receiveText(1,'a','text')
+  ;[...f.timers.values()].find(t=>t.ms===1400).fn()
   await f.ctx.receiveText(2,'b','knock')
   await f.ctx.receiveHeart(3,'c')
   assert.deepEqual(f.requests,[['dong','text'],['dong','knock'],['dong','heart']])
@@ -71,9 +72,10 @@ test('reset, missing action and invalid image or role use the original default',
   f.settings.knock=undefined
   f.settings.heart={builtIn:true,id:'wave',roleId:'other'}
   await f.ctx.receiveText(1,'a','text')
+  ;[...f.timers.values()].find(t=>t.ms===1400).fn()
   await f.ctx.receiveText(2,'b','knock')
   await f.ctx.receiveHeart(3,'c')
-  assert.deepEqual(f.output,[['builtIn','lookAround',true,false,true],['builtIn','lookAround',true,true,true],['builtIn','shy',true,true]])
+  assert.deepEqual(f.output,[['builtIn','lookAround',true,true,true],['builtIn','lookAround',true,true,true],['builtIn','shy',true,true]])
 })
 test('a delayed art lookup cannot accept an event after a role switch or during drag', async () => {
   for (const flag of ['roleGeneration','dragMotion','cleared']) {
@@ -134,7 +136,7 @@ test('local replay uses the normal default or custom motion and does not interru
   await f.ctx.replayRain()
   assert.deepEqual(f.output.at(-1),['local','local-file',false,384])
   f.ctx.clearIncomingHeart()
-  f.ctx.isReminderMotion=true
+  vm.runInContext('motionRank=RANK.reminder',f.ctx)
   await f.ctx.replayRain()
   assert.equal(f.rain.hidden,false)
   assert.equal(f.output.length,2)
@@ -151,16 +153,19 @@ test('knock replay uses the assigned or default action locally without adding an
   assert.ok(off)
   off.fn()
   assert.equal(f.waves.hidden,true)
+  ;[...f.timers.values()].find(t=>t.ms===1400).fn()
   await f.ctx.replayKnock()
   assert.equal(f.waves.hidden,false)
   assert.deepEqual(f.output.at(-1),['builtIn','wave',true,true,true])
+  f.ctx.clearIncomingText()
   f.settings.knock=undefined
   await f.ctx.replayKnock()
   assert.deepEqual(f.output.at(-1),['builtIn','lookAround',true,true,true])
+  f.ctx.clearIncomingText()
   f.settings.knock=f.local
   await f.ctx.replayKnock()
   assert.deepEqual(f.output.at(-1),['local','local-file',false,384])
-  f.ctx.isReminderMotion=true
+  vm.runInContext('motionRank=RANK.reminder',f.ctx)
   await f.ctx.replayKnock()
   assert.equal(f.waves.hidden,false)
   assert.equal(f.output.length,4)

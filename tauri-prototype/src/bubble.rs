@@ -9,7 +9,7 @@ use tokio::sync::Notify;
 
 #[derive(Clone)]
 struct Notice{
-    game:Option<Value>,due:Option<Instant>,desktop:Option<DesktopNotice>,
+    source:Option<String>,game:Option<Value>,due:Option<Instant>,desktop:Option<DesktopNotice>,
     default_snooze:Option<i64>,
     id:String,conversation:Option<String>,title:String,body:String,motion:Option<String>,reference:Option<Value>,
     expires:Instant,local:bool,time:Option<String>,local_action:Option<crate::timers::LocalAction>,kind:&'static str,
@@ -40,7 +40,7 @@ fn read(row:&Value,server:i64,floor:Option<i64>,now:Instant)->Option<Notice>{
     let motion=if knock||row["gameNotice"]==true{None} else if has_ref{None}else{
         Some(row["preset"].as_str().filter(|p|preset.is_some()&&MOTIONS.contains(p)).unwrap_or("wave").into())
     };
-    Some(Notice{default_snooze:None,desktop:None,due:None,game:None,id:id.into(),conversation:if knock{None}else{conversation.map(str::to_owned)},title,body,motion,reference,
+    Some(Notice{source:conversation.map(str::to_owned),default_snooze:None,desktop:None,due:None,game:None,id:id.into(),conversation:if knock{None}else{conversation.map(str::to_owned)},title,body,motion,reference,
         expires:now+Duration::from_millis((120_000-age.max(0)) as u64),local:false,time:None,local_action:None,
         kind:if row["gameNotice"]==true{"game"}else{"friend"}})
 }
@@ -102,7 +102,7 @@ pub fn remove_invite(app:&AppHandle,token:&str,key:&str){
 pub fn summary(app:&AppHandle,token:&str,body:&str){
     let store=app.state::<Bubbles>();let mut s=store.state.lock().unwrap();
     if s.token.as_deref()!=Some(token){return;}
-    let notice=Notice{default_snooze:None,desktop:None,due:None,game:None,id:format!("summary/{}",chrono::Utc::now().timestamp_millis()),title:"免打扰已结束".into(),
+    let notice=Notice{source:None,default_snooze:None,desktop:None,due:None,game:None,id:format!("summary/{}",chrono::Utc::now().timestamp_millis()),title:"免打扰已结束".into(),
         body:body.into(),kind:"summary",conversation:None,motion:None,reference:None,local:false,time:None,
         local_action:None,expires:Instant::now()+Duration::from_secs(60)};
     enqueue(&mut s,notice,true);store.wake.notify_one();
@@ -128,7 +128,7 @@ fn sync_people(state:&mut State,server:i64,floor:Option<i64>,dir:Option<&Value>,
             let name=if group{clean(&r["groupName"],32)}else{clean(&r["peer"]["nickname"],32)};
             let title=if name.is_empty(){if group{"群聊邀请"}else{"好友申请"}.into()}else{name};
             let ttl=r["expiresAt"].as_str().and_then(|s|DateTime::parse_from_rfc3339(s).ok()).map_or(ttl,|t|ttl.min(Duration::from_millis((t.timestamp_millis()-server).max(0) as u64)));
-            enqueue(state,Notice{default_snooze:None,desktop:None,due:None,game:None,id:key,title,body:if group{"邀请你加入群聊"}else{"申请添加你为好友"}.into(),
+            enqueue(state,Notice{source:None,default_snooze:None,desktop:None,due:None,game:None,id:key,title,body:if group{"邀请你加入群聊"}else{"申请添加你为好友"}.into(),
                 kind:if group{"group-invite"}else{"friend-invite"},conversation:None,motion:None,reference:None,local:false,time:None,
                 local_action:None,expires:Instant::now()+ttl},!quiet);
         }
@@ -148,6 +148,18 @@ pub(crate) fn desktop_changed(app:&AppHandle,token:&str,types:DesktopTypes){
 pub fn clear(app:&AppHandle){
     app.state::<Bubbles>().clear();
     if let Some(window)=app.get_webview_window("bubble"){let _=window.hide();}
+}
+pub(crate) fn prune(app:&AppHandle,token:&str,remove:impl Fn(&str,Option<&str>,&str,Option<&Value>)->bool){
+    let store=app.state::<Bubbles>();
+    let mut state=store.state.lock().unwrap();
+    if state.token.as_deref()!=Some(token){return;}
+    let keep=|n:&Notice|!remove(n.kind,n.conversation.as_deref().or(n.source.as_deref()),&n.id,n.game.as_ref());
+    let old=state.pending.len();
+    state.pending.retain(keep);
+    if state.active.as_ref().is_some_and(|a|!keep(&a.notice)){
+        state.active=None;
+    }else if old==state.pending.len(){return;}
+    store.wake.notify_one();
 }
 pub fn clear_chat(app:&AppHandle){
     let store=app.state::<Bubbles>();
@@ -187,7 +199,7 @@ pub fn local(app:&AppHandle,token:&str,id:String,title:String,body:String,time:S
     }
     if state.pending.len()<60{
         let kind=if id.starts_with("context/")||id.starts_with("summary/"){"daily"}else{"scheduled"};
-        state.pending.push_back(Notice{default_snooze,desktop:None,due:None,game:None,id,title,body,motion,conversation:None,reference:None,
+        state.pending.push_back(Notice{source:None,default_snooze,desktop:None,due:None,game:None,id,title,body,motion,conversation:None,reference:None,
             expires:Instant::now()+expires,local:true,time:Some(time),local_action,kind});
     }
     store.wake.notify_one();
@@ -195,6 +207,7 @@ pub fn local(app:&AppHandle,token:&str,id:String,title:String,body:String,time:S
 pub fn ingest(app:&AppHandle,token:&str,rows:&[Value],data:&Value,floor:Option<i64>,game_floor:Option<i64>,directory:Option<&Value>){
     let store=app.state::<Bubbles>();
     let desktop=crate::notifications::desktop_types(app);
+    let reading=chat::reading(app,token);
     let quiet=crate::notifications::quiet_remaining(app);
     let important=quiet&&crate::notifications::allow_important(app);
     store.ingest_filtered(token,rows,data,floor,|r|r["recalledAt"].is_null()&&!crate::notifications::friend_muted(app,r)&&
@@ -217,9 +230,9 @@ pub fn ingest(app:&AppHandle,token:&str,rows:&[Value],data:&Value,floor:Option<i
             let group=chat::group_id(&conv).is_some();
             let name=clean(&row["senderName"],32);
             let kind=if group{DesktopNotice::Group}else{DesktopNotice::Private};
-            enqueue(&mut state,Notice{default_snooze:None,desktop:Some(kind),due:None,game:None,id,title:if name.is_empty(){"桌宠好友".into()}else{name},
+            enqueue(&mut state,Notice{source:None,default_snooze:None,desktop:Some(kind),due:None,game:None,id,title:if name.is_empty(){"桌宠好友".into()}else{name},
                 body:if group{"在群聊中提到了你"}else{"发来了一条私聊消息"}.into(),kind:"message",
-                conversation:Some(conv),motion:None,reference:None,local:false,time:None,local_action:None,expires:Instant::now()+ttl},!quiet&&desktop.allows(kind));
+                conversation:Some(conv),motion:None,reference:None,local:false,time:None,local_action:None,expires:Instant::now()+ttl},!quiet&&desktop.allows(kind)&&reading.as_deref()!=Some(row["conversationId"].as_str().unwrap_or_default()));
         }
     }
     if data["gameNotices"].is_array(){sync_games(&mut state,data,game_floor,&players,&foreground,muted||!desktop.allows(DesktopNotice::GameTurn),|row|crate::notifications::game_muted_for(app,row));}
@@ -293,7 +306,7 @@ fn game_results_with_types(state:&mut State,rows:&[Value],data:&Value,floor:Opti
             _ if group=>"你画我猜 · 群结果".into(),
             _=>format!("{label} · {name}"),
         };
-        state.pending.push_back(Notice{default_snooze:None,desktop:Some(kind),due:None,game:None,id,title,body:clean(&row["text"],150),kind:"game",
+        state.pending.push_back(Notice{source:Some(conv.into()),default_snooze:None,desktop:Some(kind),due:None,game:None,id,title,body:clean(&row["text"],150),kind:"game",
             conversation:None,motion:None,reference:None,local:false,time:None,local_action:None,
             expires:Instant::now()+Duration::from_millis((120000-age.max(0))as u64)});
     }
@@ -320,7 +333,7 @@ fn sync_games(state:&mut State,data:&Value,floor:Option<i64>,players:&[Value],fo
         let (title,body)=if draw{("你画我猜",format!("{name} 有一张画等你猜"))}
             else if invite{("五子棋邀请",format!("{name} 邀请你下五子棋"))}
             else{("轮到你了",format!("{name} 已落子，轮到你了"))};
-        state.pending.push_back(Notice{default_snooze:None,desktop:Some(DesktopNotice::GameTurn),due:None,id,game:Some(row),title:title.into(),body,kind:"game",conversation:None,
+        state.pending.push_back(Notice{source:None,default_snooze:None,desktop:Some(DesktopNotice::GameTurn),due:None,id,game:Some(row),title:title.into(),body,kind:"game",conversation:None,
             motion:None,reference:None,local:false,time:None,local_action:None,
             expires:Instant::now()+Duration::from_millis((120000-age.max(0))as u64)});
     }

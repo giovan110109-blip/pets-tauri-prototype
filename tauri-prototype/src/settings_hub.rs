@@ -92,6 +92,11 @@ pub async fn settings_hub(window:WebviewWindow,action:String,input:Option<Value>
             #[cfg(target_os="macos")] app.opener().open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",None::<&str>).map_err(|_|"无法打开系统设置。")?;
             #[cfg(not(target_os="macos"))] return Err("请在系统设置中查看输出设备。".into());
         }
+        "notifications"|"notification-settings"=>{
+            if who.is_none(){return Err("请先登录。".into());}
+            let page=if action=="notifications"{"center"}else{"prefs"};
+            crate::notifications::open_page(&app,page).map_err(|_|"无法打开消息与通知。")?;
+        }
         "account"|"profile"|"actions"|"timers"|"desk-panel"|"mcp-settings"|"check-update"|"cross-app-keycaps"|"toggle-pet-controls"|"login-start"|"recover"|"chat"=>{
             if who.is_none()&&matches!(action.as_str(),"profile"|"actions"|"timers"|"desk-panel"|"mcp-settings"|"chat"){return Err("请先登录。".into());}
             crate::desktop_menu::dispatch(app.clone(),action).await.map_err(|_|"无法打开或应用设置。")?;

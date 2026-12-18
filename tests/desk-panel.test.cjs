@@ -56,10 +56,11 @@ function fixture(initial,error,avatar){
 }
 const invited={key:'group/i',category:'pending',status:'pending',title:'周末画室',detail:'好友邀请你',at:Date.now(),read:false,target:{id:'i'}}
 const stale={...invited,key:'group/old',title:'旧邀请',status:'expired',at:Date.now()-86400000}
-test('all notices are absent from ordinary quick mode; lightweight history retains pending actions',async()=>{
+test('quick mode shows one attention shortcut without listing private details',async()=>{
   const f=fixture({ok:true,data:{items:[invited,stale],pending:1,unread:2},friends:[],targets:[]})
   await flush()
-  assert.equal(f.body().hidden,true)
+  assert.equal(f.body().hidden,false)
+  assert.match(f.text(),/桌面提醒 · 1/)
   assert.equal(f.dom.get('#desk-shortcuts').hidden,false)
   assert.equal(f.dom.get('#desk-empty-contacts').hidden,false)
   assert.match(f.dom.get('#desk-history').textContent,/通知中心 · 2/)
@@ -92,7 +93,8 @@ test('multi-item badge expands once to only current destinations; history can re
   assert.equal(f.dom.get('#desk-page-title').textContent,'桌面提醒')
   f.setLatest({...response,open:{serial:3,page:'quick'}});f.emit();await flush();await flush()
   assert.equal(f.dom.get('#desk-page-title').textContent,'快捷面板')
-  assert.equal(f.body().hidden,true)
+  assert.equal(f.body().hidden,false)
+  assert.match(f.text(),/桌面提醒 · 3/)
   const heights=f.calls.filter(c=>c.action==='fit')
   assert.ok(heights.some(c=>c.input.view==='attention'))
   assert.equal(heights.at(-1).input.view,'quick')
@@ -242,7 +244,7 @@ test('Escape closes the inner settings editor, returns to its origin, then dismi
 test('unread icon state is based on explicit flags and disappears on read and history refresh',async()=>{
   const fresh={key:'message/new',category:'messages',status:'notice',read:false,title:'新消息',detail:'发来消息',at:Date.now(),target:{mode:'message/conv/new'}}
   const old={...fresh,key:'message/old',title:'旧消息',read:true,at:Date.now()-86400000}
-  const unseen={...old,key:'message/unknown',title:'旧版本消息',read:undefined}
+  const unseen={...old,key:'message/unknown',title:'旧版本消息',target:{mode:'message/other/unknown'},read:undefined}
   const payload=(items)=>({ok:true,data:{items,pending:0,unread:items.filter(i=>i.read===false).length},friends:[]})
   const f=fixture(payload([fresh,old,unseen]))
   const row=key=>f.nodes().find(n=>n.dataset.noticeKey===key)
@@ -283,4 +285,53 @@ test('quick panel paints only one shared rounded shell, not the root canvas',()=
   assert.match(shared,/overflow: hidden/)
   const build=read('tauri-prototype/src/notifications.rs').match(/build_business_window\(WebviewWindowBuilder::new\(app,"desk-panel"[\s\S]+?\), "desk-panel"\)\?/)[0]
   assert.match(build,/\.transparent\(true\)\.background_color\(tauri::window::Color\(0,0,0,0\)\)\.shadow\(false\)/)
+})
+
+test('reopening the center preserves an unsent reply only within its account and thread',async()=>{
+  const message={...invited,key:'message/a',category:'messages',status:'notice',target:{mode:'message/direct/a',canReply:true}}
+  const snapshot=(owner,serial)=>({ok:true,owner,open:{serial,page:'center'},data:{items:[message],unread:1}})
+  const f=fixture(snapshot('first',1))
+  const field=()=>f.nodes().find(n=>n.dataset.deskEditing==='reply')
+  await flush()
+  f.click('回复')
+  field().value='还没发';field().oninput()
+  f.setLatest(snapshot('first',2));f.emit();await flush()
+  f.click('回复');assert.equal(field().value,'还没发')
+  f.setLatest(snapshot('other',3));f.emit();await flush()
+  f.click('回复');assert.equal(field().value,'')
+})
+test('quick attention, merged history and filtered read use the right conversation and scope',async()=>{
+  const messages=['new','old'].map(id=>({...invited,key:'message/'+id,category:'messages',status:'notice',
+    target:{mode:'message/direct/'+id,canReply:true}}))
+  const f=fixture({ok:true,data:{items:[...messages,invited],unread:3,unreadChats:1,attention:[invited.key]},
+    unreadConversations:[{conversation:'direct',title:'好友',count:2,mentioned:true}]})
+  await flush();f.click('桌面提醒 · 2  ›')
+  assert.match(f.text(),/有人 @ 你 · 2 条未读/)
+  assert.equal(f.nav[0].hidden,false)
+  f.events.keydown({key:'Escape'})
+  assert.equal(f.dom.get('#desk-page-title').textContent,'快捷面板')
+  f.click('桌面提醒 · 2  ›')
+  f.dom.get('#desk-history').onclick()
+  f.click('消息')
+  assert.equal(f.nodes().filter(n=>n.dataset.noticeKey).length,1)
+  assert.match(f.text(),/2 条消息/)
+  await f.click('查看')
+  assert.ok(f.calls.some(c=>c.input?.conversation==='direct'&&c.input.op==='unread'))
+  await f.click('本类已读')
+  assert.equal(f.calls.find(c=>c.action==='read-all').input.filter,'messages')
+})
+test('direct preferences preserve expansion across changes and the switch saves edited times',async()=>{
+  const initial={ok:true,open:{page:'prefs',serial:1},data:{items:[],policy:{scheduled:false,start:1320,end:480}}}
+  const f=fixture(initial)
+  await flush()
+  assert.equal(f.dom.get('#desk-page-title').textContent,'消息与通知')
+  const details=()=>f.nodes().find(n=>n.tag==='details')
+  details().open=true;details().ontoggle()
+  f.setLatest({...initial,data:{...initial.data,unread:3}});f.emit();await flush()
+  assert.equal(details().open,true)
+  f.click('每天 22:00 至次日 08:00')
+  const time=f.nodes().find(n=>n.type==='time')
+  time.value='21:15';time.oninput()
+  await f.nodes().find(n=>n.className==='row pref-check schedule-switch').children[1].onchange({target:{checked:true}})
+  assert.equal(f.calls.find(c=>c.action==='settings').input.start,'21:15')
 })

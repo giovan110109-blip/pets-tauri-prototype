@@ -139,7 +139,7 @@ async function testRunner() {
     root.querySelector('input').value = '猫砂盆'
     click('猜一下')
     await wait()
-    check(root.textContent.includes('答案：猫砂盆') && root.textContent.includes('画一张回去'), 'direct revealed')
+    check(root.textContent.includes('答案：猫砂盆') && root.textContent.includes('换我画'), 'direct revealed')
     round = { ...fixture }
     open('two', 'group-1')
     await wait()

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>登录 · 醒酒器桌宠</title>
+  <title>醒酒器 · 登录</title>
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="account.css">
   <script src="../build/chat-controls.js" defer></script>
@@ -17,11 +17,10 @@
     <header class="pet-titlebar" data-drag data-window-titlebar data-window-controls>
       <img src="../assets/icon.png" alt="" class="pet-titlebar-icon" width="26" height="26">
       <button id="back-login" type="button" data-pet-back aria-label="返回登录" title="返回登录" hidden></button>
-      <span class="pet-window-title">醒酒器</span>
+      <h1 class="pet-window-title" id="heading">登录桌宠</h1>
       <button id="close" type="button" data-pet-close aria-label="关闭账号窗口" title="关闭账号窗口"></button>
     </header>
     <section class="pet-window-body account-content">
-      <h1 id="heading">登录桌宠</h1>
       <form id="login" aria-label="登录桌宠">
         <label for="account-username">账号</label>
         <input id="account-username" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required maxlength="80">

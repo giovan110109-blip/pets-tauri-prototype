@@ -14,8 +14,8 @@ test('350 × 406 interaction drawer preserves the visible chat and routes suppor
     const page = join(dir,'index.html')
     fs.writeFileSync(page, `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="chat.css"><link rel="stylesheet" href="pet-social.css">
     <style>.chat-shell {width:350px;height:406px;margin:0}.composer{height:84px}</style>
-    <main class="chat-shell"><header class="pet-titlebar">醒酒器</header><div id="conversation-heading">好友</div><section id="conversation"><p>消息仍在</p></section>
-    <footer class="composer"><button id="social-open" aria-expanded="false">互动</button></footer></main><output id="result"></output>
+    <main class="chat-shell" data-active-chat="true"><header class="pet-titlebar">醒酒器</header><div class="chat-content"><div id="conversation-heading">好友</div><section id="conversation"><p>消息仍在</p></section>
+    <footer class="composer"><button id="social-open" aria-expanded="false">互动</button></footer></div></main><output id="result"></output>
     <script>window.pet={socialList:async()=>({data:{canInteract:true,items:[]}})}</script><script src="pet-social.js"></script><script>(${browser.toString()})()</script>`)
     const result = spawnSync(chrome,['--headless','--no-first-run','--disable-background-networking','--window-size=520,430',
       '--user-data-dir='+join(dir,'chrome'),'--virtual-time-budget=1200','--dump-dom',pathToFileURL(page).href],{encoding:'utf8',timeout:20000})
@@ -49,7 +49,7 @@ function browser() {
     petSocial.toggleDrawer(base)
     drawer.querySelector('.chat-social-drawer-record').click()
     check(modal.open && !drawer.querySelector('.pet-social-recent-list') && document.querySelector('#pet-social-title').textContent==='互动记录','history is kept behind its own entry')
-    document.querySelector('[aria-label="返回桌宠互动"]').click()
+    document.querySelector('[aria-label="返回互动菜单"]').click()
     check(!modal.open && !drawer.hidden,'back from records returns to drawer')
     petSocial.closeDrawer()
     const groupId='pet-group:'+'c'.repeat(24)
@@ -65,7 +65,7 @@ test('interaction history separates dates, photos and games with readable states
     for (const name of ['theme.css','pet-social.css','pet-social.js']) fs.copyFileSync(join(__dirname,'../ui',name),join(dir,name))
     const page = join(dir,'index.html')
     fs.writeFileSync(page, `<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="pet-social.css">
-      <main class="chat-shell"><footer class="composer"><button id="social-open">互动</button></footer></main><output id="result"></output><script src="fixture.js"></script><script src="pet-social.js"></script><script>(${browserHistory.toString()})()</script>`)
+      <main class="chat-shell" data-active-chat="true"><div class="chat-content"><footer class="composer"><button id="social-open">互动</button></footer></div></main><output id="result"></output><script src="fixture.js"></script><script src="pet-social.js"></script><script>(${browserHistory.toString()})()</script>`)
     fs.writeFileSync(join(dir,'fixture.js'), `window.pet = {
       socialList:async()=>({data:{canInteract:true,items:[
        {id:'old',type:'visit',createdAt:'2026-12-12T08:00:00Z'},
@@ -117,12 +117,12 @@ test('desktop football works on an idle-only pet, sends only on click, and stays
   const events = Object.create(null)
   const pending = []
   const ball = {hidden:true, animate(frames,opts) {this.frames=frames; this.opts=opts; return this.animation={cancel(){}}}}
-  const reply = {addEventListener(_,fn){this.click=fn},setAttribute(key,value){this[key]=value}}
+  const reply = {classList:{toggle(){}},addEventListener(_,fn){this.click=fn},setAttribute(key,value){this[key]=value}}
   const wrapper = {hidden:true}
-  const player = {onFootballArrival:fn=>events.arrival=fn,onFootballKick:fn=>events.kick=fn,onFootballClear:fn=>events.clear=fn,
+  const player = {footballQuick:async()=>({ok:true,enabled:true}),onFootballArrival:fn=>events.arrival=fn,onFootballKick:fn=>events.kick=fn,onFootballClear:fn=>events.clear=fn,
     onFootballReplied:fn=>events.replied=fn,
     replyFootball(...args){pending.push(args); return Promise.resolve(pending.length===1 ? {ok:false,status:503} : {ok:true,data:{id:'kick'}})}}
-  const context = {window:{pet:player},document:{querySelector:sel=>({
+  const context = {lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,window:{pet:player},document:{querySelector:sel=>({
     '#pet-football':wrapper,'#pet-football-reply':reply,'#pet-football-flight':ball,
   })[sel]},canPlayIncomingAction:()=>true,isTyping:false,isMusicActive:false,incomingBuiltInSheet:()=>undefined,
     canvas:{animate(){}},dragMotion:undefined,isVisible:true,clearTimeout:()=>{},setTimeout:()=>0,crypto:{randomUUID:()=>'stable'},play:()=>{throw Error('missing run must not animate character')}}
@@ -189,7 +189,7 @@ test('successive kicks rotate through trajectories and use only a right-foot pos
   const args = [], poses = []
   const ball = {hidden:true,animate(){ throw Error('desktop flight should be used') }}
   const nodes = {'#pet-football':{},'#pet-football-reply':{addEventListener(){}},'#pet-football-label':{},'#pet-football-flight':ball}
-  vm.runInNewContext(section, {
+  vm.runInNewContext(section, {lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,
     window:{pet:{onFootballKick:fn=>kick=fn,onFootballContact:fn=>contact=fn,onFootballLanded:fn=>landed=fn,
       playFootballOnDesktop:(...values)=>{args.push(values);return true}}},
     document:{querySelector:sel=>nodes[sel]},
@@ -216,14 +216,14 @@ test('a contact pose draws one stride frame and returns to idle without playing 
   const drawn = []
   let next, resting = 0
   const ctx = {
-    role:{},motions:{runRight:{row:1,frames:[0,1,2,3,4,5,6,7],delay:75,loop:true}},
+    lowPower:false,pressedPointer:undefined,role:{},motions:{runRight:{row:1,frames:[0,1,2,3,4,5,6,7],delay:75,loop:true}},
     isVisible:true,currentMotion:'idle',isReminderMotion:false,isTyping:false,isMusicActive:false,localActionGeneration:0,
     nextIdleBlink:undefined,dragMotion:undefined,frameTimer:0,idleTimer:0,MUSIC:'enjoyMusic',musicNotes:null,
     reminderMotions:{},reactionMotions:{},context:{},sheetFilters:new Map(),legacyMotionSheet:()=>({naturalWidth:1}),
     holdMusicResume(){},clearTimeout(){},draw(_sheet,row,column){drawn.push([row,column])},
     setTimeout(callback,delay){assert.equal(delay,140);next=callback},playResting(){resting++},
   }
-  vm.runInNewContext(section + '\nplay("runRight",true,false,true,{holdMs:140})',ctx)
+  vm.runInNewContext(file.slice(file.indexOf('const RANK='),file.indexOf('let isVisible =')) + section + '\nplay("runRight",true,false,true,{holdMs:140})',ctx)
   assert.deepEqual(drawn,[[1,2]])
   next()
   assert.deepEqual(drawn,[[1,2]])
@@ -271,15 +271,15 @@ test('the receiver exposes the reply ball only when its own overlay reports land
   const source = fs.readFileSync(join(__dirname,'../ui/pet.js'),'utf8')
   const section = source.slice(source.indexOf('const football = document.querySelector'), source.indexOf('window.pet.onContextGreeting'))
   const events = {}, overlay = [], gestures = []
-  const reply = { addEventListener(_,fn){this.click=fn} }
+  const reply = {classList:{toggle(){}},setAttribute(){}, addEventListener(_,fn){this.click=fn} }
   const wrapper = {}
   const player = {
-    onFootballArrival: fn=>events.arrival=fn, onFootballLanded: fn=>events.land=fn,
+    footballQuick:async()=>({ok:true,enabled:true}),onFootballArrival: fn=>events.arrival=fn, onFootballLanded: fn=>events.land=fn,
     onFootballContact: fn=>events.contact=fn,
     playFootballOnDesktop: (...args)=>{overlay.push(args); return true},
     replyFootball: async()=>({ok:true,data:{id:'return'}}),
   }
-  vm.runInNewContext(section, {
+  vm.runInNewContext(section, {lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,
     window:{pet:player}, document:{querySelector:sel=>({
       '#pet-football':wrapper, '#pet-football-reply':reply,
       '#pet-football-flight':{animate(){throw Error('unexpected fallback')}}

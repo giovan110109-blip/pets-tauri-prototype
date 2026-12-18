@@ -20,7 +20,7 @@
       reads.set(path,task)
       return task
     },
-    async subscribe(route, notices) {
+    async subscribe(route, notices, muted) {
       let updated=false,disposed=false
       const off=[]
       const cleanup=()=>{
@@ -31,6 +31,7 @@
       try {
         off.push(await listen('game-route', ()=>{if(!disposed){reads.clear();return route()}}))
         off.push(await listen('prototype-game-notices', ({ payload }) => { if(!disposed){updated=true;notices(payload)} }))
+        if(muted)off.push(await listen('game-muted',({payload})=>{if(!disposed)muted(payload)}))
         await route()
         const initial=await invoke('pet_game_notices')
         if(!updated&&!disposed)notices(initial)

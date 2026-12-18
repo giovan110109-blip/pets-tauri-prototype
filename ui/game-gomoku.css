@@ -35,11 +35,11 @@
 .pet-gomoku-stone--winning { outline:2px solid #2d7153; }
 .pet-gomoku-footer { flex-wrap:wrap; margin-top:8px; }
 .pet-gomoku-caption { flex:1 1 105px; color:var(--muted,#716055); font-size:11px; }
-.pet-gomoku .pet-gomoku-button { background:var(--soft,#f7e4d8); color:var(--ink,#362822); border:1px solid var(--line,#ebded3); border-radius:7px; min-height:28px; padding:3px 8px; white-space:nowrap; font-weight:650; font-size:11px; }
-.pet-gomoku .pet-gomoku-primary { background:var(--accent,#a53620); color:#fff; border-color:transparent; }
-.pet-gomoku .pet-gomoku-primary:enabled:hover { opacity:.84; background:var(--accent,#a53620); }
+.pet-gomoku .pet-gomoku-button { background:var(--pet-accent-soft); color:var(--pet-text); border:1px solid var(--pet-line); border-radius:var(--pet-radius-control); min-height:var(--pet-control-height); padding:3px 8px; white-space:nowrap; font-weight:650; font-size:12px; }
+.pet-gomoku .pet-gomoku-primary { background:var(--pet-accent); color:var(--pet-on-accent); border-color:transparent; }
+.pet-gomoku .pet-gomoku-primary:enabled:hover { background:var(--pet-accent-hover); }
 .pet-gomoku .pet-gomoku-button:disabled { opacity:.48; }
-.pet-gomoku .pet-gomoku-error { margin-top:5px; color:var(--accent,#a53620); font-size:12px; overflow-wrap:anywhere; }
+.pet-gomoku .pet-gomoku-error { margin-top:5px; color:var(--pet-danger); font-size:12px; overflow-wrap:anywhere; }
 
 .pet-gomoku-invite-clock { font-variant-numeric: tabular-nums; }
 

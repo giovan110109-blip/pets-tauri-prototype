@@ -50,7 +50,7 @@ function showLogin({ username, notice } = {}) {
   backLogin.hidden = true
   login.hidden = false
   heading.textContent = '登录桌宠'
-  document.title = '登录 · 醒酒器桌宠'
+  document.title = '醒酒器 · 登录'
   window.pet.setAccountMode?.('login')
   show(loginError)
   show(loginNotice, notice)
@@ -84,7 +84,7 @@ openRegister.onclick = () => {
   register.hidden = false
   backLogin.hidden = false
   heading.textContent = '注册账号'
-  document.title = '注册 · 醒酒器桌宠'
+  document.title = '醒酒器 · 注册'
   window.pet.setAccountMode?.('register')
   show(registerError)
   avatarButton.focus()

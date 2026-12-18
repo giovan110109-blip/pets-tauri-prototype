@@ -319,7 +319,7 @@ pub fn open(app:&AppHandle,id:String)->tauri::Result<()> {
     }
     let path=format!("ui/local-actions.html?roleId={selector}");
     let window=crate::placement::build_business_window(WebviewWindowBuilder::new(app,"actions",WebviewUrl::App(path.into()))
-        .title("动作库 · 醒酒器桌宠").inner_size(430.,554.).visible(false).focused(false).decorations(false)
+        .title("醒酒器 · 动作库").inner_size(430.,554.).visible(false).focused(false).decorations(false)
         .transparent(true).shadow(false).resizable(false).skip_taskbar(true)
         .on_navigation(|url| matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost")) | ("http"|"https",Some("tauri.localhost"))) &&

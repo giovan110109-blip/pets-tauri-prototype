@@ -82,7 +82,7 @@ function render(){
  }
  if(view==='general'){sw('显示底部按钮','controls','toggle-pet-controls');sw('开机启动','startup','login-start',s.startup==null?'当前安装方式不支持':null);sw('崩溃后自动恢复','recover','recover',s.recover==null?'当前安装方式不支持':null)}
  if(view==='actions'){sw('跨应用按键落砖','keyboard','cross-app-keycaps','键盘反馈');sw('音乐联动','music','music',s.audioSupported?'使用当前角色已分配的音乐动作':'当前系统不支持',!s.audioSupported);sw('省电模式','economy','economy','减少待机动画；电量偏低时自动启用');row(d,'动作库','角色动作与试播',open('actions','打开',login))}
- if(view==='notifications'){row(d,'通知中心与免打扰','按好友或群静默，设置专注时段',open('desk-panel','打开',login));row(d,'我的定时提醒','查看今天与规则',open('timers','打开',login))}
+ if(view==='notifications'){row(d,'通知中心','查看消息、互动和待处理事项',open('notifications','打开',login));row(d,'免打扰与桌面提示','按好友或群静默，设置专注时段',open('notification-settings','打开',login));row(d,'我的定时提醒','查看今天与规则',open('timers','打开',login))}
  if(view==='privacy'){
  row(d,'键盘反馈',perm.keyboard===true?'已获输入监控权限':perm.keyboard===false?'未获输入监控权限':'此平台不单独申请输入监控',perm.systemLink?open('keyboard-privacy','系统设置'):null);
  row(d,'系统声音',({failed:'检测失败，请检查系统权限或输出设备',active:'已检测到系统声音',listening:'正在检测系统声音',idle:'未在检测；仅在启用音乐动作时使用',unsupported:'当前平台不支持'}[s.audioState]||'检测状态未知')+' · 不使用麦克风',perm.platform==='macOS'?open('audio-privacy','系统设置'):null);

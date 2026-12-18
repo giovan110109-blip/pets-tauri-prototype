@@ -4,7 +4,7 @@ const vm = require('node:vm')
 const {readFileSync} = require('node:fs')
 test('敲敲门牌区分收发，旧聊天不自动播放，点击只走本地重播 IPC', () => {
   const source = readFileSync(require.resolve('../ui/chat.js'),'utf8')
-  const render = source.slice(source.indexOf('function isChatKnock('),source.indexOf('function addMessages('))
+  const render = source.slice(source.indexOf('function isChatKnock('),source.indexOf('function renderQuote('))
   const commands=[]
   const document={createElement:()=> {
     const classes = new Set(), events = {}

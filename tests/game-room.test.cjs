@@ -58,7 +58,7 @@ function fixture() {
         check(writes[1]?.path === 'gomoku/move' && writes[1].body.version === 3,'direct move')
         game = null
         notify([])
-        click('全部游戏'); click('你画我猜'); await wait()
+        document.querySelector('#round [data-pet-back]').click(); click('你画我猜'); await wait()
         const choices = () => [...document.querySelectorAll('.pet-draw-main > .pet-draw-row:nth-child(2) button')].map(b=>b.textContent)
         const previous = choices()
         click('换一批')
@@ -71,7 +71,7 @@ function fixture() {
         const rect = canvas.getBoundingClientRect()
         for (const type of ['pointerdown','pointerup']) canvas.dispatchEvent(new PointerEvent(type,{pointerId:2,button:0,clientX:rect.x+20,clientY:rect.y+20}))
         click('清空'); click('撤销')
-        click('全部游戏'); click('你画我猜'); await wait()
+        document.querySelector('#round [data-pet-back]').click(); click('你画我猜'); await wait()
         check(document.body.textContent.includes('已恢复'),'draft')
         check(document.querySelector('main').scrollWidth<=320,'overflow')
         document.body.dataset.result='PASS'

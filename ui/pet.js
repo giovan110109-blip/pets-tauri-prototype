@@ -863,7 +863,7 @@ function paintFootball() {
   if (turn) {
     const asking=footballConfirmId===turn.id && footballConfirmUntil>now
     footballReply.classList.toggle('ask-return',asking)
-    footballReply.setAttribute('aria-label',asking?'确认回踢足球':'回踢足球')
+    footballReply.setAttribute('aria-label',asking?'确认回踢足球':turn.failed?'回踢失败，点球重试':'回踢足球')
     footballReply.disabled = Boolean(footballBusy)
     footballTimer = setTimeout(paintFootball, Math.max(0, turn.until - now + 5))
   }
@@ -1044,7 +1044,7 @@ footballReply?.addEventListener('click', async () => {
   } else if ([403,404,409].includes(reply?.status)) {
     footballTurns.delete(turn.id)
   } else {
-    footballReply.setAttribute('aria-label', '回踢失败，点球重试')
+    turn.failed=true
   }
   paintFootball()
 })

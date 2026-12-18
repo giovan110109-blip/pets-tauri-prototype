@@ -1,13 +1,13 @@
 :root {
   color-scheme: light;
-  --ink: #322722;
-  --muted: #6e5b50;
-  --paper: #fdfaf6;
-  --line: #e9dbce;
-  --quiet: #f6f0e9;
-  --accent: #a93621;
-  --accent-soft: #f7e5d9;
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --ink: var(--pet-text);
+  --muted: var(--pet-muted);
+  --paper: var(--pet-surface);
+  --line: var(--pet-line);
+  --quiet: var(--pet-canvas);
+  --accent: var(--pet-accent);
+  --accent-soft: var(--pet-accent-soft);
+  font: 13px/1.5 var(--pet-font);
   color: var(--ink);
 }
 * { box-sizing: border-box; }

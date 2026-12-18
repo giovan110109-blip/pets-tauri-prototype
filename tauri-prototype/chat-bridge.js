@@ -67,6 +67,7 @@
   }).catch(()=>{})
   window.pet = {
     closeChat: () => control('close'),
+    rememberChatSize: () => control('remember-size'),
     chatLayout: wide => invoke('chat_window',{action:wide?'wide':'compact'}),
     openMyActions: () => control('actions'),
     replayHeartRain: () => control('replay-heart-rain'),
@@ -110,7 +111,9 @@
       while(Object.keys(workspace.deliveries).length>48)delete workspace.deliveries[Object.keys(workspace.deliveries)[0]]
       save()
     },
-    readChat: (id,conversationId) => cmd('read',{id,conversationId}),
+    readVisibleChat: (readIds,conversationId) => cmd('read',{readIds,conversationId}),
+    readChat: (id,conversationId,seq) => cmd('read',{id,conversationId,seq}),
+    readingChat: conversationId => cmd('reading',{conversationId}),
     confirmChatReminder: (id,conversationId) => cmd('confirm',{id,conversationId}),
     chatRoleReminders: conversationId => cmd('roleReminders',{conversationId}),
     chatFriendLookup: code => cmd('friendLookup',{code}),
@@ -138,7 +141,13 @@
         await bindOwner()
         if(serial!==rev) return
         if(raw==='resume' || !raw) { let resume=true; try{resume=localStorage.getItem('pet.settings.resume:'+workspaceKey)!=='off'}catch{} callback(resume && workspace?.view || 'directory') }
-        else if(raw.startsWith('message/')){
+        else if(raw.startsWith('unread/')){
+          const target=raw.slice(7)
+          if(conv.test(target)) callback(target,{firstUnread:true})
+        } else if(raw.startsWith('friend/')||raw.startsWith('group/')){
+          const [kind,request]=raw.split('/')
+          if(id.test(request)) callback(kind==='friend'?'contacts':'groups',{request})
+        } else if(raw.startsWith('message/')){
           const [,target,message]=raw.split('/')
           if(conv.test(target)&&id.test(message)) callback(target,{id:message,offset:0,explicit:true})
         } else if(raw.startsWith('visit/')||raw.startsWith('photo/')){

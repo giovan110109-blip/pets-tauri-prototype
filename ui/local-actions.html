@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; form-action 'none'; base-uri 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>动作库 · 醒酒器桌宠</title>
+  <title>醒酒器 · 动作库</title>
   <link rel="stylesheet" href="theme.css">
   <link rel="stylesheet" href="local-actions.css">
   <link rel="stylesheet" href="settings-controls.css">
@@ -28,7 +28,7 @@
     <button id="close" type="button" data-pet-close aria-label="关闭动作库" title="关闭动作库"></button>
   </header>
   <main>
-    <div class="toolbar" data-native-brand-slot role="group" aria-label="角色和动作资源">
+    <div class="toolbar" role="group" aria-label="角色和动作资源">
       <select id="roles" class="pet-select" aria-label="选择角色" disabled></select>
       <button id="download-reference" class="resource" type="button" disabled>下载参考图</button>
       <button id="download-skill" class="resource" type="button" disabled>下载表情 Skill <span aria-hidden="true">↗</span></button>
@@ -36,7 +36,7 @@
       <button id="open-ai-preview" class="accent-soft" type="button" hidden disabled>AI 创作 <span class="preview-tag">预览</span></button>
     </div>
     <label class="action-search"><input id="motion-search" type="search" placeholder="搜索动作名" aria-label="搜索动作名"></label>
-    <div class="segments" aria-label="动作分类">
+    <div class="segments" data-pet-tabs aria-label="动作分类">
       <button type="button" data-category="all" aria-pressed="true">全部</button>
       <button type="button" data-category="interaction" aria-pressed="false">互动</button>
       <button type="button" data-category="reminder" aria-pressed="false">提醒</button>

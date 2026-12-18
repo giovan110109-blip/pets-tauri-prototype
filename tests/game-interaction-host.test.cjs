@@ -132,7 +132,7 @@ async function run(){
     button('五子棋').click();await wait()
     check(button('取消邀请') && !button('结束对局') && node().querySelector('.pet-gomoku-invite-clock').textContent.includes('4:00'), 'Gomoku shows waiting deadline and host cancel')
     button('取消邀请').click();await wait()
-    check(paths.includes('gomoku/cancel') && node().textContent.includes('邀请已取消') && button('再来一局'),'Gomoku cancel and restart')
+    check(paths.includes('gomoku/cancel') && node().textContent.includes('邀请已取消') && button('重新发起'),'Gomoku cancel and restart')
     window.petSocial.openGroup(group,'摄影群')
     button('你画我猜').click();await wait()
     check(button('取消邀请') && node().querySelector('.pet-draw-invite-clock').textContent.includes('4:00'), 'Draw shows waiting deadline and host cancel')
@@ -144,7 +144,7 @@ async function run(){
     button('五子棋').click();await wait()
     check(!button('取消邀请')&&node().textContent.includes('落子即应邀'),'guest cannot cancel')
     await new Promise(resolve=>setTimeout(resolve,1300))
-    check(node().textContent.includes('邀请已超时')&&button('再来一局'),'clock triggers expiry refresh and unlocks restart')
+    check(node().textContent.includes('邀请已超时')&&button('重新发起'),'clock triggers expiry refresh and unlocks restart')
     window.hostTest.invite=false
     window.hostTest.liveBoard={id:'live',version:1,status:'active',you:'black',turn:'white',
       moves:[{x:7,y:7,player:'black'}],winningLine:[]}
@@ -169,7 +169,7 @@ async function run(){
       moves:[...window.hostTest.liveBoard.moves,{x:9,y:9,player:'white'}]}
     notice([])
     await new Promise(resolve=>setTimeout(resolve,2550))
-    check(node().textContent.includes('好友赢了') && button('再来一局'),
+    check(node().textContent.includes('好友赢了') && button('邀请再战'),
       'silent fallback picks up a finishing move without a turn reminder')
     // White can end the game even while it is black's turn.
     window.hostTest.liveBoard={id:'end',version:7,status:'active',you:'white',turn:'black',canResign:true,
@@ -187,7 +187,7 @@ async function run(){
     check(window.hostTest.resignBody?.peerId===b && window.hostTest.resignBody?.gameId==='end' &&
       window.hostTest.resignBody?.version===7,'resignation sends the displayed game and revision')
     check(node().textContent.includes('你已认输，本局结束') && !button('结束对局') &&
-      !button('确认落子') && button('再来一局'),'resigning player sees result and rematch')
+      !button('确认落子') && button('邀请再战'),'resigning player sees result and rematch')
     window.hostTest.liveBoard={id:'peer-ends',version:3,status:'active',you:'black',turn:'black',canResign:true,
       moves:[{x:7,y:7,player:'black'},{x:8,y:8,player:'white'}],winningLine:[]}
     window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
@@ -206,13 +206,13 @@ async function run(){
       'white sees decline only for an unanswered invitation')
     button('拒绝邀请').click();await wait()
     check(window.hostTest.declineBody?.peerId===b && window.hostTest.declineBody?.gameId==='invite','decline targets the displayed invitation')
-    check(node().textContent.includes('你已拒绝邀请') && !button('确认落子') && button('再来一局'),
+    check(node().textContent.includes('你已拒绝邀请') && !button('确认落子') && button('重新发起'),
       'declining ends only the invitation, not as a resignation')
     window.hostTest.invite=false
     window.hostTest.liveBoard={id:'invite',version:2,status:'declined',moves:[],you:'black',turn:null}
     window.petSocial.openGameFromReminder('gomoku',{peerId:b,label:'好友'})
     await wait()
-    check(node().textContent.includes('好友已拒绝邀请') && button('再来一局'),'sender sees a refusal and can start again')
+    check(node().textContent.includes('好友已拒绝邀请') && button('重新发起'),'sender sees a refusal and can start again')
     el.textContent='PASS'
   }catch(e){el.textContent='FAIL: '+e.message}
 }

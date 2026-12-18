@@ -28,7 +28,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
     addEventListener: (event, fn) => pointer.set(event, fn),
     setPointerCapture() { if (captureThrows) throw Error('capture rejected') },
   }
-  const heartEffect = {hidden:true}, textEffect = {hidden:true}, messageNotice = {hidden:true}
+  const heartEffect = {hidden:true}, textEffect = {hidden:true}, messageNotice = {hidden:true,setAttribute(){},addEventListener(){}}
   class Image {
     constructor() { images.push(this) }
     complete = true
@@ -41,7 +41,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
     checkRole: registrar('checkRole'), cancelRoleCheck: registrar('cancelRoleCheck'),
     reportRoleCheck: (id, ok) => roleResults.push([id, ok]), onVisibility: registrar('visibility'), onDesktopSystem:registrar('desktopSystem'), onEffectsClear:registrar('effectsClear'), onTyping: registrar('typing'),
     drag: (phase,event) => drag.push([phase, event.pointerId]),
-    onMotion: registrar('motion'), onDragMotion: registrar('dragMotion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'), onMessageNotice: registrar('messageNotice'), onIncomingConfirmation: registrar('confirmation'),
+    onMotion: registrar('motion'), onDragMotion: registrar('dragMotion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'), onDeskCount: registrar('deskCount'), onIncomingConfirmation: registrar('confirmation'),
     incomingActionResult: (attempt, started) => incoming.push([attempt, started]),
     incomingActionReady: () => incoming.push('ready'),
     idleActionIds: async (roleId) => { requests.push(['pool', roleId]); return ids },
@@ -51,7 +51,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
     },
   }
   const box = vm.createContext({
-    document: { querySelector: (selector) => selector === '#sprite' ? sprite : selector === '#incoming-heart-effect' ? heartEffect : selector === '#incoming-text-effect' ? textEffect : selector === '#incoming-message-notice' ? messageNotice : node }, window: { pet, addEventListener: (event, fn) => outside.set(event, fn) }, Image,
+    document: { querySelector: (selector) => selector === '#sprite' ? sprite : selector === '#incoming-heart-effect' ? heartEffect : selector === '#incoming-text-effect' ? textEffect : selector === '#pet-desk-pending' ? messageNotice : node }, window: { pet, addEventListener: (event, fn) => outside.set(event, fn) }, Image,
     queueMicrotask,
     Math: Object.assign(Object.create(Math), { random: () => random }),
     performance: { now: () => time },
@@ -412,16 +412,15 @@ test('Tauri bridge sends a small drag once, keeps short clicks, and ignores stal
   assert.deepEqual(native, ['runRight'])
 })
 
-test('new message label appears during an occupied animation and hides after the timeout or when the pet hides', async () => {
+test('unread badge remains during an occupied animation until the conversation is read', async () => {
   const f=fixture()
-  f.callbacks.motion('water', true)
-  f.callbacks.messageNotice(true)
+  f.callbacks.motion('water',true)
+  f.callbacks.deskCount({unreadChats:1,unreadChatsExact:true})
   assert.equal(f.messageNotice.hidden,false)
   assert.equal(f.read('currentMotion'),'water')
   await f.advance(2400)
-  assert.equal(f.messageNotice.hidden,true)
-  f.callbacks.messageNotice(true)
-  f.callbacks.visibility(false)
+  assert.equal(f.messageNotice.textContent,'提醒 1')
+  f.callbacks.deskCount({unreadChats:0,unreadChatsExact:true})
   assert.equal(f.messageNotice.hidden,true)
 })
 

@@ -122,7 +122,12 @@ fn plan(op:&str,value:&Value,owner:&str)->Option<Plan>{
         ])),
         "send"=>post(format!("{CHAT}/messages"),body(value,owner)?),
         "read"=>{
-            let mut data=json!({"readThrough":identifier()?,"syncRead":true});
+            let mut data=json!({"syncRead":true});
+            if let Some(ids)=value.get("readIds"){
+                let batch=ids.as_array()?;
+                if batch.is_empty() || batch.len()>30 || !batch.iter().all(|v|v.as_str().is_some_and(asset_id)){return None;}
+                data["readIds"]=ids.clone();
+            }else{data["readThrough"]=json!(identifier()?);}
             if let Some(conv)=conv()?{
                 data["conversationId"]=json!(conv);
                 if group_id(conv).is_some(){data["includeMentions"]=json!(true);}
@@ -209,7 +214,7 @@ pub(crate) async fn wire(accounts:&Accounts,token:&str,owner:&str,op:&str,payloa
                 "sendStatus"=>data.get("message").is_some_and(|m|m.is_null() || (
                     m["id"].as_str().is_some_and(asset_id)&&m["sender"]=="pet"&&m["clientId"]==payload["clientId"]&&
                     (payload["conversationId"].is_null()||m["conversationId"]==payload["conversationId"]))),
-                "read"=>data["unread"].is_boolean() &&
+                "read"=>(payload.get("readIds").is_none() || data["exactRead"]==true) && data["unread"].is_boolean() &&
                     data.get("unreadCount").is_none_or(|count| count.as_u64().is_some_and(|value| (value > 0) == (data["unread"] == true))) &&
                     data.get("mentionedUnread").is_none_or(Value::is_boolean),
                 "confirm"=>data["id"]==payload["id"]&&data["conversationId"]==payload["conversationId"]&&
@@ -250,7 +255,12 @@ fn authorization(window:&WebviewWindow)->Result<(String,String),String>{
 }
 
 #[derive(Default)]
-pub struct View(std::sync::Mutex<Option<String>>);
+pub struct View(std::sync::Mutex<Option<String>>,std::sync::Mutex<Option<(String,String)>>);
+pub(crate) fn reading(app:&AppHandle, token:&str)->Option<String>{
+    let window=app.get_webview_window("chat")?;
+    if !window.is_focused().ok()? || !window.is_visible().ok()? || window.is_minimized().ok()?{return None;}
+    app.state::<View>().1.lock().ok()?.as_ref().filter(|(t,_)|t==token).map(|(_,id)|id.clone())
+}
 pub fn open(app:&AppHandle)->tauri::Result<()>{open_view(app,"resume")}
 pub(crate) fn open_view(app:&AppHandle,view:&str)->tauri::Result<()>{
     *app.state::<View>().0.lock().unwrap()=Some(view.to_owned());
@@ -259,6 +269,7 @@ pub(crate) fn open_view(app:&AppHandle,view:&str)->tauri::Result<()>{
         crate::placement::show(app,&window)?;
         return window.emit("prototype-chat-mode",view);
     }
+    *app.state::<View>().1.lock().unwrap()=None;
     let (width,height)=app.state::<crate::desktop_appearance::Appearance>().chat_size();
     let window=crate::placement::build_business_window(WebviewWindowBuilder::new(app,"chat",WebviewUrl::App("ui/chat.html".into()))
         .title("醒酒器 · 桌宠聊天").inner_size(width,height).resizable(false).visible(false).focused(false).decorations(false)
@@ -271,6 +282,7 @@ pub(crate) fn open_view(app:&AppHandle,view:&str)->tauri::Result<()>{
 
 pub fn reset(app:&AppHandle){
     *app.state::<View>().0.lock().unwrap()=None;
+    *app.state::<View>().1.lock().unwrap()=None;
     crate::games::clear(app);
     crate::notifications::close(app);
     app.state::<cache::Cache>().clear_memory();
@@ -348,9 +360,19 @@ pub async fn chat_window(window:WebviewWindow,action:String)->Result<(),String>{
     let (owner,_)=authorization(&window)?;
     match action.as_str() {
         "wide"|"compact"=>{
-            let (w,h)=if action=="wide"{(820.,510.)}else{(350.,450.)};
+            let layout=if action=="wide"{"chat-wide"}else{"chat-compact"};
+            let default=if action=="wide"{(820.,510.)}else{(350.,450.)};
+            let (w,h)=window.state::<crate::desktop_appearance::Appearance>().layout_size(layout).unwrap_or(default);
             crate::desktop_appearance::desktop_resize(window,w,h,true,None).await
         },
+        "remember-size"=>{
+            if window.is_maximized().unwrap_or(true)||window.is_fullscreen().unwrap_or(true){return Ok(());}
+            let scale=window.scale_factor().map_err(|e|e.to_string())?;
+            let size=window.inner_size().map_err(|e|e.to_string())?.to_logical::<f64>(scale);
+            if size.width<350.||size.height<406.{return Ok(());}
+            let key=if size.width>=720.{"chat-wide"}else{"chat-compact"};
+            window.state::<crate::desktop_appearance::Appearance>().remember_layout(key,(size.width,size.height))
+        }
         "close"=>window.close().map_err(|_|"无法关闭聊天窗口。".into()),
         "drag"=>window.start_dragging().map_err(|_|"无法拖动聊天窗口。".into()),
         "replay-knock"=>{
@@ -388,12 +410,20 @@ async fn desktop_football_reply(window:&WebviewWindow,payload:Value)->Value{
     let Some(token)=accounts.role_token(&owner)else{return fail("请登录桌宠。");};
     let result=wire(&accounts,&token,&owner,"send",payload).await;
     if accounts.role_token(&owner).as_deref()!=Some(token.as_str()){return fail("账号已切换。");}
+    if result["ok"]==true && accounts.role_token(&owner).as_deref()==Some(&token){
+        crate::notifications::football_sent(window.app_handle(),&owner,&result["data"]);
+    }
     result
 }
 #[tauri::command]
 pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
     if op=="footballReply"{return desktop_football_reply(&window,payload).await;}
     let Ok((owner,token))=authorization(&window) else {return json!({"ok":false,"message":"请先登录桌宠。"});};
+    if op=="reading"{
+        let conv=payload["conversationId"].as_str().filter(|v|conversation(v));
+        *window.state::<View>().1.lock().unwrap()=conv.map(|id|(token,id.to_owned()));
+        return json!({"ok":true});
+    }
     if op=="workspaceOwner" {return json!({"ok":true,"owner":owner});}
     if op=="friendMute"{
         let Some(id)=payload["id"].as_str().filter(|id|asset_id(id))else{return json!({"ok":false,"message":"好友标识无效。"});};
@@ -426,6 +456,9 @@ pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
         }
         Some(gate)
     } else {None};
+    let batch=payload["readIds"].as_array().cloned();
+    let through=payload["id"].as_str().unwrap_or_default().to_owned();
+    let seq=payload["seq"].as_u64();
     let read_id=if op=="read"{payload["conversationId"].as_str().map(str::to_owned)}else{None};
     if op=="presence" && !window.is_visible().unwrap_or(false) {return json!({"ok":false});}
     let accounts=window.state::<Accounts>();
@@ -445,10 +478,18 @@ pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
             cache.apply_previews(&owner,&mut result["data"]);
         }
         if let Some(key)=response_key{crate::notifications::handled(window.app_handle(),&owner,&token,&key,&decision);}
-        if op=="read" {snapshot.note_read(window.app_handle(), &token, read_id.as_deref(), &result["data"]);}
+        if op=="read" {
+            if let Some(conv)=read_id.as_deref(){
+                crate::notifications::read_chat(window.app_handle(),&owner,&token,conv,&through,seq,batch.as_deref(),&result["data"]);
+            }
+            snapshot.note_read(window.app_handle(), &token, read_id.as_deref(), &result["data"]);
+        }
         if is_initial_history {cache.remember_history(&owner,history_id.as_deref(),&result["data"]);}
         if matches!(op.as_str(),"send"|"confirm"|"messageRecall") {cache.remember_live(&owner,std::slice::from_ref(&result["data"]));}
-        if op=="send"{football_sent(&window,&result["data"]);}
+        if op=="send"{
+            football_sent(&window,&result["data"]);
+            crate::notifications::football_sent(window.app_handle(),&owner,&result["data"]);
+        }
     } else if matches!(op.as_str(),"directory"|"history") && matches!(result["status"].as_u64(),Some(401|403|404)) {
         cache.forbid(&owner, if matches!(result["status"].as_u64(),Some(401)) {None} else {history_id.as_deref()});
         if op=="directory" {snapshot.retain_directory(None);}
@@ -506,6 +547,10 @@ mod tests{
         let owner = "aaaaaaaaaaaaaaaaaaaaaaaa";
         let group = "pet-group:bbbbbbbbbbbbbbbbbbbbbbbb";
         let id = "cccccccccccccccccccccccc";
+        let batch=plan("read",&json!({"readIds":[id],"conversationId":group}),owner).unwrap();
+        assert_eq!(batch.body.unwrap(),json!({"conversationId":group,"readIds":[id],"syncRead":true,"includeMentions":true}));
+        assert!(plan("read",&json!({"readIds":[]}),owner).is_none());
+        assert!(plan("read",&json!({"readIds":vec![id;31]}),owner).is_none());
         let request = plan("read", &json!({"id":id,"conversationId":group}), owner).unwrap();
         assert_eq!(request.path, "/api/pets/chat/ack");
         assert_eq!(request.body.unwrap(), json!({"conversationId":group,"readThrough":id,"syncRead":true,"includeMentions":true}));

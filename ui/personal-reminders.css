@@ -1,6 +1,6 @@
 body { margin: 0; background: transparent; }
 .pet-window { height: calc(100dvh - 10px); margin: 5px; }
-.reminder-panel { padding: var(--pet-space-3) var(--pet-space-4) var(--pet-space-4); }
+.reminder-panel { padding: var(--pet-space-4); }
 p, h2, ul { margin: 0; }
 h2 { font-size: 14px; }
 :is(#status, #editor-status):not(:empty) { margin-bottom: 8px; color: var(--pet-success); overflow-wrap: anywhere; }
@@ -50,9 +50,6 @@ h2 { font-size: 14px; }
 .reminder-panel{display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:0 16px 12px}
 #overview:not([hidden]),#editor:not([hidden]){display:flex;flex:1;min-height:0;flex-direction:column;gap:0}
 #overview [hidden],#editor [hidden]{display:none}
-.reminder-tabs{display:flex;padding:3px;margin:10px 0 6px;border-radius:10px;background:var(--pet-field,#f6f2ed)}
-.reminder-tabs button{flex:1;min-height:29px;background:transparent;border:0;border-radius:7px;color:var(--pet-muted);font:inherit;cursor:pointer}
-.reminder-tabs button[aria-pressed=true]{background:white;box-shadow:0 1px 3px #5c3b2420;color:var(--pet-text);font-weight:700}
 .reminder-scroll,.reminder-form-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 2px 4px}
 .reminder-actions{flex:none;display:flex;align-items:center;justify-content:flex-end;gap:7px;padding-top:10px;border-top:1px solid var(--pet-line)}
 #agenda-list{gap:0}
@@ -69,6 +66,8 @@ h2 { font-size: 14px; }
 
 .snooze-pref{padding:0;border:0;margin:0;min-width:0}
 .snooze-pref legend,.reminder-focus-row strong{font-size:13px;font-weight:700}
+.reminder-tabs { display:flex; margin:10px 0 6px; }
+.reminder-tabs button { flex:1; }
 .snooze-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));background:var(--pet-canvas);border-radius:9px;padding:3px;margin:5px 0}
 .snooze-tabs label{position:relative;display:grid;place-items:center;padding:6px 1px;min-height:27px;border-radius:7px;font-size:12px;cursor:pointer}
 .snooze-tabs input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}

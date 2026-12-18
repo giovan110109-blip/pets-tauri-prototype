@@ -349,5 +349,9 @@
     if(!current&&!document.hidden){paintLobby();void loadOverview()}
     const after = notices.find(matches)
     if (after || before) notify?.(after || {})
+  }, muted=>{
+    if(disposed||typeof muted!=='boolean')return
+    if(context)context.muted=muted
+    $('mute').checked=muted
   }).then(stopListening=>{if(disposed)stopListening?.();else unwire=stopListening}).catch(error=>{if(!disposed)fail(error)})
 })()

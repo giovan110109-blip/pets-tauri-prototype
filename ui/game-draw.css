@@ -1,5 +1,5 @@
 .pet-draw {
-  --draw-radius: 11px;
+  --draw-radius: var(--pet-radius-card);
   display: grid; gap: 7px; min-width: 0; color: var(--pet-text, #352923);
   -webkit-app-region: no-drag; app-region: no-drag;
 }
@@ -30,7 +30,7 @@
 .pet-draw-board-preview { width: min(100%, clamp(150px, calc((100vh - 280px) * 1.5), 390px)); justify-self: center; }
 .pet-draw-board canvas { width: 100%; height: 100%; display: block; user-select: none; }
 .pet-draw-board canvas.is-editable { cursor: crosshair; touch-action: none; }
-.pet-draw .pet-draw-button { min-height: 31px; padding: 0 8px; flex-shrink: 0; }
+.pet-draw .pet-draw-button { min-height: var(--pet-control-height); padding: 0 8px; flex-shrink: 0; }
 .pet-draw .pet-draw-button[data-tone="danger"] { min-height: var(--pet-control-height, 34px); }
 .pet-draw .pet-draw-button[aria-pressed="true"] {
   color: var(--pet-accent, #a84029); background: var(--pet-accent-soft, #fbebdf);
@@ -46,7 +46,7 @@
 }
 .pet-draw-push { margin-left: auto; }
 .pet-draw-fill, .pet-draw .pet-draw-fill { flex: 1; min-width: 0; }
-.pet-draw input.pet-draw-fill { width: 0; min-height: 31px; font-size: 12px; }
+.pet-draw input.pet-draw-fill { width: 0; min-height: var(--pet-control-height); font-size: 12px; }
 .pet-draw-progress { flex: 1; min-width: 16px; width: auto; height: 6px; accent-color: var(--pet-accent, #a84029); }
 .pet-draw-history { display: grid; gap: 4px; min-width: 0; }
 .pet-draw-guesses {
@@ -62,7 +62,7 @@
 .pet-draw-invite-clock { font-variant-numeric: tabular-nums; }
 .pet-draw-category { width: auto; margin-left: auto; max-width: 128px; }
 .pet-draw .pet-draw-button[aria-pressed="true"]:disabled { opacity: 1; border-color: var(--pet-accent); }
-.pet-draw-result { padding: 8px; color: var(--pet-accent); background: var(--pet-accent-soft); border-radius: 9px; }
+.pet-draw-result { padding: 8px; color: var(--pet-accent); background: var(--pet-accent-soft); border-radius: var(--pet-radius-control); }
 
 .pet-draw-custom,.pet-draw-hint{width:100%}.pet-draw-board:has(.preview-only){pointer-events:none}
 
@@ -77,6 +77,6 @@
 .pet-draw-series-result{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--pet-line)}
 .pet-draw-series-result > span:first-child{min-width:0;overflow-wrap:anywhere}
 .pet-draw-earned{border-radius:999px;padding:2px 7px;background:var(--pet-success-soft,#e7efe9);color:var(--pet-success);white-space:nowrap;font-size:11px;font-weight:700}
-.pet-draw .pet-draw-series .pet-button,.pet-draw-series-limit{min-height:34px}
+.pet-draw .pet-draw-series .pet-button,.pet-draw-series-limit{min-height:var(--pet-control-height)}
 .pet-draw-series-limit{width:auto;max-width:100%}
 .pet-draw-category{margin-inline-start:0;min-width:0;max-width:100%;flex:1 1 96px}

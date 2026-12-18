@@ -30,19 +30,19 @@
   <main class="chat-shell">
     <header class="pet-titlebar" data-drag data-window-titlebar data-window-controls>
       <img src="../assets/icon.png" alt="" class="pet-titlebar-icon" width="26" height="26">
-      <h1 class="pet-window-title">醒酒器</h1>
+      <h1 class="pet-window-title">桌宠聊天</h1>
       <button id="chat-layout" class="icon-button" type="button" title="切换宽屏布局" aria-label="切换宽屏布局"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4.5" width="14" height="11" rx="2"/><path d="M8 4.5v11"/></svg></button>
       <button id="close" type="button" data-pet-close aria-label="关闭聊天" title="关闭聊天"></button>
     </header>
     <aside id="chat-side" class="chat-side" aria-label="聊天导航">
-      <nav class="view-switcher" aria-label="消息导航">
+      <nav class="view-switcher" data-pet-tabs aria-label="消息导航">
         <button id="chats-open" type="button" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12v9H9l-5 3zM7 8h6"/></svg>聊天<span id="chat-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
         <button id="contacts-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="6.5" r="2.4"/><path d="M5 15v-1a5 5 0 0 1 10 0v1"/></svg>好友<span id="friend-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
         <button id="groups-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="6.5" r="2.3"/><path d="M3.5 15v-1a4.5 4.5 0 0 1 9 0v1m1-10a2.2 2.2 0 0 1 0 4.3m1 1.6a3.7 3.7 0 0 1 2 3.2v1"/></svg>群聊<span id="group-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
       </nav>
     <section id="chat-list" class="directory" aria-labelledby="directory-title">
       <div class="directory-header">
-        <div class="contacts-bar"><h2 id="directory-title">最近聊天</h2><button id="group-create" class="pill" type="button" hidden><span aria-hidden="true">＋</span> 创建群聊</button></div>
+        <div class="contacts-bar"><h2 id="directory-title">最近聊天</h2><button id="only-unread" class="pill" type="button" aria-pressed="false">未读</button><button id="group-create" class="pill" type="button" hidden><span aria-hidden="true">＋</span> 创建群聊</button></div>
         <label class="search-box"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4"/><path d="m12 12 4 4"/></svg><input id="conversation-search" type="search" autocomplete="off" aria-label="搜索会话" placeholder="搜索会话"></label>
       </div>
       <div class="pet-window-body">
@@ -92,6 +92,7 @@
     </section>
     <div id="chat-reconnect" class="chat-reconnect" role="status" hidden><div><strong>网络连接中断</strong><span>已保留输入内容</span></div><button id="chat-reconnect-now" class="pill" type="button">重连</button></div>
     <div class="chat-inlog-actions">
+      <button id="first-unread" class="pill" type="button" hidden>回到首条未读</button>
       <button id="jump-back" data-pet-back data-pet-nav-label type="button" aria-label="返回聊天原位置" title="返回聊天原位置" hidden>返回原位置</button>
       <button id="chat-new-count" class="pill" type="button" hidden></button>
     </div>

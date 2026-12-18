@@ -74,3 +74,41 @@ test('far search and unread targets use the scoped exact-message context instead
   assert.deepEqual(calls,[['page',undefined],['exact',msg,conv]])
   assert.equal(ctx.conversation.scrollTop,40);assert.equal(ctx.pendingAnchor,undefined)
 })
+
+test('unread entry requests the first unread, concrete notifications keep exact message anchors',async()=>{
+  const routes=[]
+  let emit
+  const window={__TAURI__:{core:{invoke:async(name)=>name==='initial_chat_mode'?'unread/'+conv:{ok:true,owner}},
+    event:{listen:async(_,cb)=>{emit=cb}}}}
+  vm.runInNewContext(src,{window,localStorage:{getItem:()=>null},console,performance})
+  window.pet.onChatMode((v,a)=>routes.push([v,a?.firstUnread,a?.id,a?.request]))
+  await tick()
+  for(const target of ['message/'+conv+'/'+msg,'group/'+msg,'friend/'+msg,'unread/invalid']){
+    emit({payload:target});await tick()
+  }
+  assert.deepEqual(routes,[[conv,true,undefined,undefined],[conv,undefined,msg,undefined],
+    ['groups',undefined,undefined,msg],['contacts',undefined,undefined,msg]])
+})
+
+test('reading retries transient failure, honors focus and cancels old conversation retries',async()=>{
+  const code=fs.readFileSync(path.join(__dirname,'../ui/chat.js'),'utf8')
+  const calls=[],jobs=[]
+  const row={getBoundingClientRect:()=>({top:10,bottom:45,height:35})}
+  const message={id:msg,sender:'admin',seq:9}
+  const ctx=vm.createContext({restoreConversation:null,pendingAnchor:null,firstUnreadOnOpen:false,searchBack:null,
+    mode:null,groupDialog:{},profileDialog:{},readInFlight:null,lastRead:null,selection:1,selected:{conversationId:conv},
+    document:{visibilityState:'visible',hasFocus:()=>true,querySelector:()=>null},conversation:{getBoundingClientRect:()=>({top:0,bottom:120})},
+    messages:new Map([[msg,{row,message}]]),cachedOnly:new Set(),unread:new Map(),mentionedUnread:new Set(),
+    setTimeout(fn,ms){jobs.push({fn,ms});return jobs.length},clearTimeout(){},renderList(){},compareMessages:(a,b)=>a.seq-b.seq,
+    window:{pet:{readChat:async(...args)=>{calls.push(args);return calls.length===2?
+      {ok:true,data:{unread:true,unreadCount:2,ordinaryUnreadCount:0}}:{ok:false,status:503}}}}})
+  vm.runInContext(code.slice(code.indexOf('const visibleReads ='),code.indexOf('function scheduleMarkRead()')),ctx)
+  ctx.document.visibilityState='hidden';await ctx.markRead();assert.equal(calls.length,0)
+  ctx.document.visibilityState='visible';await ctx.markRead();assert.equal(jobs[0].ms,1000)
+  jobs.shift().fn();await tick()
+  assert.equal(ctx.unread.get(conv),0)
+  assert.deepEqual(calls,[[msg,conv,9],[msg,conv,9]])
+  ctx.lastRead=null;await ctx.markRead()
+  ctx.selection++;jobs.shift().fn();await tick()
+  assert.equal(calls.length,3)
+})

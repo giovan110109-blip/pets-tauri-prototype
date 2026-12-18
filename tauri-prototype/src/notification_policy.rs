@@ -3,13 +3,13 @@ use chrono::{Local,TimeZone,Timelike};
 use serde::{Serialize,Deserialize};
 use std::sync::atomic::{AtomicU8,AtomicI64,Ordering};
 use tauri::AppHandle;
-#[derive(Clone,Serialize,Deserialize)]
+#[derive(Clone,PartialEq,Serialize,Deserialize)]
 #[serde(default,rename_all="camelCase")]
 pub struct Policy{pub scheduled:bool,pub start:u16,pub end:u16,pub fullscreen:bool,pub meeting:bool,pub presentation:bool,pub important:bool,pub local:bool,pub desktop:DesktopTypes}
 impl Default for Policy{fn default()->Self{Self{scheduled:false,start:1320,end:480,fullscreen:false,meeting:false,presentation:false,important:false,local:true,desktop:DesktopTypes::default()}}}
 #[derive(Clone,Copy)]
 pub(crate) enum DesktopNotice{Private,Group,GameTurn,GameResult}
-#[derive(Clone,Copy,Serialize,Deserialize)]
+#[derive(Clone,Copy,PartialEq,Serialize,Deserialize)]
 #[serde(default,rename_all="camelCase")]
 pub(crate) struct DesktopTypes{private:bool,group:bool,game_turn:bool,game_result:bool}
 impl Default for DesktopTypes{

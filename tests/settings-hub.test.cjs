@@ -104,10 +104,11 @@ test('confirmation never leaks its cleanup request to a new account or a differe
  assert.equal(f.confirmations[1].options.signal.aborted,true);f.confirmations[1].resolve(true);await attempt;
  assert.equal(f.calls.filter(x=>x.action==='clear-avatars').length,0);
 });
-test('native settings and update windows let a single shared 19px shell determine the outline',()=>{
+test('settings and update windows use shared native chrome and retain the frameless fallback',()=>{
  const settings=file('tauri-prototype/src/settings_hub.rs'), updates=file('tauri-prototype/src/updates.rs');
- for(const [native, label] of [[settings,'醒酒器 · 设置'],[updates,'醒酒器桌宠更新']]){
+ for(const [native, label] of [[settings,'醒酒器 · 设置'],[updates,'醒酒器 · 桌宠更新']]){
   const row=native.split('\n').find(line=>line.includes('.title("'+label+'")'));
+  assert.match(native,/crate::placement::build_business_window/);
   assert.ok(row);for(const nativeStyle of ['.decorations(false)','.transparent(true)','.shadow(false)'])assert.ok(row.includes(nativeStyle));
  }
  for(const page of ['settings-hub','update-prompt']){

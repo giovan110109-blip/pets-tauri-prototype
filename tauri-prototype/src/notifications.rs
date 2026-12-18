@@ -12,7 +12,7 @@ fn stamp(v:&Value)->Option<i64>{chrono::DateTime::parse_from_rfc3339(v.as_str()?
 fn text(v:&Value,fallback:&str)->String{v.as_str().map(str::trim).filter(|s|!s.is_empty())
     .unwrap_or(fallback).chars().filter(|c|!c.is_control()).take(60).collect()}
 fn peer(v:&Value)->String{text(v.get("nickname").filter(|n|n.as_str().is_some_and(|s|!s.is_empty())).unwrap_or(&v["username"]),"桌宠好友")}
-#[derive(Clone,Serialize,Deserialize)]
+#[derive(Clone,Serialize,Deserialize,PartialEq)]
 #[serde(rename_all="camelCase")]
 struct Item{
     key:String,category:String,title:String,detail:String,at:i64,read:bool,status:String,
@@ -24,11 +24,16 @@ impl Item{
         Self{key,category:category.into(),title,detail,at,read:false,status:"notice".into(),expires:None,target}
     }
     fn pending(mut self,expires:Option<i64>)->Self{self.status="pending".into();self.expires=expires;self}
+    fn conversation(&self)->Option<&str>{
+        self.target["mode"].as_str()?.strip_prefix("message/")?.rsplit_once('/').map(|(conv,_)|conv)
+    }
+    fn unread(&self,t:i64)->bool{!self.read && (self.status=="notice" || self.current(t))}
+    fn finish(&mut self,status:&str){self.status=status.into();self.read=true;}
     fn current(&self,t:i64)->bool{self.status=="pending"&&self.expires.is_none_or(|end|end>t)}
 }
-#[derive(Clone,Default,Serialize,Deserialize)]
+#[derive(Clone,Default,PartialEq,Serialize,Deserialize)]
 #[serde(default,rename_all="camelCase")]
-struct Saved{ items:VecDeque<Item>, game_muted:bool, quiet_until:i64, quiet_targets:BTreeSet<String>, quiet_friends:BTreeSet<String>, policy:Policy, suppressed:u32, consumed_games:BTreeMap<String,u64> }
+struct Saved{ suppressed_keys:BTreeSet<String>,items:VecDeque<Item>, game_muted:bool, quiet_until:i64, quiet_targets:BTreeSet<String>, quiet_friends:BTreeSet<String>, policy:Policy, suppressed:u32, consumed_games:BTreeMap<String,u64> }
 impl Saved{
     fn record(&mut self,item:Item){self.record_with_popup(item,None);}
     fn record_with_popup(&mut self,item:Item,popup:Option<bool>){
@@ -36,14 +41,20 @@ impl Saved{
         let t=now();
         if self.silent(t) && item.at>=t-120_000 && !item.key.starts_with("summary/") &&
             !popup.unwrap_or(item.category=="reminders" && if item.key.starts_with("reminder/"){self.policy.local}else{self.policy.important}) {
-            self.suppressed=self.suppressed.saturating_add(1);
+            self.suppressed_keys.insert(item.key.clone());
+            self.suppressed=self.suppressed_keys.len() as u32;
         }
         self.items.push_front(item);
         if self.items.len()>MAX{
             // Keep the single active/deferred update so repeat detections cannot re-notify it.
-            let idx=self.items.iter().rposition(|x|x.category!="updates"&&!x.current(now()))
+            let mut conversations=BTreeSet::new();
+            let duplicate=self.items.iter().position(|i|i.category=="messages" &&
+                i.conversation().is_some_and(|conv|!conversations.insert(conv)));
+            let idx=duplicate.or_else(||self.items.iter().rposition(|x|x.category!="updates"&&!x.current(t)))
                 .or_else(||self.items.iter().rposition(|x|x.category!="updates"));
-            if let Some(idx)=idx{self.items.remove(idx);}
+            if let Some(idx)=idx{
+                if let Some(old)=self.items.remove(idx){self.suppressed_keys.remove(&old.key);}
+            }
         }
     }
     fn prune_installed(&mut self,installed:&str) {
@@ -74,7 +85,7 @@ impl Saved{
         let keys=incoming.iter().map(|item|item.key.clone()).collect::<BTreeSet<_>>();
         for item in &mut self.items{
             if item.key.starts_with(prefix)&&item.status=="pending"&&!keys.contains(&item.key){
-                item.status=if item.expires.is_some_and(|end|end<=t){"expired"}else{"handled"}.into();
+                item.finish(if item.expires.is_some_and(|end|end<=t){"expired"}else{"handled"});
             }
         }
         for item in incoming{self.record(item);}
@@ -82,14 +93,30 @@ impl Saved{
     fn silent(&self,t:i64)->bool{self.quiet_until>t || self.policy.active(t,policy::scene())}
     fn finish_summary(&mut self,t:i64)->Option<String>{
         if self.suppressed==0 || self.silent(t){return None;}
-        let n=std::mem::take(&mut self.suppressed);
-        let msg=format!("静默期间有 {n} 条新通知，可在通知中心查看。");
+        self.suppressed=0;
+        let keys=std::mem::take(&mut self.suppressed_keys);
+        let mut chats=BTreeSet::new();
+        let mut actions=0;
+        let mut other=0;
+        for item in self.items.iter().filter(|i|keys.contains(&i.key)){
+            if item.current(t){actions+=1;}
+            else if item.unread(t){
+                if let Some(conv)=item.conversation().filter(|_|item.category=="messages"){chats.insert(conv);}
+                else{other+=1;}
+            }
+        }
+        let mut parts=Vec::new();
+        if !chats.is_empty(){parts.push(format!("{} 个未读会话",chats.len()));}
+        if actions>0{parts.push(format!("{actions} 个待办"));}
+        if other>0{parts.push(format!("{other} 条通知"));}
+        if parts.is_empty(){return None;}
+        let msg=format!("静默期间还有{}。",parts.join("、"));
         self.record(Item::new(format!("summary/{t}"),"summary","免打扰已结束".into(),msg.clone(),t,Value::Null));
         Some(msg)
     }
     fn counts(&self,t:i64)->(usize,usize){
         let (other,games)=self.pending_actions(t);
-        (self.items.iter().filter(|x|!x.read).count(),other+games.len())
+        (self.items.iter().filter(|x|x.unread(t)).count(),other+games.len())
     }
     fn reconcile_local(&mut self,shown:&BTreeSet<String>)->bool{
         let mut changed=false;
@@ -109,9 +136,36 @@ impl Saved{
         let mut changed=false;
         for row in &mut self.items{
             if row.key.rsplit_once('/').is_some_and(|(prefix,v)|prefix==key&&v.parse::<u64>().is_ok_and(|v|v<=version))
-                && row.status=="pending"{row.status="handled".into();changed=true;}
+                && row.status=="pending"{row.finish("handled");changed=true;}
         }
         changed
+    }
+    fn mark_notifications(&mut self,filter:&str){
+        for item in &mut self.items{
+            if matches!(filter,"all"|"unread") || filter==item.category ||
+                (filter=="system"&&matches!(item.category.as_str(),"summary"|"updates")){
+                item.read=true;
+            }
+        }
+    }
+    fn read_through(&mut self,conv:&str,id:&str,seq:Option<u64>,all:bool)->BTreeSet<String>{
+        let mut cleared=BTreeSet::new();
+        for item in self.items.iter_mut().filter(|i|i.conversation()==Some(conv)&&i.category!="games"){
+            let Some(mid)=item.key.strip_prefix("message/") else{continue};
+            let covered=if chat::group_id(conv).is_some(){
+                item.target["seq"].as_u64().zip(seq).is_some_and(|(a,b)|a<=b)
+            }else{mid<=id};
+            if all||mid==id||covered{
+                item.read=true;
+                cleared.insert(mid.to_owned());
+            }
+        }
+        cleared
+    }
+    fn retire_ball(&mut self,conv:&str,id:&str){
+        for i in self.items.iter_mut().filter(|i|i.conversation()==Some(conv)&&i.target["interaction"]=="football"){
+            if i.key.strip_prefix("message/").is_some_and(|old|old<id){i.finish("handled");}
+        }
     }
     fn pending_actions(&self,t:i64)->(usize,BTreeSet<String>){
         let mut other=0;
@@ -125,7 +179,7 @@ impl Saved{
     }
     fn desktop_rows(&self,t:i64)->BTreeMap<String,&Item>{
         let mut rows=BTreeMap::new();
-        for row in self.items.iter().filter(|row|(!row.key.starts_with("message/"))&&(row.current(t) || (!row.read && row.status=="notice"))){
+        for row in self.items.iter().filter(|row|row.current(t) || (!row.key.starts_with("message/") && !row.read && row.status=="notice")){
             let key=if row.key.starts_with("game/"){row.key.rsplit_once('/').map(|(key,_)|key).unwrap_or(&row.key)}else{&row.key};
             rows.entry(key.to_owned()).or_insert(row);
         }
@@ -134,7 +188,7 @@ impl Saved{
     fn desktop_counts(&self,t:i64)->Value{
         let (other,games)=self.pending_actions(t);
         let rows=self.desktop_rows(t);
-        json!({"ok":true,"unread":self.items.iter().filter(|x|!x.read).count(),
+        json!({"ok":true,"unread":self.items.iter().filter(|x|x.unread(t)).count(),
             "pending":other+games.len(),"pendingOther":other,"pendingGameKeys":games,
             "reminderCount":rows.len(),"soleReminder":(rows.len()==1).then(||rows.values().next().unwrap().key.as_str())})
     }
@@ -149,9 +203,12 @@ pub struct Center{
     compose:Mutex<Option<(String,String,u64)>>,
     open_page:Mutex<Option<(u64,&'static str)>>,
     compose_serial:std::sync::atomic::AtomicU64,
+    photo_refresh:tokio::sync::Mutex<()>,
+    last_counts:Mutex<Option<Value>>,
+    revision:std::sync::atomic::AtomicU64,
 }
 impl Center{
-    pub fn new(root:Option<PathBuf>)->Self{Self{root,memory:Mutex::default(),respond:tokio::sync::Mutex::new(()),refresh:tokio::sync::Mutex::new(()),compose:Mutex::default(),open_page:Mutex::default(),compose_serial:Default::default()}}
+    pub fn new(root:Option<PathBuf>)->Self{Self{root,revision:Default::default(),last_counts:Default::default(),photo_refresh:Default::default(),memory:Mutex::default(),respond:tokio::sync::Mutex::new(()),refresh:tokio::sync::Mutex::new(()),compose:Mutex::default(),open_page:Mutex::default(),compose_serial:Default::default()}}
     fn path(&self,owner:&str)->Option<PathBuf>{if !asset_id(owner){return None;}Some(self.root.as_ref()?.join(format!("{owner}.json")))}
     fn change<T>(&self,owner:&str,save:bool,run:impl FnOnce(&mut Saved)->T)->Result<T,String>{
         let mut memory=self.memory.lock().map_err(|_|"通知记录暂不可用")?;
@@ -162,8 +219,8 @@ impl Center{
         if !save{return Ok(run(state));}
         let mut candidate=state.clone();
         let result=run(&mut candidate);
+        if *state==candidate{return Ok(result);}
         let data=serde_json::to_vec(&candidate).map_err(|_|"无法保存通知")?;
-        if serde_json::to_vec(state).ok().as_ref()==Some(&data){return Ok(result);}
         if let Some(path)=self.path(owner){
             let dir=path.parent().ok_or("无效的通知目录")?;
             let err=|_|"无法保存本机通知记录";
@@ -174,6 +231,7 @@ impl Center{
             f.persist(path).map_err(|_|"无法替换本机通知记录")?;
         }
         *state=candidate;
+        self.revision.fetch_add(1,std::sync::atomic::Ordering::Relaxed);
         Ok(result)
     }
 }
@@ -189,8 +247,31 @@ pub(crate) fn release_checked(app:&AppHandle,owner:&str,token:&str,version:Optio
     if !current(app,owner,token){return;}
     if app.state::<Center>().change(owner,true,|s|s.release_checked(env!("CARGO_PKG_VERSION"),version,now())).unwrap_or(false){changed(app);}
 }
-fn unread_chat_count(app:&AppHandle,token:&str)->usize{
-    app.state::<crate::chat_sync::Snapshot>().unread_summary(token).0
+fn omit_action_duplicates(chats:&mut Vec<Value>,saved:&Saved,t:i64){
+    // Only subtract unread message IDs that also have a live action in this conversation.
+    let actions=saved.items.iter().filter(|i|i.current(t)&&i.category=="interactions")
+        .filter_map(|i|Some((i.conversation()?,i.key.strip_prefix("message/")?))).collect::<BTreeSet<_>>();
+    chats.retain_mut(|row|{
+        let Some(conv)=row["conversation"].as_str() else{return true};
+        let Some(count)=row["count"].as_u64() else{return true};
+        let mut ids=row["interactionIds"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).collect::<BTreeSet<_>>();
+        if let Some(latest)=row["latestId"].as_str(){ids.insert(latest);}
+        let overlap=ids.iter().filter(|id|actions.contains(&(conv,**id))).count() as u64;
+        row.as_object_mut().unwrap().remove("interactionIds");
+        if overlap>0 && overlap<=count {
+            row["count"]=json!(count-overlap);
+            return count>overlap;
+        }
+        true
+    });
+}
+fn desktop_chats(app:&AppHandle,owner:&str,token:&str)->Vec<Value>{
+    let mut chats=app.state::<crate::chat_sync::Snapshot>().desk_unread(token);
+    if !chats.is_empty(){
+        let _=app.state::<Center>().change(owner,false,|s|omit_action_duplicates(&mut chats,s,now()));
+    }
+    chats
 }
 fn open_unread_chat(app:&AppHandle,token:&str)->tauri::Result<()>{
     let target=app.state::<crate::chat_sync::Snapshot>().unread_target(token);
@@ -198,18 +279,26 @@ fn open_unread_chat(app:&AppHandle,token:&str)->tauri::Result<()>{
 }
 fn desktop_payload(app:&AppHandle,owner:&str,token:&str)->Value{
     let mut counts=app.state::<Center>().change(owner,false,|s|s.desktop_counts(now())).unwrap_or_else(|_|Saved::default().desktop_counts(now()));
-    let (chats,exact)=app.state::<crate::chat_sync::Snapshot>().unread_summary(token);
+    let (_,exact)=app.state::<crate::chat_sync::Snapshot>().unread_summary(token);
+    let chats=desktop_chats(app,owner,token).len();
     counts["unreadChats"]=json!(chats);counts["unreadChatsExact"]=json!(exact);
     counts
 }
 pub fn changed(app:&AppHandle){
     let counts=auth(app).map(|(id,token)|desktop_payload(app,&id,&token))
         .unwrap_or_else(||Saved::default().desktop_counts(now()));
-    if let Some(w)=app.get_webview_window("pet"){let _=w.emit("prototype-desk-count",counts);}
+    let center=app.state::<Center>();
+    let mut last=center.last_counts.lock().unwrap();
+    if last.as_ref()!=Some(&counts){
+        if let Some(w)=app.get_webview_window("pet"){let _=w.emit("prototype-desk-count",&counts);}
+        *last=Some(counts);
+    }
+    drop(last);
     if let Some(w)=app.get_webview_window("desk-panel"){let _=w.emit("desk-center-changed",());}
 }
 pub fn close(app:&AppHandle){
     let center=app.state::<Center>();
+    *center.last_counts.lock().unwrap()=None;
     if let Ok(mut intent)=center.compose.lock(){*intent=None;}
     if let Ok(mut intent)=center.open_page.lock(){*intent=None;}
     if let Some(w)=app.get_webview_window("desk-panel"){let _=w.destroy();}
@@ -254,18 +343,100 @@ pub fn handled(app:&AppHandle,owner:&str,token:&str,key:&str,decision:&str){
     app.state::<crate::chat_sync::Snapshot>().invalidate_directory(token,key);
     changed(app);
 }
+pub(crate) fn viewed_game(app:&AppHandle,owner:&str,token:&str,kind:&str,id:&str,version:u64){
+    if !current(app,owner,token){return;}
+    let key=format!("game/{kind}/{id}/{version}");
+    if app.state::<Center>().change(owner,true,|s|{
+        let Some(item)=s.items.iter_mut().find(|i|i.key==key && !i.read && i.current(now())) else{return false};
+        item.read=true;
+        true
+    }).unwrap_or(false){changed(app);}
+}
 pub(crate) fn consume_game(app:&AppHandle,owner:&str,token:&str,kind:&str,id:&str,version:u64){
     if !current(app,owner,token){return;}
     let key=format!("game/{kind}/{id}");
     if app.state::<Center>().change(owner,true,|s|s.consume_game(&key,version)).unwrap_or(false){changed(app);}
 }
-pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value]){
+pub fn read_chat(app:&AppHandle,owner:&str,token:&str,conv:&str,id:&str,seq:Option<u64>,batch:Option<&[Value]>,data:&Value){
+    let all=data["ordinaryUnreadCount"]==0 || data["unread"]==false;
+    let ids=app.state::<Center>().change(owner,true,|s|{
+        if let Some(batch)=batch {
+            let exact=batch.iter().filter_map(Value::as_str).map(str::to_owned).collect::<BTreeSet<_>>();
+            for item in &mut s.items {
+                if item.conversation()==Some(conv) && item.key.strip_prefix("message/").is_some_and(|mid|exact.contains(mid)){
+                    item.read=true;
+                }
+            }
+            exact
+        } else {s.read_through(conv,id,seq,all)}
+    }).unwrap_or_default();
+    crate::bubble::prune(app,token,|kind,c,mid,_|kind=="message" && c==Some(conv) && ((batch.is_none() && (all||mid==id))||ids.contains(mid)));
+}
+pub fn football_sent(app:&AppHandle,owner:&str,row:&Value){
+    if row["interaction"]!="football"{return;}
+    if let (Some(conv),Some(id))=(row["conversationId"].as_str(),row["id"].as_str()){
+        let _=app.state::<Center>().change(owner,true,|s|s.retire_ball(conv,id));
+        changed(app);
+    }
+}
+// A chat projection only identifies a photo. Ask the social API before exposing an action.
+pub(crate) fn refresh_photos(app:&AppHandle,owner:&str,token:&str){
+    let (app,owner,token)=(app.clone(),owner.to_owned(),token.to_owned());
+    tauri::async_runtime::spawn(async move{
+        let center=app.state::<Center>();
+        let _guard=center.photo_refresh.lock().await;
+        if !current(&app,&owner,&token){return;}
+        let targets=center.change(&owner,false,|s|{
+            s.items.iter().filter(|i|i.target["interaction"]=="photo" && matches!(i.status.as_str(),"pending"|"notice"))
+                .filter_map(|i|Some((i.conversation()?.to_owned(),i.key.strip_prefix("message/")?.to_owned())))
+                .collect::<Vec<_>>()
+        }).unwrap_or_default();
+        let accounts=app.state::<Accounts>();
+        for (conv,id) in targets{
+            if !current(&app,&owner,&token){break;}
+            if !chat::football_conversation(&conv)||!asset_id(&id){continue;}
+            if let Ok(photo)=crate::social::record(&accounts,&token,&conv,&id).await{
+                if !current(&app,&owner,&token){break;}
+                photo_state(&app,&owner,&conv,&photo);
+            }
+        }
+    });
+}
+pub(crate) fn photo_state(app:&AppHandle,owner:&str,conv:&str,photo:&Value){
+    if photo["type"]!="photo"||photo["mine"]!=false||photo["conversationId"]!=conv{return;}
+    let Some(id)=photo["id"].as_str().filter(|id|asset_id(id)) else{return;};
+    let key=format!("message/{id}");
+    let center=app.state::<Center>();
+    let revision=center.revision.load(std::sync::atomic::Ordering::Relaxed);
+    let _=center.change(owner,true,|s|{
+        if let Some(i)=s.items.iter_mut().find(|i|i.key==key&&i.conversation()==Some(conv)&&matches!(i.status.as_str(),"notice"|"pending")){
+            i.expires=stamp(&photo["expiresAt"]);
+            if photo["status"]=="pending"{
+                i.status="pending".into();
+                i.detail="邀请你一起合照".into();
+            }else{
+                i.finish(if photo["status"]=="expired"{"expired"}else{"handled"});
+                i.detail="合照邀请已结束".into();
+            }
+        }
+    });
+    if revision!=center.revision.load(std::sync::atomic::Ordering::Relaxed){changed(app);}
+}
+fn read_conversations(data:&Value)->BTreeSet<&str>{
+    data["conversations"].as_array().into_iter().flatten()
+        .filter(|r|r["ordinaryUnreadCount"]==0 || r["unread"]==false)
+        .filter_map(|r|r["conversationId"].as_str()).collect()
+}
+pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value],summary_changed:bool){
     if !current(app,owner,token){return;}
     let t=now();
-    let _=app.state::<Center>().change(owner,true,|state|{
+    let center=app.state::<Center>();
+    let revision=center.revision.load(std::sync::atomic::Ordering::Relaxed);
+    let read=read_conversations(data);
+    let _=center.change(owner,true,|state|{
         if let Some(ids)=data["incomingRequests"].as_array(){
             for item in &mut state.items{
-                if item.key.starts_with("friend/")&&item.status=="pending"&&!ids.contains(&item.target["id"]){item.status="handled".into();}
+                if item.key.starts_with("friend/")&&item.status=="pending"&&!ids.contains(&item.target["id"]){item.finish("handled");}
             }
         }
         if let Some(games)=data["gameNotices"].as_array(){
@@ -292,11 +463,27 @@ pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value]){
                     "games",game.into(),label.into(),at,n).pending(expires)
             }).collect(),t);
         }
+        for row in rows{
+            let Some(id)=row["id"].as_str().filter(|id|asset_id(id)) else{continue;};
+            let Some(conv)=row["conversationId"].as_str().filter(|id|chat::conversation(id))else{continue;};
+            if row["recalledAt"].is_string(){
+                if let Some(i)=state.items.iter_mut().find(|i|i.key==format!("message/{id}")&&i.conversation()==Some(conv)){
+                    i.finish("recalled");
+                    i.detail="对方撤回了一条消息".into();
+                    i.target["canReply"]=json!(false);
+                }
+            }else if row["interaction"]=="football"{state.retire_ball(conv,id);}
+        }
         for row in rows.iter().filter(|row|row["sender"]=="admin"&&row["recalledAt"].is_null()){
             let Some(id)=row["id"].as_str().filter(|id|asset_id(id)) else{continue;};
             let Some(conv)=row["conversationId"].as_str().filter(|id|chat::conversation(id))else{continue;};
             let profile=if chat::group_id(conv).is_some(){"群消息"}else{"好友"};
-            let (category,detail)=if row["gameResult"]==true{("games","对局已结算")}
+            let (category,detail)=if row["social"]=="photo"{("interactions","发来合照记录")}
+                else if row["social"]=="visit"{("interactions","来串门送了一朵花")}
+                else if row["interaction"]=="football"{("interactions","传给你一个足球")}
+                else if row["interaction"]=="knock"{("interactions","敲了敲你的桌宠")}
+                else if row["kind"]=="heart"{("interactions","送给你一颗爱心")}
+                else if row["gameResult"]==true{("games","对局已结算")}
                 else if row["gameNotice"]==true{("games","对局有新进展")}
                 else if row["kind"]=="reminder"{("reminders","发来提醒")}
                 else if !row["social"].is_null()||row["interaction"]=="football"{("interactions","发来互动")}
@@ -312,11 +499,28 @@ pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value]){
             }else{text(&row["senderName"],profile)};
             // General private/group message bodies are deliberately never stored here.
             let detail=if row["gameResult"]==true{text(&row["text"],detail)}else{detail.into()};
-            state.record(Item::new(format!("message/{id}"),category,title,
-                detail,stamp(&row["createdAt"]).unwrap_or(t),json!({"mode":format!("message/{conv}/{id}"),"canReply":category=="messages"&&row["kind"]=="text"&&row["interaction"].is_null()&&(chat::group_id(conv).is_none()||row["mentionIds"].as_array().is_some_and(|a|a.iter().any(|v|v==owner)))})));
+            let mut item=Item::new(format!("message/{id}"),category,title,
+                detail,stamp(&row["createdAt"]).unwrap_or(t),json!({"seq":row["seq"].as_u64(),"interaction":row["interaction"].as_str().or_else(||row["social"].as_str()),"mode":format!("message/{conv}/{id}"),"canReply":category=="messages"&&row["kind"]=="text"&&row["interaction"].is_null()&&(chat::group_id(conv).is_none()||row["mentionIds"].as_array().is_some_and(|a|a.iter().any(|v|v==owner)))}));
+            if row["interaction"]=="football"{
+                let latest=!state.items.iter().any(|i|i.target["interaction"]=="football"&&i.conversation()==Some(conv)
+                    && i.key.strip_prefix("message/").is_some_and(|known|known>id))
+                    && rows.iter().all(|other|other["conversationId"]!=conv||other["interaction"]!="football"||other["id"].as_str()<=Some(id));
+                if latest&&row["footballReplied"]!=true{item=item.pending(None);}
+                else{item.finish("handled");}
+            }
+            state.record(item);
+        }
+        for i in &mut state.items{
+            if i.category!="games" && i.conversation().is_some_and(|c|read.contains(c)){i.read=true;}
         }
     });
-    changed(app);
+    crate::bubble::prune(app,token,|kind,conv,id,_|{
+        rows.iter().any(|r|r["recalledAt"].is_string()&&r["id"]==id)
+            || (kind=="message"&&conv.is_some_and(|c|read.contains(c)))
+    });
+    if summary_changed||!rows.is_empty()||revision!=center.revision.load(std::sync::atomic::Ordering::Relaxed){
+        changed(app);
+    }
 }
 pub fn reminder(app:&AppHandle,owner:&str,id:&str,title:&str,popup:bool){
     let key=format!("reminder/{id}");
@@ -335,11 +539,40 @@ pub(crate) fn reconcile_reminders(app:&AppHandle,owner:&str,token:&str){
     let updated=app.state::<Center>().change(owner,true,|s|s.reconcile_local(&shown)).unwrap_or(false);
     if updated{changed(app);}
 }
+fn apply_silence(app:&AppHandle,owner:&str,token:&str){
+    let policy=app.state::<Center>().change(owner,false,|s|{
+        (s.silent(now()),s.policy.important,s.policy.local,s.game_muted,s.quiet_targets.clone(),s.quiet_friends.clone())
+    });
+    let Ok((quiet,important,local,games,targets,friends))=policy else{return;};
+    if !quiet&&!games&&targets.is_empty()&&friends.is_empty(){return;}
+    crate::bubble::prune(app,token,|kind,conv,_,game|{
+        if quiet{
+            return match kind{
+                "scheduled"|"daily"=>!local,
+                "friend"=>conv.is_none()||!important,
+                _=>true,
+            };
+        }
+        let peer=conv.and_then(|id|id.strip_prefix("pet-friends:")).and_then(|s|s.split(':').find(|v|*v!=owner));
+        if peer.is_some_and(|p|friends.contains(p)){return true;}
+        if kind!="game"{return false;}
+        let recipient=game.and_then(|g|g["peerId"].as_str().or_else(||g["groupId"].as_str()))
+            .or(peer).or(conv);
+        games||recipient.is_some_and(|id|targets.contains(id)||friends.contains(id))
+    });
+}
 pub fn pulse(app:&AppHandle,owner:&str,token:&str){
     if !current(app,owner,token){return;}
     let center=app.state::<Center>();let t=now();
     let (sample,finish)=center.change(owner,false,|s|(s.policy.fullscreen||s.policy.presentation,s.suppressed>0&&!s.silent(t))).unwrap_or_default();
     if sample{policy::poll(app);}
+    apply_silence(app,owner,token);
+    let expired=center.change(owner,false,|s|s.items.iter().any(|i|i.status=="pending"&&!i.current(t))).unwrap_or(false);
+    if expired && center.change(owner,true,|s|{
+        for item in &mut s.items{
+            if item.status=="pending"&&!item.current(t){item.finish("expired");}
+        }
+    }).is_ok(){changed(app);}
     if finish {
         if let Ok(Some(msg))=center.change(owner,true,|s|s.finish_summary(t)){
             if current(app,owner,token){crate::bubble::summary(app,token,&msg);changed(app);}
@@ -372,13 +605,17 @@ pub fn games_muted(app:&AppHandle)->bool{
 }
 pub(crate) fn friend_mute(app:&AppHandle,owner:&str,id:&str,value:Option<bool>)->Result<bool,String>{
     if !asset_id(id){return Err("好友标识无效。".into());}
-    app.state::<Center>().change(owner,value.is_some(),|s|{
+    let result=app.state::<Center>().change(owner,value.is_some(),|s|{
         if let Some(muted)=value {
             if muted&&s.quiet_friends.len()<240{s.quiet_friends.insert(id.into());}
             if !muted{s.quiet_friends.remove(id);}
         }
         s.quiet_friends.contains(id)
-    })
+    });
+    if value==Some(true){
+        if let Some(token)=app.state::<Accounts>().role_token(owner){apply_silence(app,owner,&token);}
+    }
+    result
 }
 pub fn friend_muted(app:&AppHandle,row:&Value)->bool{
     if row["conversationId"].as_str().is_some_and(|id|chat::group_id(id).is_some()){return false;}
@@ -393,7 +630,10 @@ pub fn game_muted_for(app:&AppHandle,target:&Value)->bool{
     }).ok()).unwrap_or(false)
 }
 pub fn save_game_mute(app:&AppHandle,owner:&str,value:bool)->Result<(),String>{
-    app.state::<Center>().change(owner,true,|s|s.game_muted=value)?;changed(app);Ok(())
+    app.state::<Center>().change(owner,true,|s|s.game_muted=value)?;
+    if let Some(token)=app.state::<Accounts>().role_token(owner){apply_silence(app,owner,&token);}
+    if let Some(w)=app.get_webview_window("games"){let _=w.emit("game-muted",value);}
+    changed(app);Ok(())
 }
 const DESK_WIDTH:f64=360.;
 fn desk_max_height(page:&str)->Option<f64>{
@@ -403,23 +643,13 @@ fn desk_dimensions(page:&str, height:f64, usable:(f64,f64))->Option<(f64,f64)>{
     if !height.is_finite(){return None;}
     Some((DESK_WIDTH.min(usable.0),height.ceil().clamp(136.,desk_max_height(page)?).min(usable.1)))
 }
-fn fit_desk(window:&WebviewWindow,page:&str,height:f64)->tauri::Result<bool>{
+fn fit_desk(window:&WebviewWindow,page:&str,height:f64,entering:bool)->tauri::Result<bool>{
     if desk_max_height(page).is_none()||!height.is_finite(){return Ok(false);}
     let compact=matches!(page,"quick"|"attention");
-    if window.is_fullscreen()?{
-        if compact{window.set_fullscreen(false)?;return Ok(false);}
-        return Ok(true);
-    }
-    if window.is_maximized()?{
-        if compact{
-            // Let the native restore animation finish before applying the compact measurement.
-            window.unmaximize()?;
-            return Ok(false);
-        }
-        return Ok(true);
-    }
     #[cfg(any(target_os="macos",target_os="windows"))]
     crate::placement::desk_titlebar(window,page)?;
+    // A content refresh must never take the user out of fullscreen or zoom.
+    if window.is_fullscreen()? || window.is_maximized()? { return Ok(true); }
     #[cfg(not(any(target_os="macos",target_os="windows")))]
     if compact&&window.is_resizable()?{window.set_resizable(false)?;}
     let scale=window.scale_factor()?;
@@ -430,7 +660,17 @@ fn fit_desk(window:&WebviewWindow,page:&str,height:f64)->tauri::Result<bool>{
     let frame=(outer.width.saturating_sub(measured.width),outer.height.saturating_sub(measured.height));
     let usable=area.map(|a|(f64::from(a.size.width.saturating_sub(frame.0))/scale,
         f64::from(a.size.height.saturating_sub(frame.1))/scale)).unwrap_or((DESK_WIDTH,480.));
-    let Some((w,h))=desk_dimensions(page,height,usable)else{return Ok(false);};
+    let Some((mut w,mut h))=desk_dimensions(page,height,usable)else{return Ok(false);};
+    if compact && !entering {
+        w = (f64::from(measured.width) / scale).min(usable.0);
+    }
+    if !compact{
+        let (width,height)=if entering{
+            window.state::<crate::desktop_appearance::Appearance>().layout_size(page).unwrap_or((DESK_WIDTH,480.))
+        }else{(f64::from(measured.width)/scale,f64::from(measured.height)/scale)};
+        w=width.max(330.).min(usable.0);
+        h=height.max(300.).min(usable.1);
+    }
     let (pw,ph)=((w*scale).round() as u32,(h*scale).round() as u32);
     if measured.width!=pw||measured.height!=ph{window.set_size(LogicalSize::new(w,h))?;}
     if let Some(work)=area{
@@ -443,7 +683,7 @@ fn fit_desk(window:&WebviewWindow,page:&str,height:f64)->tauri::Result<bool>{
     Ok(true)
 }
 pub fn open(app:&AppHandle)->tauri::Result<()>{open_page(app,"quick")}
-fn open_page(app:&AppHandle,page:&'static str)->tauri::Result<()>{
+pub(crate) fn open_page(app:&AppHandle,page:&'static str)->tauri::Result<()>{
     if auth(app).is_none(){return crate::account_windows::open_account(app,None);}
     let center=app.state::<Center>();
     let rev=center.compose_serial.fetch_add(1,std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
@@ -453,7 +693,7 @@ fn show_page(app:&AppHandle,center:&Center,page:&'static str,rev:u64)->tauri::Re
     if let Ok(mut pending)=center.open_page.lock(){if pending.as_ref().is_none_or(|(old,_)|rev>=*old){*pending=Some((rev,page));}}
     let w=if let Some(w)=app.get_webview_window("desk-panel"){w}else{
         crate::placement::build_business_window(WebviewWindowBuilder::new(app,"desk-panel",WebviewUrl::App("ui/desk-panel.html".into()))
-            .title("醒酒器 · 桌面快捷").inner_size(DESK_WIDTH,if page=="quick"{148.}else{264.}).resizable(false)
+            .title("醒酒器 · 快捷面板").inner_size(DESK_WIDTH,if page=="quick"{148.}else{264.}).resizable(false)
             .decorations(false).transparent(true).background_color(tauri::window::Color(0,0,0,0)).shadow(false).visible(false)
             .on_navigation(|u|matches!((u.scheme(),u.host_str()),("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))
                 &&u.port().is_none()&&u.username().is_empty()&&u.password().is_none()&&u.path()=="/ui/desk-panel.html"), "desk-panel")?
@@ -475,13 +715,14 @@ pub fn open_reply(app:&AppHandle,owner:&str,token:&str,id:&str)->bool{
 fn display(app:&AppHandle,owner:&str,token:&str)->Value{
     let t=now();
     let dir=app.state::<crate::chat_sync::Snapshot>().cached_directory(token).unwrap_or_default();
+    let chats=desktop_chats(app,owner,token);
     let data=app.state::<Center>().change(owner,false,|s|{
         let (unread,pending)=s.counts(t);
         let mut items=s.items.iter().cloned().collect::<Vec<_>>();
-        for i in &mut items{if i.status=="pending"&&i.expires.is_some_and(|v|v<=t){i.status="expired".into();}}
+        for i in &mut items{if !i.unread(t){i.read=true;}if i.status=="pending"&&i.expires.is_some_and(|v|v<=t){i.finish("expired");}}
         items.sort_by_key(|i|std::cmp::Reverse(i.at));
         let attention=s.desktop_rows(t).into_values().map(|row|row.key.as_str()).collect::<Vec<_>>();
-        json!({"items":items,"attention":attention,"unread":unread,"unreadChats":unread_chat_count(app,token),"pending":pending,"gameMuted":s.game_muted,"quietUntil":s.quiet_until,"quietTargets":s.quiet_targets,"policy":s.policy,"supportsPresentation":cfg!(target_os="windows")})
+        json!({"items":items,"attention":attention,"unread":unread,"unreadChats":chats.len(),"pending":pending,"gameMuted":s.game_muted,"quietUntil":s.quiet_until,"quietTargets":s.quiet_targets,"policy":s.policy,"supportsPresentation":cfg!(target_os="windows")})
     }).unwrap_or_default();
     let previews=dir["previews"].as_array();
     let mut peers=dir["friendships"].as_array().into_iter().flatten().filter_map(|r| {
@@ -494,13 +735,14 @@ fn display(app:&AppHandle,owner:&str,token:&str)->Value{
     peers.sort_by_key(|i|std::cmp::Reverse(i.0));
     let compose=app.state::<Center>().compose.lock().ok().and_then(|it|it.as_ref().filter(|(o,_,_)|o==owner).map(|(_,k,n)|json!({"key":k,"serial":n})));
     let open=app.state::<Center>().open_page.lock().ok().and_then(|it|it.as_ref().map(|(serial,page)|json!({"serial":serial,"page":page})));
-    let unread=app.state::<crate::chat_sync::Snapshot>().desk_unread(token).into_iter().map(|conv|{
-        let title=dir["groups"].as_array().into_iter().flatten().find(|r|r["conversationId"]==conv)
+    let unread=chats.into_iter().map(|mut chat|{
+        let conv=&chat["conversation"];
+        let title=dir["groups"].as_array().into_iter().flatten().find(|r|&r["conversationId"]==conv)
             .map(|r|text(&r["name"],"群聊")).or_else(||dir["friendships"].as_array().into_iter().flatten()
-            .find(|r|r["conversationId"]==conv).map(|r|peer(&r["peer"]))).unwrap_or_else(||"未读会话".into());
-        json!({"conversation":conv,"title":title})
+            .find(|r|&r["conversationId"]==conv).map(|r|peer(&r["peer"]))).unwrap_or_else(||"未读会话".into());
+        chat["title"]=json!(title);chat
     }).collect::<Vec<_>>();
-    json!({"ok":true,"data":data,"compose":compose,"open":open,"unreadConversations":unread,"friends":peers.into_iter().take(12).map(|(_,p)|p).collect::<Vec<_>>(),
+    json!({"ok":true,"owner":owner,"data":data,"compose":compose,"open":open,"unreadConversations":unread,"friends":peers.into_iter().take(12).map(|(_,p)|p).collect::<Vec<_>>(),
         "targets":crate::game_room::targets(&dir)})
 }
 fn authorize_item(item:&Item)->bool{item.current(now())}
@@ -538,7 +780,7 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
         return match action.as_str(){
             "counts"=>desktop_payload(app,&owner,&token),
             "open-reminder"=>{
-                let chats=unread_chat_count(app,&token);
+                let chats=desktop_chats(app,&owner,&token).len();
                 let (count,only)=state.change(&owner,false,|s|{
                     let rows=s.desktop_rows(now());
                     (rows.len(),(rows.len()==1).then(||(*rows.values().next().unwrap()).clone()))
@@ -546,10 +788,12 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
                 let result=match (chats,count,only){
                     (1,0,_)=>open_unread_chat(app,&token),
                     (0,1,Some(i)) if i.key.starts_with("game/")=>crate::game_room::open(app,i.target),
-                    (0,1,Some(i)) if i.key.starts_with("friend/")=>chat::open_view(app,"contacts"),
-                    (0,1,Some(i)) if i.key.starts_with("group/")=>chat::open_view(app,"groups"),
+                    (0,1,Some(i)) if i.key.starts_with("friend/")=>chat::open_view(app,&i.key),
+                    (0,1,Some(i)) if i.key.starts_with("group/")=>chat::open_view(app,&i.key),
+                    (0,1,Some(i)) if i.category=="interactions"&&i.target["mode"].is_string()=>chat::open_view(app,i.target["mode"].as_str().unwrap()),
                     (0,1,Some(i)) if i.category=="reminders"=>i.key.strip_prefix("reminder/").map_or_else(||crate::timers::open(app),|key|crate::timers::open_occurrence(app,key)),
                     (0,1,Some(i)) if i.category=="updates"=>crate::settings_hub::open_updates(app),
+                    (0,1,Some(i)) if i.category=="summary"=>open_page(app,"center"),
                     (0,0,_)=>open(app),
                     _=>open_page(app,"attention"),
                 };
@@ -562,11 +806,23 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
     let id=input["key"].as_str().unwrap_or_default();
     match action.as_str(){
         "snapshot"=>return display(app,&owner,&token),
+        "remember-size"=>{
+            if let Some(page @ ("center"|"prefs"))=input["view"].as_str(){
+                if window.is_maximized().unwrap_or(true)||window.is_fullscreen().unwrap_or(true){return json!({"ok":false});}
+                if let (Ok(size),Ok(scale))=(window.inner_size(),window.scale_factor()){
+                    let size=size.to_logical::<f64>(scale);
+                    if size.width>=330.&&size.height>=300.{
+                        let ok=window.state::<crate::desktop_appearance::Appearance>().remember_layout(page,(size.width,size.height)).is_ok();
+                        return json!({"ok":ok});
+                    }
+                }
+            }
+            return json!({"ok":false});
+        }
         "fit"=>{
             if let Some((page,height))=input["view"].as_str().zip(input["height"].as_f64()){
-                match fit_desk(&window,page,height){
-                    Ok(true)=>return json!({"ok":true,"nativeFrame":cfg!(any(target_os="macos",target_os="windows"))&&matches!(page,"center"|"prefs")}),
-                    Ok(false) if matches!(page,"quick"|"attention")&&height.is_finite()=>return json!({"ok":false,"retry":true}),
+                match fit_desk(&window,page,height,input["entering"]==true){
+                    Ok(true)=>return json!({"ok":true}),
                     _=>{}
                 }
             }
@@ -586,7 +842,9 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
             directory(app,&owner,&token,&result["data"]);
             return display(app,&owner,&token);
         },
-        "read-all"=>if let Err(e)=state.change(&owner,true,|s|{for i in &mut s.items{i.read=true;}}){return fail(&e)},
+        "read-all"=>if let Err(e)=state.change(&owner,true,|s|{
+            s.mark_notifications(input["filter"].as_str().unwrap_or("all"));
+        }){return fail(&e)},
         "settings"=>{
             let value=input["value"].as_bool().unwrap_or(false);
             let result=match input["setting"].as_str(){
@@ -613,6 +871,7 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
                 _=>return fail("无效的设置。"),
             };
             if let Err(e)=result{return fail(&e);}
+            apply_silence(app,&owner,&token);
             if input["setting"]=="desktop"{
                 if let Ok(types)=state.change(&owner,false,|s|s.policy.desktop){
                     crate::bubble::desktop_changed(app,&token,types);
@@ -646,7 +905,9 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
         "activate"=>{
             let item=state.change(&owner,false,|s|s.items.iter().find(|i|i.key==id).cloned()).ok().flatten();
             let Some(item)=item else{return fail("该通知已不在列表。");};
-            if item.category=="updates"{
+            if item.category=="summary"{
+                // Dismissing this local digest leaves its component actions untouched.
+            }else if item.category=="updates"{
                 if crate::settings_hub::open_updates(app).is_err(){return fail("未能打开关于与更新。");}
             }else if let Some(key)=item.key.strip_prefix("reminder/"){
                 if crate::timers::open_occurrence(app,key).is_err(){return fail("未能打开定时提醒。");}
@@ -655,7 +916,10 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
             else if item.key.starts_with("game/")&&item.current(now()){
                 if crate::game_room::open(app,item.target).is_err(){return fail("游戏窗口未能打开。");}
             }else{return fail("该事项已处理或过期。");}
-            let _=state.change(&owner,true,|s|if let Some(i)=s.items.iter_mut().find(|i|i.key==id){i.read=true;});
+            // A successful window open does not establish that its target was rendered.
+            if item.category=="summary" || item.category=="updates" {
+                let _=state.change(&owner,true,|s|if let Some(i)=s.items.iter_mut().find(|i|i.key==id){i.read=true;});
+            }
         }
         "quick"=>{
             let op=input["op"].as_str().unwrap_or_default();
@@ -704,6 +968,21 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
 mod tests{
     use super::*;
     #[test]
+    fn desktop_actions_subtract_only_known_unread_ids(){
+        let mut saved=Saved::default();
+        for id in ["a","b"]{
+            let mut item=incoming_message("peer",id,1).pending(None);
+            item.category="interactions".into();
+            saved.record(item);
+        }
+        let mut chats=vec![json!({"conversation":"peer","count":3,"interactionIds":["a","b","a"],"latestId":"c"})];
+        omit_action_duplicates(&mut chats,&saved,now());
+        assert_eq!(chats[0]["count"],1);
+        let mut only=vec![json!({"conversation":"peer","count":2,"interactionIds":["a","b"],"latestId":"b"})];
+        omit_action_duplicates(&mut only,&saved,now());
+        assert!(only.is_empty());
+    }
+    #[test]
     fn desk_panel_shrinks_to_content_and_gives_long_lists_a_scroll_limit(){
         let workspace=(1440.,800.);
         assert_eq!(desk_dimensions("quick",0.,workspace),Some((360.,136.)));
@@ -719,6 +998,79 @@ mod tests{
     const INVITE:&str="111111111111111111111111";
     const GROUP:&str="222222222222222222222222";
     fn friend(t:i64)->Item{directory_item(&json!({"id":INVITE,"status":"pending","direction":"incoming","peer":{"nickname":"婧婧"}}),"friend",t).unwrap()}
+    fn incoming_message(conv:&str,id:&str,seq:u64)->Item{
+        Item::new(format!("message/{id}"),"messages","好友".into(),"发来消息".into(),now(),
+            json!({"mode":format!("message/{conv}/{id}"),"seq":seq,"canReply":true}))
+    }
+    #[test]
+    fn partial_read_respects_group_sequence_and_never_clears_another_chat(){
+        let mut s=Saved::default();
+        let group=format!("pet-group:{GROUP}");
+        let peer=format!("pet-friends:{ME}:{OTHER}");
+        s.record(incoming_message(&group,"zz",1));
+        s.record(incoming_message(&group,"mm",2));
+        s.record(incoming_message(&group,"aa",3));
+        s.record(incoming_message(&peer,"bb",0));
+        let ids=s.read_through(&group,"mm",Some(2),false);
+        assert_eq!(ids,BTreeSet::from(["zz".to_owned(),"mm".to_owned()]));
+        assert!(!s.items[0].read&&!s.items[1].read);
+        s.read_through(&peer,"bb",None,false);
+        assert_eq!(s.counts(now()),(1,0));
+        s.read_through(&group,"",None,true);
+        assert_eq!(s.counts(now()),(0,0));
+    }
+    #[test]
+    fn category_read_preserves_invites_and_quiet_summary_ignores_finished_work(){
+        let mut s=Saved::default();
+        let t=now();
+        s.policy.meeting=true;
+        s.record(friend(t));
+        s.record(incoming_message("direct","one",0));
+        s.mark_notifications("messages");
+        assert_eq!(s.counts(t),(1,1));
+        s.mark_notifications("all");
+        assert_eq!(s.counts(t),(0,1));
+        s.reconcile("friend/",vec![],t);
+        s.policy.meeting=false;
+        assert!(s.finish_summary(t).is_none());
+    }
+    #[test]
+    fn read_ball_remains_actionable_until_superseded_or_returned(){
+        let mut s=Saved::default();
+        for (conv,id) in [("a","1"),("b","2"),("a","3")]{
+            let mut i=incoming_message(conv,id,0).pending(None);
+            i.target["interaction"]=json!("football");
+            i.category="interactions".into();
+            s.retire_ball(conv,id);
+            s.record(i);
+        }
+        s.read_through("a","3",None,true);
+        assert_eq!(s.counts(now()),(1,2));
+        assert_eq!(s.desktop_rows(now()).len(),2);
+        s.retire_ball("a","4");
+        assert_eq!(s.counts(now()),(1,1));
+    }
+    #[test]
+    fn actionable_interaction_subtracts_only_itself_from_mixed_unread(){
+        let mut s=Saved::default();
+        let mut item=incoming_message("a","one",0).pending(None);
+        item.category="interactions".into();
+        s.record(item);
+        let mut rows=vec![json!({"conversation":"a","count":1,"latestId":"one"}),
+            json!({"conversation":"a","count":2,"latestId":"one"}),
+            json!({"conversation":"b","count":1,"latestId":"other"})];
+        omit_action_duplicates(&mut rows,&s,now());
+        assert_eq!(rows.len(),2);
+        assert_eq!(rows[0]["count"],1);
+    }
+    #[test]
+    fn busy_chat_does_not_evict_unrelated_history(){
+        let mut s=Saved::default();
+        s.record(incoming_message("quiet","old",0));
+        for index in 0..MAX{s.record(incoming_message("busy",&index.to_string(),0));}
+        assert_eq!(s.items.len(),MAX);
+        assert!(s.items.iter().any(|i|i.key=="message/old"));
+    }
     #[test]
     fn quiet_summary_once_across_reopen_and_exceptions_do_not_count(){
         let t=now();let mut s=Saved::default();s.policy.meeting=true;s.policy.local=true;
@@ -753,12 +1105,12 @@ mod tests{
         store.reconcile("friend/",vec![friend(t)],t);
         store.reconcile("group/",vec![group],t);
         assert_eq!(store.counts(t),(2,2));
-        assert_eq!(store.counts(t+200),(2,1));
+        assert_eq!(store.counts(t+200),(1,1));
         store.reconcile("group/",vec![],t+200);
         assert_eq!(store.items[0].status,"expired");
         store.reconcile("friend/",vec![],t+200);
         assert_eq!(store.items[1].status,"handled");
-        assert_eq!(store.counts(t+200),(2,0));
+        assert_eq!(store.counts(t+200),(0,0));
         assert!(directory_item(&json!({"id":INVITE,"status":"pending","direction":"outgoing"}),"friend",t).is_none());
     }
     #[test]

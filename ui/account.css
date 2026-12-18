@@ -1,49 +1,40 @@
 :root {
   color-scheme: light;
-  --ink: #492615;
-  --cream: #fffaf1;
-  --line: #e2c4aa;
-  --accent: #fba84a;
-  font: 14px/1.4 system-ui, "Microsoft YaHei UI", sans-serif;
+  --ink: var(--pet-text);
+  --line: var(--pet-control-line);
+  --accent: var(--pet-accent);
+  font: 13px/1.5 var(--pet-font);
   color: var(--ink);
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { height: 100%; overflow: hidden; }
-body { margin: 0; background: linear-gradient(155deg,#fff1d8 0%,var(--cream) 47%,#fffaf4 100%); }
-main { width: 100%; max-width: 420px; height: 100%; margin-inline: auto; display: flex; flex-direction: column; }
-
-.account-content { padding: 12px 22px 16px; }
-h1 { margin: 0 0 13px; font-size: 20px; line-height: 1.2; font-weight: 720; }
+html, body { margin: 0; background: var(--pet-surface); }
+main { width: 100%; height: 100%; display: flex; flex-direction: column; }
+.account-content { width: 100%; max-width: 452px; margin-inline: auto; padding: var(--pet-space-4); }
 p { margin: 0; }
 form { display: grid; }
 label { font-size: 12px; font-weight: 650; margin-bottom: 4px; }
 input {
   width: 100%; min-width: 0; height: 34px; margin-bottom: 8px; padding: 0 10px;
-  border: 1px solid var(--line); border-radius: 9px; background: #fffdf9;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--pet-field);
   color: var(--ink); font: inherit;
 }
 .actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 9px; margin-top: 4px; }
-#register .actions > button[type=submit] { grid-column: 2; }
-button { min-height: 36px; border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; background: #fffcf7; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
-button[type=submit] { background: var(--accent); border-color: #d57e29; }
-button:not(:disabled):hover { background: #ffefda; }
-button[type=submit]:not(:disabled):hover { background: #ffbb65; }
+#register .actions > button[type=submit] { background: var(--accent); border-color: transparent; color: var(--pet-on-accent); }
+button:not(:disabled):hover { background: var(--pet-accent-soft); }
+button[type=submit]:not(:disabled):hover { background: var(--pet-accent-hover); }
 button:disabled { opacity: .6; cursor: wait; }
-input:focus-visible, button:focus-visible { outline: 2px solid #a75020; outline-offset: 2px; }
-.form-error { color: #922737; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 5px; }
+input:focus-visible, button:focus-visible { outline: 2px solid var(--pet-focus); outline-offset: 2px; }
+.form-error { color: var(--pet-danger); font-size: 13px; overflow-wrap: anywhere; margin-bottom: 5px; }
 
 .notice { color: #654127; font-size: 13px; overflow-wrap: anywhere; margin-bottom: 5px; }
-/* 默认高度留出一行登录反馈，消息较长或窗口过矮时才滚动表单。 */
-.account-content:has(#login:not([hidden])) { padding-block: 8px 12px; }
-.account-content:has(#login:not([hidden])) h1 { margin-bottom: 8px; }
 #login input { margin-bottom: 7px; }
 .login-feedback { min-height: 1.4em; min-width: 0; font-size: 13px; }
 .login-feedback p { margin-bottom: 0; }
 
-.form-link { border: 0; min-height: 27px; background: transparent; justify-self: end; color: #98401b; font-size: 12px; padding: 2px 6px; margin-top: 3px; }
+.form-link { border: 0; min-height: 27px; background: transparent; justify-self: end; color: var(--pet-accent); font-size: 12px; padding: 2px 6px; margin-top: 3px; }
 .avatar-row { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 7px; }
 .avatar-row button { min-height: 31px; flex-shrink: 0; font-size: 12px; }
-.avatar-preview { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 50%; background: #ffe8cc; color: #844b28; }
+.avatar-preview { width: 39px; height: 39px; flex: 0 0 39px; display: grid; place-items: center; overflow: hidden; border: 1px solid var(--line); border-radius: 50%; background: var(--pet-accent-soft); color: #844b28; }
 .avatar-preview img { width: 100%; height: 100%; object-fit: cover; }
 #registration-file { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: #6d4a34; }

@@ -334,6 +334,11 @@ pub async fn social_request(window:WebviewWindow,op:String,input:Value)->Value{
     let Some(subject)=scope(&window)else{return error("请登录后从聊天打开桌宠互动。");};
     let result=run(&window,&subject,&op,&input).await.unwrap_or_else(|error|error);
     if scope(&window).as_ref()!=Some(&subject){return error("账号或角色已切换，请重新打开互动。");}
+    if result["ok"]==true && matches!(op.as_str(),"record"|"respond"){
+        if let Some(conv)=private(&input["conversationId"]){
+            crate::notifications::photo_state(window.app_handle(),&subject.owner,conv,&result["data"]);
+        }
+    }
     if result["ok"]==true&&matches!(op.as_str(),"visit"|"invite"|"respond"){let _=window.emit("prototype-social-changed",());}
     result
 }

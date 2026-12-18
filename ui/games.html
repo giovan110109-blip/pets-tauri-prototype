@@ -21,12 +21,12 @@
     <h1 class="pet-window-title">小游戏</h1>
     <div class="game-title-actions">
       <button type="button" data-pet-back data-pet-nav-label id="home" aria-label="返回游戏大厅" title="返回游戏大厅" hidden>全部游戏</button>
-      <label title="本次登录期间暂停游戏气泡，保留待办"><input type="checkbox" id="mute">游戏免打扰</label>
+      <label title="此账号持续静默游戏气泡，手动关闭后恢复。保留待办和聊天"><input type="checkbox" id="mute">游戏免打扰</label>
     </div>
   </header>
   <main>
     <section id="lobby">
-      <nav class="game-tabs" aria-label="游戏栏目">
+      <nav class="game-tabs" data-pet-tabs aria-label="游戏栏目">
         <button type="button" data-tab="ongoing" aria-pressed="true">进行中</button>
         <button type="button" data-tab="play" aria-pressed="false">全部游戏</button>
         <button type="button" data-tab="records" aria-pressed="false">战绩</button>

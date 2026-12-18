@@ -3,6 +3,9 @@
   "version": "0.2.27",
   "private": true,
   "scripts": {
+    "test": "node --test --test-concurrency=2 tests/*.test.cjs",
+    "test:native": "cargo test --offline --manifest-path tauri-prototype/Cargo.toml",
+    "test:all": "npm test && npm run test:native",
     "start": "node tauri-prototype/run.mjs dev",
     "dev": "node tauri-prototype/run.mjs dev",
     "check": "node tauri-prototype/run.mjs check",

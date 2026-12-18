@@ -234,7 +234,7 @@ function rememberDraft() {
   window.pet.rememberChatDraft?.(workspaceKey(),value)
 }
 function rememberPosition() {
-  if (!viewReady || mode || loading || pendingAnchor || !messages.size || !conversation.clientHeight) return
+  if (!viewReady || mode || loading || searchBack || pendingAnchor || !messages.size || !conversation.clientHeight) return
   const key = workspaceKey()
   if (conversation.scrollHeight - conversation.clientHeight - conversation.scrollTop < 12) {
     window.pet.rememberChatPosition?.(key)
@@ -256,6 +256,7 @@ function restoreAnchor() {
   if(!row || row.hidden) return false
   conversation.scrollTop += row.getBoundingClientRect().top-conversation.getBoundingClientRect().top-anchor.offset
   if(anchor.explicit) {
+    if(messages.get(anchor.id)?.message?.recalledAt)showStatus('对方已撤回这条消息。')
     row.classList.add('notification-target')
     setTimeout(()=>row.classList.remove('notification-target'),1500)
   }
@@ -274,6 +275,14 @@ const retryDrafts = new Map()
 const pendingReminders = new Map()
 const textByConversation = new Map()
 let listSignature
+const unreadFilter=document.querySelector('#only-unread')
+const unreadTabs=new Set()
+unreadFilter?.addEventListener('click',()=>{
+  const tab=sideMode()
+  if(unreadTabs.has(tab))unreadTabs.delete(tab)
+  else unreadTabs.add(tab)
+  renderList()
+})
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 const messages = new Map()
@@ -524,7 +533,12 @@ messageMenu?.addEventListener('keydown',event=>{
 })
 document.addEventListener('pointerdown',event=>{if(menuState&&!messageMenu.contains(event.target))closeMessageMenu()},true)
 conversation.addEventListener('scroll',()=>closeMessageMenu(),{passive:true})
-window.addEventListener('resize',()=>closeMessageMenu())
+let sizeTimer
+window.addEventListener('resize',()=>{
+  closeMessageMenu()
+  clearTimeout(sizeTimer)
+  sizeTimer=setTimeout(()=>window.pet.rememberChatSize?.(),300)
+})
 async function recallMessage(message,trigger){
   if(!window.pet.recallChatMessage||recallsInFlight.has(message.id)||message.recalledAt)return
   const scope=selection,id=message.id
@@ -828,25 +842,67 @@ function compareMessages(a, b) {
   return a.id.localeCompare(b.id)
 }
 
+const visibleReads = new Set()
+function updateUnreadJump() {
+  const button = document.querySelector('#first-unread')
+  if (button) button.hidden = !!mode || !selected || !(legacyJump || unread.get(selected.conversationId))
+}
+let exactRead = false, legacyJump = false
+let readTimer, readFailures=0, reportedConversation
+function cancelReadRetry(){
+  clearTimeout(readTimer)
+  readTimer=undefined
+  readFailures=0
+}
+function reportReading(){
+  const reading=!mode && !legacyJump && !restoreConversation && !pendingAnchor && !firstUnreadOnOpen && !searchBack && !document.querySelector('dialog[open],wa-dialog[open]') &&
+    document.visibilityState==='visible' && document.hasFocus() &&
+    conversation.scrollHeight-conversation.scrollTop-conversation.clientHeight<50
+  const id=reading?selected?.conversationId:null
+  if(id===reportedConversation)return
+  reportedConversation=id
+  void window.pet.readingChat?.(id)?.catch(()=>{reportedConversation=undefined})
+}
+function unreadValue(row){
+  return row.ordinaryUnreadCount ?? row.unreadCount ?? row.unread
+}
 async function markRead() {
-  if (pendingAnchor || findMessage?.open || (mode && mode !== 'groups') || groupDialog.open || profileDialog.open || readInFlight || document.visibilityState !== 'visible' || !document.hasFocus()) return
+  updateUnreadJump()
+  if (legacyJump || restoreConversation || pendingAnchor || firstUnreadOnOpen || searchBack || document.querySelector('dialog[open],wa-dialog[open]') || mode || groupDialog.open || profileDialog.open || readInFlight || document.visibilityState !== 'visible' || !document.hasFocus()) return
   const viewport = conversation.getBoundingClientRect()
+  const ids = []
   let latest
   for (const { message, row } of messages.values()) {
-    if (message.sender !== 'admin' || cachedOnly.has(message.id) || (lastRead && compareMessages(message, lastRead) <= 0) || (latest && compareMessages(message, latest) <= 0)) continue
+    if (row.hidden || message.recalledAt || message.sender !== 'admin' || cachedOnly.has(message.id)) continue
+    if (exactRead ? visibleReads.has(message.id) : lastRead && compareMessages(message, lastRead) <= 0) continue
     const bounds = row.getBoundingClientRect()
     const visible = Math.min(bounds.bottom, viewport.bottom) - Math.max(bounds.top, viewport.top)
-    if (bounds.height > 0 && visible >= Math.min(bounds.height, 24)) latest = message
+    if (bounds.height > 0 && visible >= Math.min(bounds.height, 24)) {
+      ids.push(message.id)
+      if (!latest || compareMessages(message, latest) > 0) latest = message
+      if (exactRead && ids.length === 30) break
+    }
   }
   if (!latest) return
   const scope = selection
   readInFlight = latest
   try {
-    const result = await window.pet.readChat(latest.id, selected?.conversationId)
-    if (result.ok && scope === selection) {
+    const batch = exactRead
+    const result = await (batch ? window.pet.readVisibleChat(ids, selected?.conversationId)
+      : window.pet.readChat(latest.id, selected?.conversationId,latest.seq)).catch(()=>undefined)
+    if (!result?.ok && scope===selection && !readTimer && readFailures<3 && ![401,403,404].includes(result?.status)){
+      readTimer=setTimeout(()=>{
+        readTimer=undefined
+        if(scope===selection)void markRead()
+      },1000 * 2**readFailures++)
+    }
+    if (result?.ok && scope === selection) {
+      cancelReadRetry()
+      if (batch) for (const id of ids) visibleReads.add(id)
       lastRead = latest
       if (selected) {
-        unread.set(selected.conversationId, result.data.unreadCount ?? result.data.unread)
+        unread.set(selected.conversationId, unreadValue(result.data))
+        updateUnreadJump()
         if (result.data.mentionedUnread === true) mentionedUnread.add(selected.conversationId)
         else if (result.data.mentionedUnread === false || !result.data.unread) mentionedUnread.delete(selected.conversationId)
         renderList()
@@ -857,7 +913,7 @@ async function markRead() {
       readInFlight = undefined
       if (lastRead === latest) {
         const receivedLater = [...messages.values()].some(({ message }) => message.sender === 'admin' && compareMessages(message, latest) > 0)
-        if (receivedLater) void markRead()
+        if (exactRead || receivedLater) void markRead()
       }
     }
   }
@@ -867,6 +923,7 @@ function scheduleMarkRead() {
   if (readFrame) return
   readFrame = requestAnimationFrame(() => {
     readFrame = 0
+    reportReading()
     void markRead()
   })
 }
@@ -914,6 +971,10 @@ async function loadHistory(before, passive = false, fresh = false) {
     const result = await window.pet.chatHistory(before, selected?.conversationId, fresh)
     if (scope !== selection) return
     if (!result.ok) {
+      if (pendingAnchor?.explicit && [403,404].includes(result.status)){
+        pendingAnchor=undefined
+        showStatus(result.status===403?'当前账号无权查看此会话。':'会话或消息已不可用。')
+      }
       if ([401, 403, 404].includes(result.status) && cachedOnly.size) {
         for (const id of cachedOnly) {
           messages.get(id)?.row.remove()
@@ -933,7 +994,11 @@ async function loadHistory(before, passive = false, fresh = false) {
       return
     }
     const { messages: rows, more, participants: profiles, stale, firstUnread } = result.data
-    if(!before&&typeof firstUnreadOnOpen!=='undefined'&&firstUnreadOnOpen){
+    if (!before && typeof exactRead !== 'undefined') {
+      exactRead = result.data.exactRead === true && !!window.pet.readVisibleChat
+      if (exactRead || firstUnreadOnOpen) legacyJump = false
+    }
+    if(!before&&typeof firstUnreadOnOpen!=='undefined'&&firstUnreadOnOpen&&!restoreConversation){
       firstUnreadOnOpen=false
       if(!pendingAnchor&&typeof firstUnread==='string'){
         pendingAnchor={id:firstUnread,key:workspaceKey(),offset:8,explicit:true}
@@ -961,12 +1026,24 @@ async function loadHistory(before, passive = false, fresh = false) {
     for (const row of rows) cachedOnly.delete(row.id)
     addMessages(rows, before ? 'earlier' : passive && !snapshotGap ? 'sync' : 'end')
     if(!before&&(!passive||fresh)&&window.pet.chatSendStatus)void reconcileCurrentMessages(scope)
+    if(typeof restoreConversation!=='undefined'&&restoreConversation)return
     if(!restoreAnchor() && pendingAnchor?.key===workspaceKey() && !mode) {
       const anchor=pendingAnchor
       if(window.pet.chatMessageAround&&!anchor.attemptedDirect){
         anchor.attemptedDirect=true
         const exact=await window.pet.chatMessageAround(anchor.id,selected?.conversationId).catch(()=>undefined)
         if(scope!==selection||mode)return
+        if(pendingAnchor===anchor && [403,404].includes(exact?.status)){
+          pendingAnchor=undefined
+          showStatus(exact.status===403?'无权查看原消息。':'原消息已不可用。')
+          return
+        }
+        if(pendingAnchor===anchor && (!exact || !exact.ok && (!exact.status || exact.status>=500))){
+          anchor.attemptedDirect=false
+          document.querySelector('#chat-reconnect')?.removeAttribute('hidden')
+          showStatus('定位失败，重新连接后可重试。')
+          return
+        }
         if(pendingAnchor===anchor&&exact?.ok){
           addMessages(exact.data.messages,'earlier')
           restoreAnchor()
@@ -982,6 +1059,7 @@ async function loadHistory(before, passive = false, fresh = false) {
         if(anchor.explicit) showStatus('未找到这条消息。')
       }
     }
+    if(typeof reportReading==='function')reportReading()
     void markRead()
     if (stale && !fresh) {
       loading = false
@@ -1296,17 +1374,27 @@ function renderList() {
   const placeholder = groups ? '搜索群聊' : '搜索会话'
   directorySearch.placeholder = placeholder
   directorySearch.setAttribute('aria-label', placeholder)
+  const onlyUnread=unreadTabs.has(tab)
+  unreadFilter?.setAttribute('aria-pressed',String(onlyUnread))
   const entries = conversations().filter((entry) => (!groups || isGroup(entry)) &&
+    (!onlyUnread || unread.get(entry.conversationId)) &&
     matchesSearch(search, conversationName(entry), entry.peer?.username,entry.peer?.nickname,peerPrefs(entry.peer?.id).group))
-  entries.sort((a, b) => (window.pet.chatPin?.(b.conversationId)??0)-(window.pet.chatPin?.(a.conversationId)??0) || Number(!!peerPrefs(b.peer?.id).follow)-Number(!!peerPrefs(a.peer?.id).follow) || (seenPreviews.get(b.conversationId)?.createdAt ?? '').localeCompare(seenPreviews.get(a.conversationId)?.createdAt ?? ''))
-  const requests = !groups && !search ? incomingFriendRequests() : []
-  const invitations = !groups && !search ? (friends?.groupInvitations || []).filter(i => i.status === 'pending') : []
-  const signature = JSON.stringify([tab, selected?.conversationId, search, requests, invitations, Boolean(friends), Array.isArray(friends?.groups), entries.map((entry) =>
+  entries.sort((a, b) => (window.pet.chatPin?.(b.conversationId)??0)-(window.pet.chatPin?.(a.conversationId)??0) || Number(mentionedUnread.has(b.conversationId))-Number(mentionedUnread.has(a.conversationId)) || Number(!!peerPrefs(b.peer?.id).follow)-Number(!!peerPrefs(a.peer?.id).follow) || (seenPreviews.get(b.conversationId)?.createdAt ?? '').localeCompare(seenPreviews.get(a.conversationId)?.createdAt ?? ''))
+  const requests = !onlyUnread && !groups && !search ? incomingFriendRequests() : []
+  const invitations = !onlyUnread && !groups && !search ? (friends?.groupInvitations || []).filter(i => i.status === 'pending') : []
+  const signature = JSON.stringify([tab,onlyUnread, selected?.conversationId, search, requests, invitations, Boolean(friends), Array.isArray(friends?.groups), entries.map((entry) =>
     [entry, unread.get(entry.conversationId), mentionedUnread.has(entry.conversationId), seenPreviews.get(entry.conversationId)])])
   if (listSignature === signature) return
   listSignature = signature
   const list = document.querySelector('#conversation-items')
   list.replaceChildren()
+  if(onlyUnread&&!entries.length){
+    const empty=document.createElement('p')
+    empty.className='directory-empty'
+    empty.textContent='暂无匹配的未读会话'
+    list.append(empty)
+    return
+  }
   for (const item of [...requests,...invitations]) {
     const group = invitations.includes(item)
     const summary = document.createElement('span')
@@ -1329,7 +1417,7 @@ function renderList() {
     name.textContent = (window.pet.chatPin?.(entry.conversationId)?'置顶 · ':'')+conversationName(entry)
     const preview = document.createElement('small')
     const result=message?.gameResult ? gameResultSummary(message) : undefined
-    preview.textContent = result ? result.title + ' · ' + result.detail : message
+    preview.textContent = message?.recalledAt?'消息已撤回':result ? result.title + ' · ' + result.detail : message
       ? (group && message.senderName ? message.senderName + '：' : '') + (message.kind === 'heart' ? '爱心' : gameReminderAction(message)?.text || message.text)
       : group ? entry.memberCount + ' 位成员' : '私聊'
     if (group && mentionedUnread.has(entry.conversationId)) {
@@ -1369,6 +1457,7 @@ function renderList() {
 
 function openConversation(entry) {
   sidebarReturn=captureSidebar() ?? sidebarReturn
+  legacyJump=false
   firstUnreadOnOpen=Boolean(unread.get(entry?.conversationId))
   pendingAnchor=undefined
   restoreSocial=undefined
@@ -1377,7 +1466,7 @@ function openConversation(entry) {
   contactGeneration++
   toggleReminders(false)
   switchConversation(entry)
-  if ((isGroup(entry)||firstUnreadOnOpen) && !loading) void loadHistory(undefined, true)
+  if (isGroup(entry) && !loading) void loadHistory(undefined, true)
   scheduleMarkRead()
 }
 
@@ -1390,7 +1479,14 @@ function switchConversation(entry, force = false) {
       for (const { message, avatar } of messages.values()) updateMessageAvatar(avatar, message, members)
     }
     updateView()
-    if(!mode && pendingAnchor?.key===workspaceKey() && !loading && !restoreAnchor()) void loadHistory()
+    if (!mode && !loading && (firstUnreadOnOpen || (pendingAnchor && pendingAnchor.key === workspaceKey()))) {
+      if (firstUnreadOnOpen || !restoreAnchor()) {
+        void loadHistory(undefined, false, true)
+      } else {
+        reportReading()
+        void markRead()
+      }
+    }
     return
   }
   if (profileDialog.open) profileDialog.close()
@@ -1411,6 +1507,7 @@ function switchConversation(entry, force = false) {
   roleReminderLoading = false
   if (quickDialog.open) quickDialog.close()
   closeMessageMenu()
+  cancelReadRetry()
   selection++
   participants = undefined
   timeline.replaceChildren()
@@ -1421,6 +1518,8 @@ function switchConversation(entry, force = false) {
   reload.hidden = true
   empty.hidden = true
   loading = false
+  visibleReads.clear()
+  exactRead = false
   lastRead = undefined
   readInFlight = undefined
   field.value = textByConversation.get(entry?.conversationId ?? '') ?? window.pet.chatDraft?.(workspaceKey()) ?? ''
@@ -1458,6 +1557,7 @@ function renderGroupInvitations(hidden) {
   if (!pending.length) list.append('暂无待处理的群聊邀请')
   for (const entry of pending) {
     const card = document.createElement('article')
+    card.dataset.requestId=entry.id
     const title = document.createElement('strong')
     title.textContent = entry.groupName
     const inviter = person(entry.inviter)
@@ -1588,7 +1688,9 @@ function renderContacts() {
       controls.push(button('同意', () => void contactAction(() => window.pet.chatFriendRespond(request.id, 'accept'), '已同意好友申请。')))
       controls.push(button('拒绝', () => void contactAction(() => window.pet.chatFriendRespond(request.id, 'reject'), '已拒绝好友申请。')))
     }
-    requests.append(row(person(request.peer), ...controls))
+    const card=row(person(request.peer), ...controls)
+    card.dataset.requestId=request.id
+    requests.append(card)
   }
 }
 
@@ -1607,6 +1709,7 @@ function toggleReminders(show) {
 function updateView() {
   // The legacy single conversation is only available after the backend confirms it.
   if (!mode && !selected && !friends?.legacy) mode = 'directory'
+  reportReading()
   const tab=sideMode()
   const contacts = tab === 'contacts' || tab === 'heart'
   const inChat = !mode
@@ -1679,7 +1782,10 @@ async function refreshFriends(fresh = false) {
   if (scope !== contactLoad) return
   if (!result.ok) {
     if ((mode === 'contacts' || mode === 'heart') && !contactBusy) contactStatus.textContent = result.message
-    else if (!friends) showError(result.message)
+    else if (restoreConversation){
+      document.querySelector('#chat-reconnect')?.removeAttribute('hidden')
+      showError(result.message||'暂时无法定位会话，请重试。')
+    }else if (!friends) showError(result.message)
     return
   }
   const wasKnown = Boolean(friends)
@@ -1687,17 +1793,22 @@ async function refreshFriends(fresh = false) {
   friends = directory
   if (fresh && pollRevision === friendPollRevision) pendingRequestIds = undefined
   rememberPreviews(previews ?? [])
-  if (lastConversations?.length) {
-    unread = new Map(lastConversations.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
+  if (Array.isArray(lastConversations)) {
+    unread = new Map(lastConversations.map((row) => [row.conversationId, unreadValue(row)]))
     mentionedUnread = new Set(lastConversations.filter((row) => row.mentionedUnread === true).map((row) => row.conversationId))
   }
   const entries = conversations()
   const validIds = new Set(entries.map((row) => row.conversationId))
   for (const id of seenPreviews.keys()) if (!validIds.has(id)) seenPreviews.delete(id)
   const next = entries.find((row) => row.conversationId === (restoreConversation ?? selected?.conversationId))
+  if(restoreConversation && !next && !friends.legacy && !fresh)return refreshFriends(true)
   const quick=restoreConversation ? restoreSocial : undefined
   if (restoreConversation) {
-    if(!next && !(friends.legacy && (restoreConversation==='legacy' || restoreConversation.endsWith(':jingjing')))) pendingAnchor=undefined
+    if(!next && !friends.legacy){
+      firstUnreadOnOpen=false
+      pendingAnchor=undefined
+      petFeedback.toast('该会话已不可用，请检查好友或群成员状态。','warning')
+    }
     mode = next || (friends.legacy && (restoreConversation==='legacy' || restoreConversation.endsWith(':jingjing'))) ? undefined : restoreConversation.startsWith('pet-group:') ? 'groups' : 'directory'
     restoreConversation = undefined
   } else if (friends.legacy && mode === 'directory') mode = undefined
@@ -1711,6 +1822,7 @@ async function setMode(next) {
   closeMessageMenu()
   firstUnreadOnOpen=false
   restoreConversation = undefined
+  legacyJump=false
   restoreSocial=undefined
   contactGeneration++
   pendingAnchor=undefined
@@ -2354,7 +2466,8 @@ window.pet.onChatMessages((items) => {
   void markRead()
 })
 window.pet.onChatConversations?.((items, incomingRequests) => {
-  unread = new Map(items.map((row) => [row.conversationId, row.unreadCount ?? row.unread]))
+  unread = new Map(items.map((row) => [row.conversationId, unreadValue(row)]))
+  updateUnreadJump()
   mentionedUnread = new Set(items.filter((row) => row.mentionedUnread === true).map((row) => row.conversationId))
   if (Array.isArray(incomingRequests)) {
     friendPollRevision++
@@ -2385,6 +2498,9 @@ window.pet.onChatMode?.((view,anchor,quick) => {
     }
   }
   viewReady = true
+  searchBack=undefined
+  const back=document.querySelector('#jump-back')
+  if(back)back.hidden=true
   if (view === 'games') {
     void setMode('directory')
     window.petSocial?.openInbox(notice => {
@@ -2392,19 +2508,46 @@ window.pet.onChatMode?.((view,anchor,quick) => {
       return entry ? conversationName(entry) : undefined
     })
   } else if (view === 'directory' || view === 'groups' || view === 'contacts' || view === 'heart') {
-    void setMode(view)
+    void setMode(view).then(async()=>{
+      if(!anchor?.request || mode!==view)return
+      const section=document.querySelector(view==='groups'?'#group-invitations':'#friend-requests')
+      const find=()=>section.querySelector('[data-request-id="'+anchor.request+'"]')
+      if(!find())await refreshFriends(true)
+      if(mode!==view)return
+      const card=find()
+      if(!card)return petFeedback.toast('申请已处理或已失效。')
+      section.open=true
+      card.scrollIntoView({block:'nearest'})
+      card.classList.add('notification-target')
+      setTimeout(()=>card.classList.remove('notification-target'),1800)
+    })
   } else {
     const key=view.endsWith(':jingjing') ? 'legacy' : view
-    const target=anchor ?? window.pet.chatPosition?.(key)
+    firstUnreadOnOpen=!!anchor?.firstUnread
+    legacyJump=false
+    const target=firstUnreadOnOpen?undefined:anchor ?? window.pet.chatPosition?.(key)
+    if (target && (!exactRead || selected?.conversationId!==view)) legacyJump=true
     pendingAnchor=target?{...target,key}:undefined
     restoreConversation = view
+    cancelReadRetry()
     restoreSocial = quick
     void refreshFriends()
   }
 })
 document.addEventListener('visibilitychange', scheduleMarkRead)
 window.addEventListener('focus', scheduleMarkRead)
-window.addEventListener('online',()=>{if(viewReady&&!mode)void loadHistory(undefined,false,true)})
+window.addEventListener('blur',()=>{reportedConversation=undefined;void window.pet.readingChat?.(null)?.catch(()=>{})})
+document.addEventListener('close',scheduleMarkRead,true)
+new MutationObserver(() => {
+  reportReading()
+  if (!document.querySelector('dialog[open],wa-dialog[open]')) scheduleMarkRead()
+}).observe(document.body,{subtree:true,attributes:true,attributeFilter:['open']})
+function reconnectChat(){
+  cancelReadRetry()
+  if(restoreConversation)void refreshFriends(true)
+  else if(viewReady&&!mode)void loadHistory(undefined,false,true)
+}
+window.addEventListener('online',reconnectChat)
 window.addEventListener('offline',()=>{if(viewReady&&!mode){document.querySelector('#chat-reconnect')?.removeAttribute('hidden');showError()}})
 conversation.addEventListener('scroll', () => {
   scheduleMarkRead()
@@ -2424,6 +2567,14 @@ pinControl?.addEventListener('click',()=>{
   listSignature=undefined;updateView()
 })
 document.querySelector('#chat-unquote')?.addEventListener('click',()=>chooseQuote(undefined))
+document.querySelector('#first-unread')?.addEventListener('click',()=>{
+  if (!selected || loading || mode) return
+  searchBack=undefined
+  document.querySelector('#jump-back').hidden=true
+  pendingAnchor=undefined
+  firstUnreadOnOpen=true
+  void loadHistory(undefined,false,true)
+})
 newCount?.addEventListener('click',()=>{conversation.scrollTop=conversation.scrollHeight;unseenCount=0;renderCount();scheduleMarkRead()})
 document.querySelector('#jump-back')?.addEventListener('click',()=>{
   if(searchBack?.bottom)conversation.scrollTop=conversation.scrollHeight
@@ -2431,7 +2582,7 @@ document.querySelector('#jump-back')?.addEventListener('click',()=>{
     pendingAnchor={...searchBack,key:workspaceKey()}
     if(!restoreAnchor()&&!loading)void loadHistory(undefined,false,true)
   }
-  searchBack=undefined;document.querySelector('#jump-back').hidden=true
+  searchBack=undefined;document.querySelector('#jump-back').hidden=true;scheduleMarkRead()
 })
 document.querySelector('#chat-find-message')?.addEventListener('click',()=>{
   if(findMessage&&!findMessage.open){findMessage.showModal();document.querySelector('#message-search-input').focus()}
@@ -2502,7 +2653,7 @@ document.querySelector('#contact-copy').addEventListener('click', async () => {
 })
 previous.addEventListener('click', () => void loadHistory(historyBefore))
 reload.addEventListener('click', () => void loadHistory(undefined, false, true))
-document.querySelector('#chat-reconnect-now')?.addEventListener('click',()=>void loadHistory(undefined,false,true))
+document.querySelector('#chat-reconnect-now')?.addEventListener('click',reconnectChat)
 field.addEventListener('input', () => {rememberDraft();enableSend()})
 quickReminders.addEventListener('keydown', (event) => {
   const keys = ['ArrowDown', 'ArrowUp', 'Home', 'End']

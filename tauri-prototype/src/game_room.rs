@@ -140,7 +140,21 @@ pub async fn game_room(
             );
         }
         "playing" => room.state.lock().unwrap().route(target.unwrap_or_default()),
-        "viewed" => room.state.lock().unwrap().report(&target.unwrap_or_default()),
+        "viewed" => {
+            let report=target.unwrap_or_default();
+            let loaded={
+                let mut state=room.state.lock().unwrap();
+                let previous=state.revision;
+                state.report(&report);
+                (state.revision>previous && !state.visible.is_null() &&
+                    state.visible["gameId"]==state.target["gameId"]).then(||state.target.clone())
+            };
+            if let Some(target)=loaded {
+                if let (Some(kind),Some(id),Some(version))=(target["kind"].as_str(),target["gameId"].as_str(),target["version"].as_u64()){
+                    crate::notifications::viewed_game(app,&owner,&token,kind,id,version);
+                }
+            }
+        },
         "mute" => crate::notifications::save_game_mute(app,&owner,target==Some(json!(true)))?,
         _ => return Err("未知操作".into()),
     }

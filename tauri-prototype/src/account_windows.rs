@@ -35,7 +35,7 @@ pub fn open_account(app: &AppHandle, changed: Option<&str>) -> tauri::Result<()>
         url.query_pairs_mut().append_pair("passwordChanged", "1").append_pair("username", username);
         format!("ui/account.html?{}", url.query().unwrap_or_default())
     } else { "ui/account.html".into() };
-    let window = build(app, "account", &path, "登录 · 醒酒器桌宠", 382., 326., false)?;
+    let window = build(app, "account", &path, "醒酒器 · 登录", 382., 326., false)?;
     let handle = app.clone();
     window.on_window_event(move |event| {
         if matches!(event, tauri::WindowEvent::Destroyed) { handle.state::<Accounts>().cancel_login(); }
@@ -48,7 +48,7 @@ pub fn open_profile(app: &AppHandle) -> tauri::Result<()> {
     if let Some(window) = app.get_webview_window("profile") {
         return crate::placement::show(app,&window);
     }
-    let window=build(app, "profile", "ui/profile.html", "个人资料 · 醒酒器桌宠", 398., 500., true)?;
+    let window=build(app, "profile", "ui/profile.html", "醒酒器 · 个人资料", 398., 500., true)?;
     crate::placement::show(app,&window)
 }
 

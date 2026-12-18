@@ -129,7 +129,7 @@ pub fn open(app: &AppHandle) -> tauri::Result<()> {
     if !app.state::<Accounts>().signed_in() { return crate::account_windows::open_account(app, None); }
     if let Some(window) = app.get_webview_window("roles") { return crate::placement::show(app,&window); }
     let window=crate::placement::build_business_window(WebviewWindowBuilder::new(app, "roles", WebviewUrl::App("ui/role-picker.html".into()))
-        .title("选择角色 · 醒酒器桌宠").inner_size(414., 500.).visible(false).focused(false)
+        .title("醒酒器 · 角色选择").inner_size(414., 500.).visible(false).focused(false)
         .decorations(false).transparent(true).shadow(false).resizable(false).skip_taskbar(true)
         .on_navigation(|url| matches!((url.scheme(), url.host_str()),
             ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")))

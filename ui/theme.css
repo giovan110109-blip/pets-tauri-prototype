@@ -97,6 +97,7 @@ dialog::backdrop { background: var(--pet-modal-backdrop); }
 .pet-titlebar img { width: 26px; height: 26px; border-radius: var(--pet-radius-control); }
 .pet-titlebar :is(h1, h2) { margin: 0; flex: 1; min-width: 0; font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pet-titlebar[data-window-titlebar] {
+  background: var(--pet-surface); color: var(--pet-text);
   box-sizing: border-box; height: var(--pet-titlebar-height); min-height: var(--pet-titlebar-height);
   flex: none; display: flex; align-items: center; gap: var(--pet-space-2);
   padding: 0 var(--pet-space-3); margin: 0; border-bottom: 1px solid var(--pet-line);
@@ -145,3 +146,19 @@ dialog::backdrop { background: var(--pet-modal-backdrop); }
 }
 .pet-badge[data-tone="success"] { color: var(--pet-success); background: var(--pet-success-soft); }
 .pet-badge[data-tone="info"] { color: var(--pet-info); background: var(--pet-info-soft); }
+
+/* Shared segmented navigation. Each page owns its column count and placement. */
+[data-pet-tabs] {
+  gap: 3px; padding: 3px; background: var(--pet-canvas); border-radius: var(--pet-radius-card);
+}
+[data-pet-tabs] > button[aria-pressed] {
+  min-width: 0; min-height: var(--pet-control-height); cursor: pointer;
+  background: transparent; color: var(--pet-text); border: 0; border-radius: var(--pet-radius-control);
+  font: 700 12px/1.2 var(--pet-font);
+}
+[data-pet-tabs] > button[aria-pressed=false]:hover { background: var(--pet-accent-soft); }
+[data-pet-tabs] > button[aria-pressed=true],
+[data-pet-tabs] > button[aria-pressed=true]:hover {
+  color: var(--pet-accent); background: var(--pet-surface); box-shadow: 0 1px 3px #4b2f1614;
+}
+[data-pet-tabs] > button[aria-pressed]:focus-visible { outline: 2px solid var(--pet-focus); outline-offset: -2px; }
