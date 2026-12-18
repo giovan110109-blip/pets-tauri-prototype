@@ -19,13 +19,15 @@
     b.addEventListener('click', click)
     return b
   }
-  function mount({root, api, target, close, refresh, onNotice}) {
+  function mount({root, api, target, close, refresh, onNotice, canInvite, standalone}) {
     if (!root || !target?.peerId || typeof api !== 'function') return () => {}
     mounted.get(root)?.()
     const panel = node('section', 'pet-gomoku')
     root.replaceChildren(panel)
     let done = false, pending = false, loaded = false, error = '', game = null
     let selected = null, nextRound = false, endTarget = null
+    let quick = Boolean(standalone)
+    try { if (standalone) quick = localStorage.getItem('gomoku.confirm') !== 'yes' } catch {}
     let focusX = 7, focusY = 7
     const matches = (a, x, y) => a?.x === x && a.y === y
     let deadline = null
@@ -34,7 +36,7 @@
     let syncing = false, queuedNotice
     const expiredLocally = () => deadline !== null && performance.now() >= deadline
     const moves = () => Array.isArray(game?.moves) ? game.moves : []
-    const playable = () => loaded && !pending && (!game || nextRound || (game.status === 'active' && !expiredLocally() && game.turn === game.you))
+    const playable = () => loaded && !pending && !endTarget && (!game || nextRound || (game.status === 'active' && !expiredLocally() && game.turn === game.you))
     const canEnd = () => loaded && !pending && game?.status === 'active' && game.canResign === true && !game.invite
     const inScope = () => !done && panel.parentNode === root && root.isConnected
     const targetLabel = target.label?.trim() || '好友'
@@ -113,15 +115,14 @@
       queuedNotice = undefined
       void sync(notice)
     }
-    async function send() {
-      if (!playable() || !selected || !inScope()) return
-      const {x, y} = selected
+    async function send(guestFirst = false) {
       const start = !game || nextRound
+      if (!playable() || !inScope() || (guestFirst ? !start || !canInvite : !selected)) return
+      const body = guestFirst ? {peerId:target.peerId,guestFirst:true} : {peerId:target.peerId,...selected}
       pending = true
       error = ''
       render()
       try {
-        const body = {peerId:target.peerId,x,y}
         if (!start) Object.assign(body,{gameId:game.id,version:game.version})
         const reply = await api(start ? 'gomoku/start' : 'gomoku/move',body)
         if (!inScope()) return
@@ -232,6 +233,7 @@
           focusX = x
           focusY = y
           selected = isSelected ? null : {x,y}
+          if (quick && selected && mock && !mock.invite) { void send(); return }
           render()
           focusCell(x,y)
         })
@@ -272,6 +274,21 @@
       head.append(node('h2','', '和'+targetLabel+'的五子棋'))
       const reload = button('刷新','pet-gomoku-button',load)
       reload.disabled = pending
+      if (standalone) {
+        const label = node('label')
+        const check = node('input')
+        check.type = 'checkbox'
+        check.checked = !quick
+        check.disabled = pending
+        check.onchange = () => {
+          quick = !check.checked
+          try { localStorage.setItem('gomoku.confirm', quick ? 'no' : 'yes') } catch {}
+          selected = null
+          render()
+        }
+        label.append(check,'落子前确认')
+        head.append(label)
+      }
       head.append(reload,button('返回','pet-gomoku-button',() => { cleanup(); close?.() }))
       panel.append(head)
       if (!loaded) {
@@ -289,9 +306,13 @@
         players.append(cell)
       }
       panel.append(players)
+      if (showingGame?.record && showingGame.status !== 'active') {
+        const {wins,losses,draws} = showingGame.record
+        panel.append(node('p','pet-gomoku-caption', '双方战绩 · 我 ' + wins + ' 胜 ' + losses + ' 负 ' + draws + ' 平'))
+      }
       const {shell,opponentLast} = drawBoard()
       let turn = !showingGame ? '你执黑，先下一子' : showingGame.status === 'expired' ? '邀请已超时'
-        : showingGame.status === 'declined' ? (you === 'white' ? '你已拒绝邀请' : '好友已拒绝邀请')
+        : showingGame.status === 'declined' ? ((showingGame.guestFirst ? you === 'black' : you === 'white') ? '你已拒绝邀请' : '好友已拒绝邀请')
         : showingGame.status === 'cancelled' ? '邀请已取消' : showingGame.invite ? (showingGame.invite.canCancel ? '等好友应邀' : '落子即应邀') : showingGame.status === 'draw' ? '平局'
         : showingGame.endReason === 'resigned' ? (showingGame.resignedBy === you ? '你已认输，本局结束' : '好友已认输，你赢了')
         : showingGame.status === 'won' ? (showingGame.winner === you ? '你赢了' : '好友赢了')
@@ -313,6 +334,11 @@
       const ended = showingGame && showingGame.status !== 'active'
       foot.append(node('span','pet-gomoku-caption',selected ? '已选 '+coordinate(selected.x,selected.y)+' · 尚未落子' : '15 × 15 · 先连成五子获胜'))
       if (ended) {
+        if (canInvite && you === 'black') {
+          const swap = button('换先手再邀请','pet-gomoku-button',()=>{nextRound=true;void send(true)})
+          swap.disabled = pending
+          foot.append(swap)
+        }
         const again = button('再来一局','pet-gomoku-button pet-gomoku-primary',()=>{nextRound=true;selected=null;render()})
         again.disabled = pending
         foot.append(again)
@@ -321,7 +347,12 @@
         cancel.disabled = pending
         foot.append(cancel)
       } else {
-        const confirm = button(showingGame ? '确认落子' : '落子并邀请', 'pet-gomoku-button pet-gomoku-primary pet-gomoku-invite-action',send)
+        if (!showingGame && canInvite && !selected) {
+          const invite = button('邀请好友先手','pet-gomoku-button pet-gomoku-primary',()=>send(true))
+          invite.disabled = pending
+          foot.append(invite)
+        }
+        const confirm = button(showingGame?.invite ? '应邀并落子' : showingGame ? '确认落子' : '落子并邀请', 'pet-gomoku-button pet-gomoku-primary pet-gomoku-invite-action',()=>send())
         confirm.disabled = !playable() || !selected
         if (selected) foot.append(button('取消选择','pet-gomoku-button',()=>{selected=null;render()}))
         if (showingGame?.invite?.canDecline) {
@@ -339,7 +370,7 @@
           end.disabled = pending
           foot.append(end)
         }
-        foot.append(confirm)
+        if (!standalone || selected || showingGame?.invite || (!showingGame && !canInvite)) foot.append(confirm)
       }
       panel.append(foot)
       if (endTarget && canEnd()) {

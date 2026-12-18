@@ -99,6 +99,7 @@
     },
     onTyping: callback => subscribe('prototype-typing', callback, false),
     onKeycap: callback => subscribe('prototype-keycap', callback),
+    onTypingBrick: callback => subscribe('prototype-typing-brick', callback),
     onKeycapsClear: callback => subscribe('prototype-keycaps-clear', callback),
     onMusicChoice: callback => subscribe('prototype-music-choice', callback),
     musicAction: roleId => invoke('active_music_action',{roleId}),
@@ -179,7 +180,7 @@
     },
     sendChat(draft) { return invoke("send_desktop_heart", {client:draft?.clientId}) },
     openChat() { return invoke('open_pet_chat').catch(console.error) },
-    openGames() { return invoke('open_pet_games').catch(console.error) },
+    openGames(target) { return invoke('game_room',{action:'open',target}).catch(console.error) },
     onGameNotices(callback) {
       let delivered=false
       return listen('prototype-game-notices',({payload}) => { delivered=true; callback(payload) }).then(() => invoke('pet_game_notices')).then(data => {

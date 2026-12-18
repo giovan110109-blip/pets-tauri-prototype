@@ -31,6 +31,7 @@ canvas { display:block; width:auto; max-width:100%; max-height:116px; }
 #placeholder { padding:10px; color:var(--muted); }
 #status { margin-bottom:10px; padding:8px 10px; border-radius:8px; background:#f6eee4; overflow-wrap:anywhere; }
 #status.error { color:#922d16; }
+#status button { margin-left:8px; min-height:28px; padding:3px 8px; font-size:12px; }
 .segments { display:grid; grid-template-columns:repeat(4,1fr); gap:2px; padding:3px; margin:12px 0; border-radius:10px; background:#f1ebe5; }
 .segments button { min-height:28px; border:0; background:transparent; color:var(--muted); border-radius:7px; font-size:12px; }
 .segments button[aria-pressed="true"] { color:var(--accent); background:#fffbf7; box-shadow:0 1px 3px #6d4f3c1a; }

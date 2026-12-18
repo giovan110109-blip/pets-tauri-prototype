@@ -25,7 +25,7 @@ test('the action detail offers publish, hide or republish; never lets a download
       return {...ctx.selectedExtra,publicHidden:hidden}
     },
   }
-  const scope = vm.createContext({ roleActionsUI:form,ctx, api,$:make, readExtraAllowed:() => false,friendDirty:false,musicLoaded:false,
+  const scope = vm.createContext({ roleActionsUI:form,ctx, api,$:make, readExtraAllowed:() => false,friendDirty:false,needsRefresh:false,musicLoaded:false,
     assembly:{active:true,local:[],preferences:{ok:true}}, busy:value=>ctx.locked=value,
     renderActions(){},renderAssembly(){}, loadCommunity(){},message:err=>err.message,
     petFeedback:{confirm:async()=>accept,toast(){}},

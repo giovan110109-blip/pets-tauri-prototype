@@ -28,7 +28,7 @@ impl Effects{
             .chain(data["recentReminders"].as_array().into_iter().flatten().take(60).filter(|row|row["gameNotice"]==true));
         for row in every{
             let Some(id)=row["id"].as_str().filter(|id|asset_id(id))else{continue;};
-            if !row["social"].is_null(){continue;}
+            if !row["social"].is_null()||row["gameResult"]==true{continue;}
             let group=row["conversationId"].as_str().and_then(group_id).is_some();
             let (kind,timestamp,ttl)=match (row["sender"].as_str(),row["kind"].as_str()){
                 (Some("pet"),Some("reminder")) if !group=>("confirmation",&row["confirmedAt"],1_600),

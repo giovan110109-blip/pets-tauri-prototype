@@ -41,8 +41,11 @@ fn route(input:&str,body:Option<&Value>)->Option<(Method,String)>{
 }
 #[tauri::command]
 pub async fn pet_game_request(window:WebviewWindow,path:String,body:Option<Value>)->Value{
-    if window.label()!="chat"{return failed("请从互动窗口操作。");}
-    let Some((method,path))=route(&path,body.as_ref())else{return failed("互动游戏请求无效。");};
+    if !matches!(window.label(),"chat"|"games"){return failed("请从互动窗口操作。");}
+    request(&window,&path,body).await
+}
+pub(crate) async fn request(window:&WebviewWindow,path:&str,body:Option<Value>)->Value{
+    let Some((method,path))=route(path,body.as_ref())else{return failed("互动游戏请求无效。");};
     let accounts=window.state::<Accounts>();
     let Some((owner,_))=accounts.role_identity()else{return failed("请登录桌宠。");};
     let Some(token)=accounts.role_token(&owner)else{return failed("请登录桌宠。");};
@@ -51,17 +54,29 @@ pub async fn pet_game_request(window:WebviewWindow,path:String,body:Option<Value
         return failed("账号已切换。");
     }
     match response{
-        Ok(data) if data.is_object()=>json!({"ok":true,"data":data}),
+        Ok(data) if data.is_object()=>{
+            let message=&data["gameMessage"];
+            if message["gameNotice"]==true && message["sender"]=="pet" && message["senderId"]==owner &&
+                message["id"].as_str().is_some_and(asset_id) && message["conversationId"].as_str().is_some_and(chat::conversation){
+                let rows=std::slice::from_ref(message);
+                window.state::<chat::cache::Cache>().remember_live(&owner,rows);
+                if let Some(chat)=window.get_webview_window("chat"){let _=chat.emit("prototype-chat-messages",rows);}
+            }
+            json!({"ok":true,"data":data})
+        },
         Ok(_)=>failed("互动游戏响应无效。"),
         Err(e) if e.status()==404=>json!({"ok":false,"status":404,"message":e.message}),
         Err(e)=>json!({"ok":false,"status":e.status(),"message":e.message}),
     }
 }
 
-fn clean(input:&Value)->Vec<Value>{
+pub(crate) fn game_id(id:&str)->bool{
+    (16..=64).contains(&id.len())&&id.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-')
+}
+pub(crate) fn clean(input:&Value)->Vec<Value>{
     input.as_array().into_iter().flatten().take(20).filter_map(|row|{
         let kind=row["kind"].as_str().filter(|kind|matches!(*kind,"gomoku"|"draw"))?;
-        let id=row["gameId"].as_str().filter(|id|(16..=64).contains(&id.len())&&id.bytes().all(|b|b.is_ascii_hexdigit()||b==b'-'))?;
+        let id=row["gameId"].as_str().filter(|id|game_id(id))?;
         let version=row["version"].as_u64().filter(|n|*n<=9_007_199_254_740_991)?;
         let mut notice=json!({"kind":kind,"gameId":id,"version":version});
         if let Some(peer)=row["peerId"].as_str().filter(|id|asset_id(id)){
@@ -71,11 +86,12 @@ fn clean(input:&Value)->Vec<Value>{
             let group=row["groupId"].as_str().filter(|id|valid_target("groupId",id))?;
             notice["groupId"]=if group.starts_with("pet-group:"){json!(group)}else{json!(format!("pet-group:{group}"))};
         }else{return None;}
+        if matches!(row["event"].as_str(),Some("invite"|"turn"|"guess")){notice["event"]=row["event"].clone();}
         Some(notice)
     }).collect()
 }
 fn emit(app:&AppHandle,data:&Value){
-    for label in ["pet","chat"]{
+    for label in ["pet","chat","games"]{
         if let Some(window)=app.get_webview_window(label){let _=window.emit("prototype-game-notices",data);}
     }
 }
@@ -89,24 +105,19 @@ pub fn publish(app:&AppHandle,owner:&str,input:&Value){
     if changed{emit(app,&data);}
 }
 pub fn clear(app:&AppHandle){
+    crate::game_room::reset(app);
     let state=app.state::<Notices>();
     if let Ok(mut data)=state.0.lock(){*data=None;}
     emit(app,&json!([]));
 }
 #[tauri::command]
 pub fn pet_game_notices(window:WebviewWindow)->Value{
-    if !matches!(window.label(),"pet"|"chat"){return json!([]);}
+    if !matches!(window.label(),"pet"|"chat"|"games"){return json!([]);}
     let Some((owner,_))=window.state::<Accounts>().role_identity()else{return json!([]);};
     let state=window.state::<Notices>();
     let data=state.0.lock().ok().and_then(|v|v.as_ref().filter(|(id,_)|id==&owner).map(|(_,data)|data.clone()));
     data.unwrap_or_else(||json!([]))
 }
-#[tauri::command]
-pub fn open_pet_games(window:WebviewWindow)->Result<(),String>{
-    if window.label()!="pet"{return Err("请从桌宠打开互动。".into());}
-    chat::open_games(window.app_handle()).map_err(|e|e.to_string())
-}
-
 #[cfg(test)]
 mod tests{
     use super::*;

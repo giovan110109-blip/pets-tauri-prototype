@@ -59,7 +59,9 @@
       })
     },
     onChatConversations: callback => subscribe('prototype-chat-conversations',([items,requests]) => callback(items,requests)),
+    openGames: target => invoke('game_room',{action:'open',target}),
     gameRequest: (path,body) => invoke('pet_game_request',{path,body}),
+    onDrawProgress: callback => subscribe('prototype-draw-progress',callback),
     onGameNotices(callback) {
       let delivered=false
       return subscribe('prototype-game-notices',data => { delivered=true; callback(data) }).then(() => invoke('pet_game_notices')).then(data => {

@@ -1055,6 +1055,9 @@ window.addEventListener('keydown', (event) => {
 window.pet.onKeycap?.((label) => {
   if (!document.hasFocus()) showKeycap(label) // Do not paint a focused press twice.
 })
+window.pet.onTypingBrick?.(() => {
+  if (!document.hasFocus()) showKeycap(globalThis.petTypingBricks?.anonymousLabel)
+})
 function clearKeycaps() {
   clearTimeout(localTypingTimer)
   localTypingTimer = undefined
@@ -1146,6 +1149,13 @@ window.pet.onChatUnread((unread) => {
   unreadDot.hidden = !unread
   if (unreadEnvelope) unreadEnvelope.hidden = !unread
   messageButton.setAttribute('aria-label', unread ? '消息，有未读消息' : '消息')
+})
+const gameBadge = document.querySelector('#pet-games')
+if (gameBadge) window.pet.onGameNotices?.(items => {
+  gameBadge.hidden = !items.length
+  gameBadge.textContent = '游戏 ' + items.length
+  gameBadge.title = items.length === 1 ? (items[0].kind === 'draw' ? '去猜画' : '打开五子棋') : '查看待参与的游戏'
+  gameBadge.onclick = () => window.pet.openGames(items.length === 1 ? items[0] : null)
 })
 messageButton.addEventListener('click', () => window.pet.openChat())
 unreadEnvelope?.addEventListener('click', () => window.pet.openChat())

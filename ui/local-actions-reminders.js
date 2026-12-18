@@ -5,6 +5,7 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
   const purpose = Object.fromEntries(['random','photo','friend'].map(key => [key,$('purpose-' + key)]))
   let musicChoice, musicLoaded = false
   let assembly, friendDraft = [], friendDirty = false, assemblyEpoch = 0
+  let needsRefresh = false
   const friendNames = new Map(), friendDownloadable = new Set(), friendNamesMissing = new Set(), friendNamesTried = new Set()
   let friendNamesPending = new Set(), friendNamesLoading = false, friendNamesFollowup = false
   const roleActionsUI = Object.fromEntries(['assembly-note','assembly-friends','assembly-timer','assembly-music',
@@ -71,10 +72,10 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
         : typeof api.publishLocalAction !== 'function')
     form.assembly_publish.textContent = linked && !item?.publicHidden ? '隐藏' : '公开'
     form.assembly_publish.disabled = ctx.locked
-    form.assembly_friends.disabled = ctx.locked || !linked || Boolean(item?.publicHidden) || !pref?.ok
+    form.assembly_friends.disabled = ctx.locked || needsRefresh || !linked || Boolean(item?.publicHidden) || !pref?.ok
     form.friend_settings_reload.disabled = ctx.locked
     form.friend_settings_list.inert = ctx.locked
-    form.friend_settings_save.disabled = ctx.locked || !pref?.ok || !friendDirty
+    form.friend_settings_save.disabled = ctx.locked || needsRefresh || !pref?.ok || !friendDirty
   }
   function renderAssembly() {
     const form = roleActionsUI
@@ -274,11 +275,17 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
       }
     }
   }
-  async function loadAssembly() {
+  function matchesDraft(items) {
+    return items.length === friendDraft.length && items.every((item, index) => {
+      const row = friendDraft[index]
+      return item.id === row.id && item.label === row.label && Boolean(item.hidden) === Boolean(row.hidden)
+    })
+  }
+  async function loadAssembly(saveError = '') {
     const target = ctx.role
     if (!target) return
     const epoch = ++assemblyEpoch
-    if (typeof api.musicSetting === 'function') {
+    if (!musicLoaded && typeof api.musicSetting === 'function') {
       void api.musicSetting(target.id).then(value => {
         if (target !== ctx.role || epoch !== assemblyEpoch) return
         musicChoice = value
@@ -287,17 +294,45 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
       }).catch(() => {})
     }
     if (typeof api.assembly !== 'function') return
-    roleActionsUI.friend_settings_note.textContent = '正在读取设置…'
+    const note = roleActionsUI.friend_settings_note
+    note.textContent = needsRefresh ? '正在核对保存结果…' : '正在读取设置…'
+    let next
     try {
-      const next = await api.assembly(target.id)
-      if (target !== ctx.role || epoch !== assemblyEpoch) return
-      assembly = next
+      next = await api.assembly(target.id)
     } catch {
       if (target !== ctx.role || epoch !== assemblyEpoch) return
-      assembly = undefined
+      note.textContent = '读取失败，请点击刷新重试。'
+      return
     }
+    if (target !== ctx.role || epoch !== assemblyEpoch) return
+    if (assembly?.preferences?.ok && !next.preferences?.ok) {
+      note.textContent = needsRefresh ? '无法确认保存结果，请点击刷新重试。' : next.preferences?.message || '读取失败，请点击刷新重试。'
+      return
+    }
+    const changed = next.preferences?.data?.revision !== assembly?.preferences?.data?.revision
+    const confirmed = needsRefresh && matchesDraft(prefItems(next.preferences.data))
+    if (friendDirty && changed && !confirmed) {
+      if (saveError) {
+        note.textContent = '远端设置已变化，已保留当前编辑。请刷新核对。'
+        return
+      }
+      const replace = await petFeedback.confirm({
+        title: '好友提醒已更新',
+        message: '使用最新设置会丢弃未保存的名称、勾选和排序。取消可保留当前编辑。',
+        confirmLabel: '使用最新设置', destructive: true,
+      })
+      if (target !== ctx.role || epoch !== assemblyEpoch) return
+      if (!replace) {
+        note.textContent = '已保留当前编辑。远端设置已变化，请刷新后再保存。'
+        return
+      }
+    }
+    needsRefresh = false
+    assembly = next
     renderAssembly()
-    renderFriendSettings(true)
+    renderFriendSettings(!friendDirty || changed || confirmed)
+    if (confirmed) note.textContent = '已确认好友提醒设置与当前编辑一致。'
+    else if (saveError) note.textContent = saveError
     if ($('standard-assembly').open) void loadFriendNames()
   }
   async function saveExtraFriend(target, item, enabled) {
@@ -407,12 +442,23 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
   })
   roleActionsUI.friend_settings.addEventListener('submit', async (event) => {
     event.preventDefault()
-    if (ctx.locked || !friendDirty || !assembly?.preferences?.ok) return
+    if (ctx.locked || needsRefresh || !friendDirty || !assembly?.preferences?.ok) return
     busy(true)
     try {
-      const data = assembly.preferences.data
-      const result = await api.saveFriendSettings(ctx.role.id, friendDraft, data.revision)
-      if (!result?.ok) throw new Error(result?.message || '好友设置未保存。')
+      const target = ctx.role
+      const revision = assembly.preferences.data.revision
+      let result
+      try {
+        result = await api.saveFriendSettings(target.id, friendDraft, revision)
+      } catch (error) {
+        result = { ok:false, message:message(error) }
+      }
+      if (target !== ctx.role) return
+      if (!result?.ok) {
+        needsRefresh = true
+        await loadAssembly(result?.message || '好友设置未保存。')
+        return
+      }
       assembly.preferences = result
       renderAssembly()
       renderFriendSettings(true)
@@ -423,6 +469,7 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
   })
   function reset() {
     assemblyEpoch++
+    needsRefresh = false
     musicChoice = undefined
     musicLoaded = false
     assembly = undefined

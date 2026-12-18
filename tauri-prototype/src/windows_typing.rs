@@ -7,7 +7,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use tauri::{Emitter, Runtime, WebviewWindow};
+use tauri::{Emitter, Manager, Runtime, WebviewWindow};
 
 type Hwnd = *mut c_void;
 const WM_INPUT: u32 = 0xff;
@@ -186,6 +186,15 @@ pub fn start<R: Runtime>(window: WebviewWindow<R>) {
         let mut activity = TypingActivity::default();
         while typing_activity::current(epoch) {
             let count = input.drain();
+            // One anonymous pulse per batch. Key identities never leave Raw Input.
+            if count > 0
+                && window.state::<crate::desktop_appearance::Appearance>().cross_app_keycaps()
+                && window.emit_to(
+                    tauri::EventTarget::webview_window("pet"), "prototype-typing-brick", ()
+                ).is_err()
+            {
+                return;
+            }
             if let Some(next) = activity.update(Instant::now(), true, count) {
                 if window.emit("prototype-typing", next).is_err() {
                     return;

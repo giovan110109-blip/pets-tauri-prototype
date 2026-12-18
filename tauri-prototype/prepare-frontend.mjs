@@ -13,7 +13,7 @@ for (const dir of ['dist/ui', 'dist/assets/brand', 'dist/build']) mkdirSync(here
 for (const file of ['glass-heart.css', 'pet.css', 'pet.js', 'typing-bricks.js', 'desktop-appearance.js', 'desktop-popup-resize.css', 'pet-motion-data.js', 'football-ball.svg', 'theme.css', 'feedback.css',
   'bubble.css', 'bubble.js', 'personal-reminders.css', 'personal-reminders.js','mcp-settings.css','mcp-settings.js','feedback-window.js','update-prompt.js','update-prompt.css', 'account.css', 'account.js', 'profile.css', 'profile.js', 'role-picker.js', 'role-picker.css', 'local-actions.js', 'local-actions.css',
   'local-actions-preview.js', 'local-actions-receiving.js', 'local-actions-community.js', 'local-actions-reminders.js', 'pet-select.css', 'pet-select-chevron.svg', 'chat.css', 'chat.js', 'chat-presence.css', 'chat-presence.js',
-  'chat-mentions.js', 'pet-social.css', 'pet-social.js', 'pet-social-art.js', 'game-gomoku.js', 'game-gomoku.css', 'game-draw.js', 'game-draw.css', 'pet-visitor.css','pet-visitor.js']) {
+  'chat-mentions.js', 'pet-social.css', 'pet-social.js', 'pet-social-art.js', 'games.js', 'games.css', 'game-gomoku.js', 'game-gomoku.css', 'game-draw.js', 'game-draw.css', 'pet-visitor.css','pet-visitor.js']) {
   copyFileSync(here('../ui/' + file), here('dist/ui/' + file))
 }
 for (const file of ['spritesheet.webp', 'reminder-sprites.webp', 'reaction-sprites.webp', 'typing-sprites.webp',
@@ -30,7 +30,7 @@ buildSync({
   outfile: here('dist/build/chat-controls.js'),
   bundle: true, minify: true, format: 'iife',
 })
-for (const [name, bridge] of Object.entries({ pet: 'pet-prototype-bridge.js', account: 'account-bridge.js', profile: 'account-bridge.js', 'role-picker': 'role-picker-bridge.js', 'local-actions':'action-library-bridge.js', chat:'chat-bridge.js', bubble:'bubble-bridge.js', 'personal-reminders':'timers-bridge.js','pet-visitor':'visitor-bridge.js','mcp-settings':'mcp-bridge.js','feedback-window':'mcp-confirm-bridge.js','update-prompt':'update-bridge.js' })) {
+for (const [name, bridge] of Object.entries({ pet: 'pet-prototype-bridge.js', account: 'account-bridge.js', profile: 'account-bridge.js', 'role-picker': 'role-picker-bridge.js', 'local-actions':'action-library-bridge.js', chat:'chat-bridge.js', games:'games-bridge.js', bubble:'bubble-bridge.js', 'personal-reminders':'timers-bridge.js','pet-visitor':'visitor-bridge.js','mcp-settings':'mcp-bridge.js','feedback-window':'mcp-confirm-bridge.js','update-prompt':'update-bridge.js' })) {
   const html = readFileSync(here('../ui/' + name + '.html'), 'utf8')
   const marker = name === 'chat' ? '<script src="../build/chat-controls.js" defer></script>'
     : name === 'pet-visitor' ? '<script defer src="pet-visitor.js"></script>'
@@ -40,7 +40,7 @@ for (const [name, bridge] of Object.entries({ pet: 'pet-prototype-bridge.js', ac
   // Tauri's CSP, not the Electron-only meta tag, controls renderer IPC.
   let page = html.replace(/  <meta http-equiv="Content-Security-Policy"[^>]*>\r?\n/, '')
     .replace(marker, '<script src="' + bridge + '" defer></script>\n  ' + marker)
-  if (name !== 'pet' && name !== 'pet-visitor') {
+  if (name !== 'pet' && name !== 'pet-visitor' && name !== 'games') {
     page = page.replace('</head>', '  <link rel="stylesheet" href="desktop-popup-resize.css">\n  <script src="desktop-appearance.js" defer></script>\n</head>')
   }
   assert.ok(!page.includes('Content-Security-Policy'))

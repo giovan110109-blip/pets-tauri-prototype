@@ -63,7 +63,8 @@
     NumpadDivide:'/', NumpadEqual:'=', NumpadEnter:'↵', NumpadComma:',',
     IntlBackslash:'§', IntlYen:'¥', IntlRo:'_',
   }
-  const namedLabels = new Set([...Object.values(specialKeys), 'F21','F22','F23','F24'])
+  const anonymousLabel = "•"
+  const namedLabels = new Set([anonymousLabel, ...Object.values(specialKeys), 'F21','F22','F23','F24'])
   function validLabel(label) {
     return typeof label === 'string' && (/^[!-~§¥]$/.test(label) ||
       /^F(?:[1-9]|1[0-9]|2[0-4])$/.test(label) || namedLabels.has(label))
@@ -315,7 +316,7 @@
     return api
   }
 
-  const api = {measure, makeBrick, advance, mount, keyLabel, validLabel, contacts, collide, simulate, keycapFont}
+  const api = {anonymousLabel, measure, makeBrick, advance, mount, keyLabel, validLabel, contacts, collide, simulate, keycapFont}
   if (typeof module === 'object' && module.exports) module.exports = api
   else globalThis.petTypingBricks = api
 })()

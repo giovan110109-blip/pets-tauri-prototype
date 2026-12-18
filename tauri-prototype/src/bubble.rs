@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 
 #[derive(Clone)]
 struct Notice{
+    game:Option<Value>,due:Option<Instant>,
     id:String,conversation:Option<String>,title:String,body:String,motion:Option<String>,reference:Option<Value>,
     expires:Instant,local:bool,time:Option<String>,local_action:Option<crate::timers::LocalAction>,kind:&'static str,
 }
@@ -36,7 +37,7 @@ fn read(row:&Value,server:i64,floor:Option<i64>,now:Instant)->Option<Notice>{
     let motion=if knock||row["gameNotice"]==true{None} else if has_ref{None}else{
         Some(row["preset"].as_str().filter(|p|preset.is_some()&&MOTIONS.contains(p)).unwrap_or("wave").into())
     };
-    Some(Notice{id:id.into(),conversation:if knock{None}else{conversation.map(str::to_owned)},title,body,motion,reference,
+    Some(Notice{due:None,game:None,id:id.into(),conversation:if knock{None}else{conversation.map(str::to_owned)},title,body,motion,reference,
         expires:now+Duration::from_millis((120_000-age.max(0)) as u64),local:false,time:None,local_action:None,
         kind:if row["gameNotice"]==true{"game"}else{"friend"}})
 }
@@ -70,6 +71,7 @@ impl Bubbles{
         for row in rows.iter().chain(["recentReminders","recentKnocks"].into_iter()
             .flat_map(|k|data[k].as_array().into_iter().flatten().take(60))){
             let Some(item)=read(row,server,floor,now)else{continue;};
+            if item.kind=="game"{continue;}
             if !state.seen.insert(item.id.clone()){continue;}
             state.order.push_back(item.id.clone());
             if state.order.len()>1024{if let Some(id)=state.order.pop_front(){state.seen.remove(&id);}}
@@ -104,13 +106,96 @@ pub fn local(app:&AppHandle,token:&str,id:String,title:String,body:String,time:S
     }
     if state.pending.len()<60{
         let kind=if id.starts_with("context/"){"daily"}else{"scheduled"};
-        state.pending.push_back(Notice{id,title,body,motion,conversation:None,reference:None,
+        state.pending.push_back(Notice{due:None,game:None,id,title,body,motion,conversation:None,reference:None,
             expires:Instant::now()+expires,local:true,time:Some(time),local_action,kind});
     }
     store.wake.notify_one();
 }
-pub fn ingest(app:&AppHandle,token:&str,rows:&[Value],data:&Value,floor:Option<i64>){
-    app.state::<Bubbles>().ingest(token,rows,data,floor);
+pub fn ingest(app:&AppHandle,token:&str,rows:&[Value],data:&Value,floor:Option<i64>,directory:Option<&Value>){
+    let store=app.state::<Bubbles>();
+    store.ingest(token,rows,data,floor);
+    let foreground=crate::game_room::foreground(app);
+    let muted=app.state::<crate::game_room::Room>().muted.load(std::sync::atomic::Ordering::Relaxed);
+    let players=if data["gameNotices"].as_array().is_some_and(|v|!v.is_empty()){
+        directory.map(crate::game_room::targets).unwrap_or_default()
+    }else{Vec::new()};
+    let mut state=store.state.lock().unwrap();
+    if state.token.as_deref()!=Some(token){return;}
+    if data["gameNotices"].is_array(){sync_games(&mut state,data,floor,&players,&foreground,muted);}
+    game_results(&mut state,rows,data,floor,&foreground,muted);
+    store.wake.notify_one();
+}
+fn game_results(state:&mut State,rows:&[Value],data:&Value,floor:Option<i64>,foreground:&Value,muted:bool){
+    let Some(server)=data["serverTime"].as_i64()else{return;};
+    let progress=data["drawProgress"].as_array().into_iter().flatten().take(20).map(|row|(row,true));
+    let received=rows.iter().chain(data["recentReminders"].as_array().into_iter().flatten().take(60))
+        .filter(|row|row["gameResult"]==true&&matches!(row["gameKind"].as_str(),Some("gomoku"|"draw"))&&row["sender"]=="admin").map(|row|(row,false));
+    let mut results:Vec<_>=progress.chain(received).collect();
+    results.sort_by_key(|(row,_)|(row["createdAt"].as_str(),row["id"].as_str()));
+    for (row,live) in results{
+        let chess=row["gameKind"]=="gomoku";
+        let Some(game)=row["gameId"].as_str().filter(|id|crate::games::game_id(id))else{continue;};
+        let Some(conv)=row["conversationId"].as_str().filter(|id|chat::conversation(id))else{continue;};
+        let Some(message)=row["id"].as_str().filter(|id|asset_id(id))else{continue;};
+        let id=format!("result/{game}/{message}/{}",row["version"].as_u64().unwrap_or(0));
+        if !state.seen.insert(id.clone()){continue;}
+        state.order.push_back(id.clone());
+        if state.order.len()>1024{if let Some(old)=state.order.pop_front(){state.seen.remove(&old);}}
+        let Some(stamp)=row["createdAt"].as_str().and_then(|s|DateTime::parse_from_rfc3339(s).ok()) else{continue;};
+        let age=server.saturating_sub(stamp.timestamp_millis());
+        if !(-6000..120000).contains(&age)||floor.is_some_and(|t|stamp.timestamp_millis()<=t){continue;}
+        let prefix=format!("result/{game}/");
+        state.pending.retain(|n|!n.id.starts_with(&prefix));
+        if state.active.as_ref().is_some_and(|a|a.notice.id.starts_with(&prefix)){state.active=None;}
+        let group=chat::group_id(conv).is_some();
+        let visible=foreground["kind"]==if chess{"gomoku"}else{"draw"} && (foreground["groupId"]==conv ||
+            (!group && foreground["peerId"]==row["senderId"] && row["senderId"].is_string()));
+        if muted || visible || state.pending.len()>=60{continue;}
+        let name=clean(&row["senderName"],32);
+        let label=if chess{"五子棋"}else{"你画我猜"};
+        let title=match row["gameOutcome"].as_str(){
+            Some("sender")=>format!("{label} · {name}赢了"),
+            Some("peer")=>format!("{label} · 你赢了"),
+            Some("tie")=>format!("{label} · 平局"),
+            Some("group") if row["gameLeader"].is_string()=>format!("{} 最先猜对",clean(&row["gameLeader"],24)),
+            _ if live=>"你画我猜 · 群进度".into(),
+            _ if group=>"你画我猜 · 群结果".into(),
+            _=>format!("{label} · {name}"),
+        };
+        state.pending.push_back(Notice{due:None,game:None,id,title,body:clean(&row["text"],150),kind:"game",
+            conversation:None,motion:None,reference:None,local:false,time:None,local_action:None,
+            expires:Instant::now()+Duration::from_millis((120000-age.max(0))as u64)});
+    }
+}
+fn sync_games(state:&mut State,data:&Value,floor:Option<i64>,players:&[Value],foreground:&Value,muted:bool){
+    let Some(server)=data["serverTime"].as_i64() else{return;};
+    let mut valid=HashSet::new();
+    for mut row in crate::games::clean(&data["gameNotices"]){
+        let draw=row["kind"]=="draw";
+        let invite=row["event"]=="invite" || (!draw && row["version"]==1);
+        let id=format!("game/{}/{}",row["gameId"],if draw{0}else{row["version"].as_u64().unwrap_or(0)});
+        let suppressed=muted || (foreground["kind"]==row["kind"] && crate::game_room::same(foreground,&row));
+        if !suppressed{valid.insert(id.clone());}
+        if !state.seen.insert(id.clone()){continue;}
+        state.order.push_back(id.clone());
+        if state.order.len()>1024{if let Some(old)=state.order.pop_front(){state.seen.remove(&old);}}
+        if suppressed || state.pending.len()>=60{continue;}
+        let Some(raw)=data["gameNotices"].as_array().and_then(|items|items.iter().find(|n|n["gameId"]==row["gameId"])) else{continue;};
+        let Some(stamp)=raw["updatedAt"].as_str().and_then(|s|DateTime::parse_from_rfc3339(s).ok()) else{continue;};
+        let age=server.saturating_sub(stamp.timestamp_millis());
+        if !(-6000..120000).contains(&age)||floor.is_some_and(|t|stamp.timestamp_millis()<=t){continue;}
+        let name=players.iter().find(|p|crate::game_room::same(p,&row)).and_then(|p|p["label"].as_str()).unwrap_or(if row["groupId"].is_string(){"群聊"}else{"好友"});
+        row["label"]=json!(name);
+        let (title,body)=if draw{("你画我猜",format!("{name} 有一张画等你猜"))}
+            else if invite{("五子棋邀请",format!("{name} 邀请你下五子棋"))}
+            else{("轮到你了",format!("{name} 已落子，轮到你了"))};
+        state.pending.push_back(Notice{due:None,id,game:Some(row),title:title.into(),body,kind:"game",conversation:None,
+            motion:None,reference:None,local:false,time:None,local_action:None,
+            expires:Instant::now()+Duration::from_millis((120000-age.max(0))as u64)});
+    }
+    let keep=|n:&Notice|n.kind!="game"||(!muted&&(n.game.is_none()||valid.contains(&n.id)));
+    state.pending.retain(keep);
+    if state.active.as_ref().is_some_and(|a|!keep(&a.notice)){state.active=None;}
 }
 fn place(bubble:&WebviewWindow, pet:&WebviewWindow,height:Option<u32>)->tauri::Result<()>{
     let Some(monitor)=pet.current_monitor()? else{return Ok(());};
@@ -200,7 +285,7 @@ pub async fn run(app:AppHandle){
             state.pending.retain(|notice|notice.expires>now);
             if state.active.as_ref().is_some_and(|active|active.end<=now||(!visible&&!active.notice.local)){state.active=None;}
             if state.active.is_none(){
-                if let Some(index)=state.pending.iter().position(|item|item.local||visible){
+                if let Some(index)=state.pending.iter().position(|item|(item.local||visible)&&item.due.is_none_or(|due|due<=now)){
                     let notice=state.pending.remove(index).unwrap();
                     let end=now+Duration::from_secs(if notice.local{30}else{10});
                     state.serial=state.serial.wrapping_add(1);
@@ -230,17 +315,43 @@ pub async fn run(app:AppHandle){
 }
 fn payload(active:&Active)->Value{
     json!({"key":active.key,"title":active.notice.title,"body":active.notice.body,"time":active.notice.time,"kind":active.notice.kind,
-        "confirmId":active.notice.conversation.as_ref().map(|_|active.notice.id.as_str())})
+        "game":active.notice.game,"confirmId":active.notice.conversation.as_ref().map(|_|active.notice.id.as_str())})
 }
 #[tauri::command]
 pub async fn bubble_control(window:WebviewWindow,action:String,key:Option<u64>,height:Option<u32>)->Value{
     if window.label()!="bubble"{return Value::Null;}
     let store=window.state::<Bubbles>();
+    if action=="decline" {
+        let target={
+            let mut state=store.state.lock().unwrap();
+            let Some(active)=state.active.as_mut().filter(|a|Some(a.key)==key&&!a.confirming&&a.end>Instant::now())else{return Value::Null;};
+            let Some(game)=active.notice.game.as_ref().filter(|g|g["kind"]=="gomoku"&&g["version"]==1)else{return Value::Null;};
+            active.confirming=true;
+            json!({"peerId":game["peerId"],"gameId":game["gameId"]})
+        };
+        let result=crate::games::request(&window,"gomoku/decline",Some(target)).await;
+        let mut state=store.state.lock().unwrap();
+        if let Some(active)=state.active.as_mut().filter(|a|Some(a.key)==key){
+            if result["ok"]==true{state.active=None;store.wake.notify_one();}
+            else{active.confirming=false;}
+        }
+        return result;
+    }
     let mut state=store.state.lock().unwrap();
     let Some(active)=state.active.as_ref()else{return Value::Null;};
     if action=="current"{return payload(active);}
     if key!=Some(active.key){return Value::Null;}
     match action.as_str(){
+        "snooze" if active.notice.kind=="scheduled"=>{
+            let mut notice=active.notice.clone();
+            let due=Instant::now()+Duration::from_secs(600);
+            notice.due=Some(due);
+            notice.expires=due+Duration::from_secs(120);
+            notice.time=None;
+            state.active=None;
+            state.pending.push_back(notice);
+            store.wake.notify_one();
+        }
         "dismiss"=>{state.active=None;store.wake.notify_one();}
         "resize"=>{
             let local=active.notice.local;
@@ -327,6 +438,55 @@ mod tests{
         assert!(store.state.lock().unwrap().pending.is_empty());
         store.ingest("fixture", &[value], &time,None);
         assert!(store.state.lock().unwrap().pending.is_empty());
+    }
+    #[test]
+    fn draw_results_are_visible_without_a_receipt_or_invitation(){
+        let mut state=State::default();
+        let mut msg=row();
+        msg["gameId"]=json!("e".repeat(24));
+        msg["gameKind"]=json!("draw");
+        msg["gameResult"]=json!(true);
+        msg["text"]=json!("猜错了，还可以猜 2 次。");
+        let poll=json!({"serverTime":1767225602000_i64,"gameNotices":[]});
+        game_results(&mut state,&[msg.clone()],&poll,None,&Value::Null,false);
+        sync_games(&mut state,&poll,None,&[],&Value::Null,false);
+        assert_eq!(state.pending.len(),1);
+        msg["id"]=json!("f".repeat(24));
+        msg["text"]=json!("猜对了！");
+        game_results(&mut state,&[msg.clone(),msg],&poll,None,&Value::Null,false);
+        assert_eq!(state.pending.len(),1);
+        assert_eq!(state.pending[0].body,"猜对了！");
+        assert!(state.pending[0].conversation.is_none()&&state.pending[0].game.is_none());
+    }
+    #[test]
+    fn game_queue_coalesces_drawings_and_replaces_old_turns(){
+        let peer="a".repeat(24);
+        let mut game=json!({"kind":"gomoku","gameId":"b".repeat(24),"peerId":peer,"version":1,
+            "updatedAt":"2026-01-01T00:00:01.000Z"});
+        let mut state=State::default();
+        let poll=|state:&mut State,game:&Value,front:&Value,muted|{
+            sync_games(state,&json!({"serverTime":1767225602000_i64,"gameNotices":[game]}),None,&[],front,muted);
+        };
+        poll(&mut state,&game,&Value::Null,false);
+        poll(&mut state,&game,&Value::Null,false);
+        assert_eq!(state.pending.len(),1);
+        assert!(state.pending[0].conversation.is_none());
+        game["version"]=json!(3);
+        poll(&mut state,&game,&Value::Null,false);
+        assert_eq!(state.pending.len(),1);
+        assert_eq!(state.pending[0].game.as_ref().unwrap()["version"],3);
+        poll(&mut state,&game,&game,false);
+        assert!(state.pending.is_empty());
+        game["version"]=json!(5);
+        poll(&mut state,&game,&Value::Null,true);
+        poll(&mut state,&game,&Value::Null,false);
+        assert!(state.pending.is_empty());
+        game["kind"]=json!("draw");
+        poll(&mut state,&game,&Value::Null,false);
+        state.pending.clear();
+        game["version"]=json!(6);
+        poll(&mut state,&game,&Value::Null,false);
+        assert!(state.pending.is_empty());
     }
     #[test]
     fn game_reminder_keeps_normal_bubble_without_a_second_animation(){

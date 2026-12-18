@@ -33,6 +33,10 @@
   }
   function openGame(s, kind, target = s.games) {
     if (active !== s || s.busy || !gameKinds(target).includes(kind)) return
+    if (pet.openGames) {
+      pet.openGames({...target,kind}).then(() => { if (s === active) dialog.close() }).catch(() => setNote(s,'游戏窗口未能打开，请重试。'))
+      return
+    }
     s.gameReturn = s.view
     s.gameKind = kind
     s.gameTarget = target
@@ -63,13 +67,21 @@
           let summary = '进行中'
           const closedInvite = ['expired','cancelled','declined'].includes(game.status)
           if (closedInvite) summary = game.status === 'expired' ? '邀请已超时' : game.status === 'declined' ? '邀请已拒绝' : '邀请已取消'
-          else if (kind === 'gomoku') summary = game.status !== 'active' ? '已结束' : game.turn === game.you ? '轮到你' : '等好友'
+          else if (game.status === 'won') summary = game.winner === game.you ? '你赢了' : '对方赢了'
+          else if (game.status === 'draw') summary = '平局'
+          else if (kind === 'gomoku') summary = game.turn === game.you ? '轮到你' : '等好友'
+          else if (game.status === 'revealed' && game.guesses) {
+            const first = game.guesses.find(g => g.correct)
+            if (target.groupId) summary = first ? (first.nickname || '群友') + ' 最先猜对' : '无人猜中'
+            else if (!first && game.guesses.length < (game.maxAttempts || 3)) summary = '提前揭晓'
+            else summary = Boolean(first) !== game.isDrawer ? '你赢了' : '对方赢了'
+          }
           else summary = game.status === 'revealed' ? '已揭晓' : !game.isDrawer && game.myCanGuess !== false && game.myResult !== 'correct' ? '待猜' : '等揭晓'
           const row=button('',()=>openGame(s,kind))
           row.classList.add('pet-social-recent-row','pet-social-game-record')
           row.append(recordIcon(kind),el('strong','',gameLabels[kind]),recordBadge(summary,
             closedInvite ? (game.status === 'declined' ? 'negative' : 'muted') :
-              ['已结束','已揭晓'].includes(summary) ? 'done' : 'pending'))
+              game.status !== 'active' ? 'done' : 'pending'))
           list.append(row)
         }
         if (!list.childElementCount) list.append(el('p','pet-social-empty',results.some(r=>r.status==='rejected')?'暂未能读取游戏记录':'还没有游戏记录'))
@@ -766,6 +778,10 @@
   function openGameFromReminder(kind, target, fromDrawer) {
     if (!gameKinds(target).includes(kind)) return
     if (target.groupId ? !/^pet-group:[a-f0-9]{24}$/i.test(target.groupId) : !/^[a-f0-9]{24}$/i.test(target.peerId ?? '')) return
+    if (pet.openGames) {
+      pet.openGames({...target,kind}).catch(() => window.petFeedback?.toast('游戏窗口未能打开，请重试。'))
+      return
+    }
     show({ id: target.groupId || target.peerId, name: target.label, games: target,
       canInteract: true, group: Boolean(target.groupId), socialEnabled: false,
       view: 'game', gameReturn: 'home', gameKind: kind, gameTarget: target, fromDrawer })
@@ -821,7 +837,9 @@
     drawerState = state
     const { id, name, photoVersion, games, group, socialEnabled } = state
     const row = el('div', 'chat-social-drawer-heading')
-    row.append(el('strong', '', group ? '群互动' : '桌宠互动'))
+    const heading = el('strong', '', (group ? '群互动' : '桌宠互动') + ' · ' + name)
+    heading.title = name
+    row.append(heading)
     const record = button('', () => {
       closeDrawer(true)
       if (group) show({ id, name, games, canInteract: true, group: true, view: 'history', fromDrawer: state })

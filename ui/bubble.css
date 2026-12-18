@@ -61,3 +61,7 @@ body[data-popup-manual-size] .bubble {
 }
 body[data-popup-manual-size] .copy { overflow: auto; }
 body[data-popup-manual-size] #body { max-height: none; }
+.bubble[data-kind="game"] #confirm-reminder {
+  color: var(--pet-on-accent); background: var(--pet-accent); border-color: transparent;
+}
+.bubble[data-kind="game"] #confirm-reminder:hover { background: var(--pet-accent-hover); }

@@ -188,7 +188,7 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     let gate=store.unread_gate.lock().await;
     if !current(accounts,owner,token){return Err(());}
     let mut path=cursor.path(!legacy,groups,sync);
-    if !legacy&&flags.is_some_and(|d|d["gamesVersion"]==1){path.push_str("&gameNotices=1");}
+    if !legacy&&flags.is_some_and(|d|d["gamesVersion"]==1){path.push_str("&gameNotices=1&drawProgress=1");}
     let mut data=match accounts.request(Method::GET,&path,Some(token),None,None).await{
         Ok(data)=>data,
         Err(error)=>{
@@ -203,8 +203,11 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     unread(app,data["unread"]==true);
     if let Some(pet)=app.get_webview_window("pet"){
         if page.reset{clear_effects(app);}
-        let incoming=effects.collect(&data,&rows,pet.is_visible().unwrap_or(false));
-        crate::bubble::ingest(app,token,&rows,&data,effects.floor());
+        let mut incoming=effects.collect(&data,&rows,pet.is_visible().unwrap_or(false));
+        if app.state::<crate::game_room::Room>().muted.load(std::sync::atomic::Ordering::Relaxed){
+            incoming.retain(|item|item["kind"]!="interaction");
+        }
+        crate::bubble::ingest(app,token,&rows,&data,effects.floor(),flags);
         if !incoming.is_empty(){let _=pet.emit("prototype-incoming",incoming);}
         for row in rows.iter().filter(|row|row["interaction"]=="football"&&row["sender"]=="pet"){
             if let Some(id)=row["footballReplyTo"].as_str().filter(|id|asset_id(id)){let _=pet.emit("prototype-football-replied",id);}
@@ -239,6 +242,9 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
         }
         if data["sync"]["directory"]==true{let _=window.emit("prototype-chat-directory",());}
         if !rows.is_empty(){let _=window.emit("prototype-chat-messages",&rows);}
+        if let Some(progress)=data["drawProgress"].as_array(){
+            let _=window.emit("prototype-draw-progress",progress);
+        }
         if let Some(summaries)=summary{
             let _=window.emit("prototype-chat-conversations",json!([summaries,data["incomingRequests"]]));
         }

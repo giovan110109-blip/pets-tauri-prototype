@@ -6,7 +6,7 @@ const vm=require('node:vm')
 const files=name=>fs.readFileSync(join(__dirname,'../ui',name),'utf8')
 test('the shared reminder layout renders all sources without changing receipt behavior',async()=>{
   const els=new Map()
-  let render,replied,dismissed=0,height
+  let render,replied,dismissed=0,height,opened,declined=0
   const element=s=>{
     if(!els.has(s))els.set(s,{dataset:{},events:{},attributes:{},getBoundingClientRect:()=>({bottom:151}),
       addEventListener(k,v){this.events[k]=v},setAttribute(k,v){this.attributes[k]=v},
@@ -14,6 +14,7 @@ test('the shared reminder layout renders all sources without changing receipt be
     return els.get(s)
   }
   vm.runInNewContext(files('bubble.js'),{document:{querySelector:element,addEventListener(){}},window:{pet:{
+    openGame(target){opened=target},decline(){declined++;return {ok:true}},
     onReminder(f){render=f},dismiss(){dismissed++},resizeBubble(n){height=n},async confirmBubble(id){replied=id;return {ok:false}}
   }}})
   for(const [kind,label,id] of [['daily','日常提醒',null],['scheduled','定时提醒',null],['friend','好友提醒','1'],['game','游戏提醒','2']]){
@@ -30,5 +31,19 @@ test('the shared reminder layout renders all sources without changing receipt be
   assert.equal(element('#confirm-reminder').disabled,false)
   element('#dismiss-reminder').events.click()
   assert.equal(dismissed,1)
+  const game = {kind:'gomoku',gameId:'round',version:1}
+  render({kind:'game',game},null)
+  assert.equal(element('#confirm-reminder').textContent,'查看邀请')
+  assert.equal(element('#dismiss-reminder').textContent,'稍后')
+  await element('#decline').events.click()
+  assert.equal(declined,1)
+  render({kind:'game',game:{...game,version:3}},null)
+  assert.equal(element('#decline').hidden,true)
+  await element('#confirm-reminder').events.click()
+  assert.equal(opened.version,3)
+  render({kind:'game',body:'猜错了，还可以猜 2 次。'},null)
+  assert.equal(element('#confirm-reminder').hidden,true)
+  assert.equal(element('#body').textContent,'猜错了，还可以猜 2 次。')
+  assert.equal(replied,'2')
 })
 

@@ -80,6 +80,20 @@ function refreshFootballCards() {
     footballStatus.textContent = done ? '已回踢' : allowed ? '轮到你了' : ''
   }
 }
+function gameResultTitle(message) {
+  const mine = message.sender === 'pet'
+  const name = message.gameKind === 'gomoku' ? '五子棋' : '你画我猜'
+  const outcome = message.gameOutcome
+  let result
+  if (outcome === 'sender' || outcome === 'peer') result = (outcome === 'sender') === mine ? '你赢了' : '对方赢了'
+  else if (outcome === 'tie') result = '平局'
+  else if (outcome === 'group') result = message.gameLeader ? message.gameLeader + ' 最先猜对' : '无人猜中'
+  else if (outcome === 'miss') result = mine ? '你猜错了' : '对方猜错了'
+  else if (outcome === 'closed') result = '提前揭晓'
+  else result = '本局结果'
+  return result + ' · ' + name
+}
+
 // Older servers send fixed reminder copy without a game ID. The button only
 // opens the selected conversation's game, and never accepts or starts a round.
 const gameReminderActions = new Map([
@@ -88,7 +102,12 @@ const gameReminderActions = new Map([
   ['发了一张你画我猜，到「互动」猜一下。', { kind: 'draw', button: '进入游戏', text: '发了一张你画我猜。' }],
 ])
 function gameReminderAction(message) {
-  if (message.kind !== 'reminder' || message.localDelivery || message.social || message.preset || message.reminderId) return
+  if (message.gameResult || message.kind !== 'reminder' || message.localDelivery || message.social || message.preset || message.reminderId) return
+  if (message.gameNotice && ['draw','gomoku'].includes(message.gameKind)) {
+    const draw = message.gameKind === 'draw'
+    const mine = message.sender === 'pet'
+    return {kind:message.gameKind,button:'查看对局',text:draw ? (mine ? '发出了一张画。' : '发来了一张画。') : (mine ? '发出了五子棋邀请。' : '邀请你下五子棋。')}
+  }
   return gameReminderActions.get(message.text)
 }
 function gameReminderTarget(message, action) {
@@ -100,11 +119,14 @@ function gameReminderTarget(message, action) {
     return { peerId: selected.peer.id, label }
   }
 }
+let drawProgress = []
 function renderGameReminder(entry) {
   if (!entry.gameButton) return
   const available = !mode && Boolean(gameReminderTarget(entry.message, entry.gameAction))
   entry.gameButton.hidden = !available
-  entry.content.textContent = available ? entry.gameAction.text : entry.message.text
+  const progress = entry.message.sender === 'pet' && entry.message.gameId &&
+    drawProgress.find(p => p.gameId === entry.message.gameId && p.conversationId === entry.message.conversationId)
+  entry.content.textContent = progress?.text || (available ? entry.gameAction.text : entry.message.text)
 }
 const chatStatus = document.querySelector('#chat-status')
 const composer = document.querySelector('.composer')
@@ -389,7 +411,16 @@ function addMessages(items, position, animateReactions = false) {
       sender.textContent = message.senderName?.trim() || '群成员'
       bubble.append(sender)
     }
-    if (message.kind === 'reminder') {
+    if (message.gameResult) {
+      bubble.classList.add('game-result')
+      const headline = document.createElement('strong')
+      headline.textContent = gameResultTitle(message)
+      const outcome = message.gameOutcome
+      const decisive = outcome === 'sender' || outcome === 'peer'
+      if (decisive) bubble.dataset.result = (outcome === 'sender') === (message.sender === 'pet') ? 'won' : 'lost'
+      else if (outcome === 'group' && message.gameLeader) bubble.dataset.result = 'rank'
+      bubble.append(headline,content,time)
+    } else if (message.kind === 'reminder') {
       bubble.classList.add('reminder-card')
       const heading = document.createElement('div')
       heading.className = 'reminder-heading'
@@ -397,7 +428,7 @@ function addMessages(items, position, animateReactions = false) {
       badge.className = 'reminder-bell'
       badge.setAttribute('aria-hidden', 'true')
       const title = document.createElement('strong')
-      title.textContent = message.sender === 'pet' ? '提醒对方' : '收到提醒'
+      title.textContent = message.gameNotice ? '游戏邀请' : message.sender === 'pet' ? '提醒对方' : '收到提醒'
       content.classList.add('reminder-body')
       heading.append(title, time)
       bubble.append(badge, heading, content)
@@ -412,7 +443,8 @@ function addMessages(items, position, animateReactions = false) {
       details.addEventListener('click', () => void openSocialRecord(message.id))
       bubble.append(details)
     }
-    const receipt = message.kind === 'reminder' && !group ? document.createElement('div') : undefined
+    const gameAction = gameReminderAction(message)
+    const receipt = message.kind === 'reminder' && !group && !message.gameNotice && !gameAction ? document.createElement('div') : undefined
     if (receipt) {
       receipt.className = 'reminder-receipt'
       bubble.append(receipt)
@@ -420,7 +452,6 @@ function addMessages(items, position, animateReactions = false) {
     const profile = group && message.senderId
       ? profileTrigger(avatar, message.senderId, selected.conversationId, message.senderName || '群成员') : avatar
     row.append(profile, bubble)
-    const gameAction = gameReminderAction(message)
     let gameButton
     if (gameAction) {
       gameButton = document.createElement('button')
@@ -429,7 +460,7 @@ function addMessages(items, position, animateReactions = false) {
       gameButton.textContent = gameAction.button
       gameButton.onclick = () => {
         const target = !mode && gameReminderTarget(message, gameAction)
-        if (target) window.petSocial?.openGameFromReminder(gameAction.kind, target)
+        if (target) window.petSocial?.openGameFromReminder(gameAction.kind, {...target,gameId:message.gameId})
       }
       bubble.append(gameButton)
     }
@@ -899,12 +930,27 @@ function renderList() {
   const entries = conversations().filter((entry) => (!groups || isGroup(entry)) &&
     matchesSearch(search, conversationName(entry), entry.peer?.username))
   entries.sort((a, b) => (seenPreviews.get(b.conversationId)?.createdAt ?? '').localeCompare(seenPreviews.get(a.conversationId)?.createdAt ?? ''))
-  const signature = JSON.stringify([mode, search, Boolean(friends), Array.isArray(friends?.groups), entries.map((entry) =>
+  const requests = !groups && !search ? incomingFriendRequests() : []
+  const invitations = !groups && !search ? (friends?.groupInvitations || []).filter(i => i.status === 'pending') : []
+  const signature = JSON.stringify([mode, search, requests, invitations, Boolean(friends), Array.isArray(friends?.groups), entries.map((entry) =>
     [entry, unread.get(entry.conversationId), mentionedUnread.has(entry.conversationId), seenPreviews.get(entry.conversationId)])])
   if (listSignature === signature) return
   listSignature = signature
   const list = document.querySelector('#conversation-items')
   list.replaceChildren()
+  for (const item of [...requests,...invitations]) {
+    const group = invitations.includes(item)
+    const summary = document.createElement('span')
+    summary.className = 'identity-copy'
+    const title = document.createElement('strong')
+    title.textContent = group ? item.groupName : peerName(item.peer)
+    const detail = document.createElement('small')
+    detail.textContent = group ? peerName(item.inviter) + ' 邀请你加入' : '申请添加你为好友'
+    summary.append(title,detail)
+    const respond = action => contactAction(() => group ? window.pet.respondChatGroupInvitation(item.id,action)
+      : window.pet.chatFriendRespond(item.id,action), action === 'reject' ? '已拒绝。' : group ? '已加入群聊。' : '已同意好友申请。')
+    list.append(row(summary,button('拒绝',()=>respond('reject')),button(group ? '加入' : '同意',()=>respond('accept'))))
+  }
   for (const entry of entries) {
     const group = isGroup(entry)
     const message = seenPreviews.get(entry.conversationId)
@@ -913,8 +959,8 @@ function renderList() {
     const name = document.createElement('strong')
     name.textContent = conversationName(entry)
     const preview = document.createElement('small')
-    preview.textContent = message
-      ? (group && message.senderName ? message.senderName + '：' : '') + (message.kind === 'heart' ? '爱心' : message.text)
+    preview.textContent = message?.gameResult ? gameResultTitle(message) + ' · ' + message.text : message
+      ? (group && message.senderName ? message.senderName + '：' : '') + (message.kind === 'heart' ? '爱心' : gameReminderAction(message)?.text || message.text)
       : group ? entry.memberCount + ' 位成员' : '私聊'
     if (group && mentionedUnread.has(entry.conversationId)) {
       const flag = document.createElement('span')
@@ -1102,6 +1148,12 @@ function renderContacts() {
       label.className = 'friend-state'
       label.textContent = status
       identity.append(label)
+    }
+    if (entry.canSend && friends.gamesVersion === 1 && window.pet.openGames) {
+      const play = button('游戏', () => window.pet.openGames({peerId:entry.peer.id,label:peerName(entry.peer)})
+        .catch(() => showError('游戏窗口未能打开。')))
+      play.setAttribute('aria-label','和' + peerName(entry.peer) + '玩游戏')
+      controls.push(play)
     }
     if (entry.conversationId) {
       const chat = button('聊天', () => openConversation(entry))
@@ -1518,10 +1570,23 @@ function renderQuickSelection() {
     })
     return control
   })
+  presetEmpty.hidden = buttons.length > 0
+  if (modern && roleReminderFailed && !roleReminderLoading && window.pet.chatRoleReminders && selected?.canSend && !isGroup(selected)) {
+    const retry = document.createElement('button')
+    retry.type = 'button'
+    retry.textContent = '重试读取'
+    retry.addEventListener('click', () => {
+      if (quickReminders.hidden || roleReminderLoading) return
+      quickSettings.focus({ preventScroll: true })
+      const pending = loadRoleReminders()
+      renderQuickSelection()
+      return pending
+    })
+    buttons.push(retry)
+  }
   presetOptions.replaceChildren(...buttons)
   presetEmpty.textContent = roleReminderLoading ? '正在读取对方的动作…'
-    : modern && (roleReminderFailed || !catalog) ? '暂时读不到对方的提醒，重新打开可重试。' : '暂无可用提醒'
-  presetEmpty.hidden = buttons.length > 0
+    : modern && (roleReminderFailed || !catalog) ? '暂时读不到对方的提醒。' : '暂无可用提醒'
   document.querySelector('#preset-limited').hidden = !limited
   if (focused) (buttons.find((item) => item.dataset.preset === focused && !item.disabled) ??
     buttons.find((item) => !item.disabled) ?? quickSettings).focus({ preventScroll: true })
@@ -1818,6 +1883,11 @@ quickEditor.addEventListener('submit', async (event) => {
   }
 })
 
+window.pet.onDrawProgress?.(items => {
+  if (!drawProgress.length && !items.length) return
+  drawProgress = items
+  for (const entry of messages.values()) if (entry.gameAction?.kind === 'draw') renderGameReminder(entry)
+})
 window.pet.onChatSyncReset?.(() => { if (!mode) void loadHistory(undefined, true, true) })
 window.pet.onChatConfirmations?.((items) => {
   for (const item of items) applyConfirmation(item)

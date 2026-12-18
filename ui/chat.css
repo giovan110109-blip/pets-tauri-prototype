@@ -397,3 +397,14 @@ dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
 .football-chat-status:empty { display: none; }
 .message .football-chat-return { color: #fff; background: #426749; border-color: #426749; margin-left: 7px; }
 .message .football-chat-return:hover:not(:disabled) { background: #34553a; }
+
+#messages .message.game-result {
+  display: grid; gap: 4px; padding: 10px 12px; min-width: 0;
+  border: 1px solid var(--pet-line); background: var(--pet-surface);
+}
+.game-result > strong { color: var(--pet-text); font-size: 14px; overflow-wrap: anywhere; }
+#messages .game-result p { font-size: 12px; line-height: 1.5; color: var(--pet-muted); }
+#messages .game-result:is([data-result="won"],[data-result="rank"]) { background: var(--pet-success-soft); }
+.game-result:is([data-result="won"],[data-result="rank"]) > strong { color: var(--pet-success); }
+#messages .game-result[data-result="lost"] { background: var(--pet-accent-soft); }
+.game-result[data-result="lost"] > strong { color: var(--pet-accent); }

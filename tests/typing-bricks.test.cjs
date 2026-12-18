@@ -243,3 +243,25 @@ test('rapid falling keys resolve repeated and floor-level contacts, then disappe
   assert.ok(bodies.length > 2)
   assert.ok(bodies.every(b=>!b.opacity))
 })
+
+test('Windows background typing renders one anonymous brick and ignores focused duplicates', () => {
+  const vm = require('node:vm')
+  const source = fs.readFileSync(path.join(__dirname, '../ui/pet.js'), 'utf8')
+  const start = source.indexOf('window.pet.onTypingBrick?.(')
+  assert.ok(start >= 0)
+  const listener = source.slice(start, source.indexOf('function clearKeycaps()', start))
+  const labels = []
+  let focused = false, pulse
+  const bricks = require('../ui/typing-bricks')
+  vm.runInNewContext(listener, {
+    window: {pet: {onTypingBrick: cb => { pulse = cb }}},
+    document: {hasFocus: () => focused},
+    showKeycap: label => labels.push(label),
+    petTypingBricks: bricks,
+  })
+  pulse('private input')
+  focused = true
+  pulse('not duplicated')
+  assert.equal(bricks.validLabel(bricks.anonymousLabel), true)
+  assert.deepEqual(labels, [bricks.anonymousLabel])
+})

@@ -104,7 +104,7 @@
 }
 .chat-social-drawer[hidden] { display: none !important; }
 .chat-social-drawer-heading { display: flex; align-items: center; gap: 4px; margin-bottom: 3px; }
-.chat-social-drawer-heading strong { font-size: 13px; }
+.chat-social-drawer-heading strong { font-size: 13px; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-social-drawer-heading button, .chat-social-tile {
   background: transparent; border: 0; border-radius: 8px; font: inherit; cursor: pointer;
   color: var(--pet-text, #352923);

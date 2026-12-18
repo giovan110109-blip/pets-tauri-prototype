@@ -62,6 +62,7 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
     )?)?;
     if let Some(owner) = owner.as_deref() {
         root.append(&item("chat", "桌宠聊天")?)?;
+        root.append(&item("games", "小游戏…")?)?;
         root.append(&item("roles", "角色选择…")?)?;
         let actions = Submenu::new(app, "动作", true)?;
         let equipped = app
@@ -129,6 +130,11 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
     preferences.append(&CheckMenuItem::with_id(
         app, "cross-app-keycaps", "跨应用按键落砖", true,
         crate::mac_keycaps::enabled(), None::<&str>,
+    )?)?;
+    #[cfg(target_os = "windows")]
+    preferences.append(&CheckMenuItem::with_id(
+        app, "cross-app-keycaps", "跨应用按键落砖", true,
+        app.state::<crate::desktop_appearance::Appearance>().cross_app_keycaps(), None::<&str>,
     )?)?;
     root.append(&preferences)?;
     let update_item = if updates::available() {
@@ -248,9 +254,21 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
                 refresh(&handle);
             })?;
         }
+        #[cfg(target_os = "windows")]
+        "cross-app-keycaps" => {
+            let prefs = app.state::<crate::desktop_appearance::Appearance>();
+            let enabled = !prefs.cross_app_keycaps();
+            match prefs.set_cross_app_keycaps(enabled) {
+                Ok(()) if !enabled => window.emit("prototype-keycaps-clear", ())?,
+                Ok(()) => {}
+                Err(error) => mcp_import::toast(&app, &error, "warning"),
+            }
+            refresh(&app);
+        }
         "account" => account_windows::open_account(&app, None)?,
         "profile" => account_windows::open_profile(&app)?,
         "chat" => chat::open(&app)?,
+        "games" => crate::game_room::open(&app,serde_json::Value::Null)?,
         "roles" => roles::open(&app)?,
         "actions" => action_assets::open(&app, active(&app).1)?,
         "timers" => timers::open(&app)?,

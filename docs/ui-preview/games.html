@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <base href="../../ui/">
+  <script src="../docs/ui-preview/games-preview.js"></script>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>小游戏 · 本地示例</title>
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="game-gomoku.css">
+  <link rel="stylesheet" href="game-draw.css">
+  <link rel="stylesheet" href="games.css">
+  <script src="game-gomoku.js" defer></script>
+  <script src="game-draw.js" defer></script>
+  <script src="games.js" defer></script>
+</head>
+<body class="pet-ui">
+  <header class="pet-titlebar" data-window-titlebar>
+    <img class="pet-titlebar-icon" src="../assets/icon.png" alt="">
+    <h1 class="pet-window-title">小游戏预览</h1>
+    <button class="pet-button" data-tone="soft" id="home" hidden>全部游戏</button>
+    <label title="本次登录期间暂停游戏气泡，保留待办"><input type="checkbox" id="mute">游戏免打扰</label>
+  </header>
+  <main>
+    <section id="lobby">
+      <div id="pending"></div>
+      <h2>一起玩</h2>
+      <input type="search" class="pet-field" id="search" placeholder="搜索好友或群聊" aria-label="搜索好友或群聊">
+      <div id="players"></div>
+    </section>
+    <section id="round" hidden></section>
+    <p id="error" role="alert"></p>
+  </main>
+</body>
+</html>

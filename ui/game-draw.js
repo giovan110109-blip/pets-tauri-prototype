@@ -57,7 +57,7 @@
   }
   const message = err => typeof err?.message === 'string' && err.message.trim() ? err.message : '操作没成功，请再试一次。'
 
-  function mount({ root, api, target, close, refresh }) {
+  function mount({ root, api, target, close, refresh, standalone, owner, onNotice }) {
     const scope = target?.groupId ? { groupId: target.groupId } : { peerId: target?.peerId }
     const key = scope.groupId ? 'groupId' : 'peerId'
     const query = 'draw?' + key + '=' + encodeURIComponent(scope[key] || '')
@@ -87,6 +87,23 @@
     }
     let terms = []
     let draft = blank()
+    const draftKey = owner && 'draw.v1.' + owner + '.' + query
+    let undoDraft
+    if (draftKey) {
+      try {
+        const saved = JSON.parse(localStorage.getItem(draftKey))
+        if (saved?.strokes?.length && Array.isArray(saved.strokes) && saved.strokes.length <= MAX_STROKES &&
+          saved.strokes.every(s => Array.isArray(s?.points) && s.points.length && s.points.length <= MAX_STROKE_POINTS &&
+            s.points.every(p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite)))) draft = saved
+      } catch {}
+    }
+    function saveDraft() {
+      if (!draftKey) return
+      try {
+        if (draft.strokes.length) localStorage.setItem(draftKey,JSON.stringify(draft))
+        else localStorage.removeItem(draftKey)
+      } catch { note('本机无法保存草稿，离开前请先发送。',true) }
+    }
     let writing = false
     let brush = PALETTE[0][1]
     let width = 4
@@ -166,17 +183,41 @@
         const sameRound = before?.id && before.id === game?.id
         writing = Boolean(writing && (!game || game.status === 'revealed') && (!before || sameRound))
         render(replay && (!sameRound || first))
+        if (first && standalone && (!game || (game.status !== 'active' && draft.strokes.length))) {
+          setTimeout(() => { if (alive() && !writing) loadingTerms() },0)
+        }
       })
+    }
+    const recentKey = owner && 'draw.recent.' + owner
+    let recent = [], category = '', options = []
+    try {
+      const saved = recentKey && JSON.parse(localStorage.getItem(recentKey))
+      if (Array.isArray(saved)) recent = saved.slice(-120)
+    } catch {}
+    function pickTerms(keep) {
+      const pool = terms.filter(t => (!category || t.category === category) && t.id !== draft.termId)
+      const fresh = pool.filter(t => !recent.includes(t.id))
+      options = keep ? terms.filter(t => t.id === draft.termId) : []
+      while (options.length < 3 && pool.length) {
+        const index = fresh.length ? Math.floor(Math.random()*fresh.length) : -1
+        const next = index >= 0 ? fresh.splice(index,1)[0] :
+          pool.reduce((a,b) => recent.indexOf(a.id) < recent.indexOf(b.id) ? a : b)
+        pool.splice(pool.indexOf(next),1)
+        options.push(next)
+      }
+      if (!options.length) return
+      for (const t of options) recent = recent.filter(id => id !== t.id).concat(t.id).slice(-120)
+      if (recentKey) try { localStorage.setItem(recentKey,JSON.stringify(recent)) } catch {}
+      if (!keep) draft.termId = options[0].id
     }
     function loadingTerms() {
       return transact(() => api('draw/terms'), data => {
         terms = Array.isArray(data?.terms) ? data.terms.filter(t => t && typeof t.id === 'string' && typeof t.label === 'string') : []
         if (!terms.length) throw Error('没有可用题目，请稍后再试。')
-        const other = terms.filter(t => t.id !== draft.termId)
-        const choices = other.length ? other : terms
-        if (!terms.some(t => t.id === draft.termId)) draft.termId = choices[Math.floor(Math.random() * choices.length)].id
+        pickTerms(terms.some(t => t.id === draft.termId))
         writing = true
         render()
+        if (draft.strokes.length) note('已恢复上次的画稿。')
       })
     }
     function getCanvas(body, editable) {
@@ -198,13 +239,40 @@
       const { body } = base('画给' + label)
       const term = terms.find(t => t.id === draft.termId)
       const row = $('div', 'pet-draw-row pet-draw-between')
-      row.append($('strong', 'pet-draw-term', '题目：' + (term?.label || '')), button('换题', () => {
-        const options = terms.filter(t => t.id !== draft.termId)
-        if (!options.length) return
-        draft.termId = options[Math.floor(Math.random() * options.length)].id
-        row.firstChild.textContent = '题目：' + terms.find(t => t.id === draft.termId).label
-      }, 'soft'))
-      body.append(row)
+      row.append($('strong', 'pet-draw-term', '题目：' + (term?.label || '')))
+      const choices = $('div', 'pet-draw-row')
+      function shuffle() {
+        pickTerms(Boolean(draft.strokes.length))
+        render()
+      }
+      const categories = [...new Set(terms.map(t => t.category).filter(Boolean))]
+      if (categories.length) {
+        const select = $('select','pet-field pet-draw-category')
+        select.setAttribute('aria-label','题目分类')
+        for (const name of ['',...categories]) {
+          const option = $('option','',name || '全部题目')
+          option.value = name
+          select.append(option)
+        }
+        select.value = category
+        select.onchange = () => { category = select.value; shuffle() }
+        row.append(select)
+      }
+      if (terms.length > 3) row.append(button('换一批',shuffle))
+      for (const next of options) {
+        const chosen = next.id === draft.termId
+        const choice = button(next.label, () => {
+          if (draft.strokes.length) undoDraft = draft
+          draft = {termId:next.id, strokes:[]}
+          saveDraft()
+          render()
+          if (undoDraft) note('已换题，可撤销恢复原画。')
+        },chosen ? 'soft' : 'outline')
+        choice.disabled = chosen
+        choice.setAttribute('aria-pressed',String(chosen))
+        choices.append(choice)
+      }
+      body.append(row,choices)
       const { canvas, ctx } = getCanvas(body, true)
       if (!ctx) { note('画板无法加载。', true); return }
       paint(ctx, draft.strokes)
@@ -230,7 +298,16 @@
       eraseBtn = button('橡皮', () => { erase = !erase; toolState() })
       const undo = button('撤销', () => {
         if (active != null) return
+        if (!draft.strokes.length && undoDraft) {
+          draft = undoDraft
+          undoDraft = null
+          if (!options.some(t => t.id === draft.termId)) pickTerms(true)
+          saveDraft()
+          render()
+          return
+        }
         const removed = draft.strokes.pop()
+        saveDraft()
         if (removed) totalPoints -= removed.points.length
         paint(ctx, draft.strokes)
         update()
@@ -241,7 +318,9 @@
       const footer = $('div', 'pet-draw-row pet-draw-footer')
       const clear = button('清空', () => {
         if (active != null) return
-        draft.strokes = []
+        undoDraft = draft
+        draft = {...draft,strokes:[]}
+        saveDraft()
         totalPoints = 0
         paint(ctx, draft.strokes)
         note('')
@@ -256,6 +335,8 @@
           applyGame(data)
           writing = false
           draft = blank()
+          undoDraft = null
+          saveDraft()
           render()
           note('已发送，等对方来猜。')
         }, true)
@@ -264,7 +345,8 @@
       footer.append(clear, send)
       body.append(footer)
       function update() {
-        undo.disabled = clear.disabled = !draft.strokes.length
+        clear.disabled = !draft.strokes.length
+        undo.disabled = clear.disabled && !undoDraft
         send.disabled = !draft.strokes.some(s => !s.erase)
       }
       function point(e) {
@@ -305,7 +387,7 @@
         }
         paintStroke(ctx, s, start, s.points.length)
       }
-      const release = e => { if (e.pointerId === active) active = null }
+      const release = e => { if (e.pointerId === active) { active = null; saveDraft() } }
       canvas.onpointerup = release
       canvas.onpointercancel = release
       canvas.onlostpointercapture = release
@@ -322,7 +404,7 @@
         body.append(button('再发一张画', loadingTerms, 'primary'))
         return
       }
-      const { header, body } = base(ended ? '答案揭晓' : mine ? '等大家来猜' : '收到一张画',
+      const { header, body } = base(ended ? '答案揭晓' : mine ? (scope.groupId ? '等大家来猜' : '等' + label + '来猜') : (standalone ? label + ' · 猜画' : '收到一张画'),
         mine && ended ? '' : ended ? '' : mine ? '只有你看得到题目。' : '可以边看重播边猜。')
       header.append(button('刷新', () => load()))
       const status = $('div', 'pet-draw-row pet-draw-between')
@@ -333,6 +415,14 @@
       }
       if (round.invite) status.append($('span','pet-draw-badge pet-draw-invite-clock'))
       body.append(status)
+      if (mine && round.progress) body.append($('p','pet-draw-result',round.progress))
+      if (ended && !scope.groupId && round.guesses) {
+        const correct = round.guesses.some(g => g.correct)
+        const early = !correct && round.guesses.length < (round.maxAttempts || 3)
+        const won = correct !== mine
+        body.append($('p',won && !early ? 'pet-draw-success' : 'pet-draw-result',
+          early ? '提前揭晓，本局不计胜负。' : (won ? '你赢了！' : '对方赢了。') + (correct ? '猜方答对了。' : '三次都没有猜中。')))
+      } else if (ended && round.myResult === 'correct') body.append($('p','pet-draw-success','你猜对了！'))
       const { ctx } = getCanvas(body, false)
       if (!ctx) { note('画板无法加载。', true); return }
       const strokes = Array.isArray(round.strokes) ? round.strokes : []
@@ -367,6 +457,19 @@
       controls.append(button('↻ 重播', replay, 'soft'), progress, button('看全图', full))
       body.append(controls)
       if (autoplay && !mine && !ended && !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) replay()
+      if (ended && scope.groupId && round.standings?.length) {
+        const board = $('section','pet-draw-history')
+        board.append($('strong','pet-draw-term','群积分榜'),$('p','pet-draw-muted','按猜中顺序，第一名 3 分，第二名 2 分，其余猜中者 1 分。'))
+        const scores = $('ol','pet-draw-guesses')
+        round.standings.forEach((score,i) => {
+          const name = score.userId === owner ? '我' : score.nickname || '群友'
+          const line = $('li')
+          line.append($('span','',(i+1) + '. ' + name),$('strong','', score.points + ' 分' + (score.earned ? '（+' + score.earned + '）' : '')))
+          scores.append(line)
+        })
+        board.append(scores)
+        body.append(board)
+      }
       const history = ended ? round.guesses : round.myGuesses
       if (Array.isArray(history) && history.length) {
         const log = $('section', 'pet-draw-history')
@@ -374,7 +477,7 @@
         const list = $('ol', 'pet-draw-guesses')
         list.setAttribute('aria-label', ended ? '作答记录' : '我的作答')
         history.forEach((g, index) => {
-          const name = !ended || String(g.userId) === String(target?.userId)
+          const name = !ended || String(g.userId) === String(owner || target?.userId)
             ? '我' : g.nickname || (scope.groupId ? '群友' : label)
           const li = $('li')
           li.append($('span', '', (index + 1) + '. ' + name + '：' + g.answer),
@@ -392,7 +495,12 @@
         if (round.myResult === 'wrong' && attempts === 0) {
           body.append($('p', 'pet-draw-muted', '三次机会已用完，本局未猜中。'))
         }
-        body.append(button(scope.groupId ? '画下一题' : '画一张回去', loadingTerms, 'primary'))
+        if (standalone) {
+          const next = scope.groupId ? round.guesses?.find(g => g.correct)?.userId : mine ? null : owner
+          const myTurn = next === owner || (scope.groupId && !next && !mine)
+          body.append($('p','pet-draw-muted',myTurn ? '换你出题，画好后再发送。' : '可以等对方出题，也可以继续画。'))
+          body.append(button(myTurn ? '换我画' : '再画一张',loadingTerms,'primary'))
+        } else body.append(button(scope.groupId ? '画下一题' : '画一张回去', loadingTerms, 'primary'))
       } else if (mine) {
         if (round.invite?.canCancel) {
           const cancel = button('取消邀请', () => {
@@ -460,12 +568,12 @@
       else empty()
       updateClock()
     }
-    const inviteTimer = setInterval(async () => {
+    async function sync(force = false) {
       if (!alive()) return cleanup()
       updateClock()
-      if (game?.status !== 'active' || pending || syncing || document.visibilityState !== 'visible') return
+      if (writing || (!force && game?.status !== 'active') || pending || syncing || document.visibilityState !== 'visible') return
       const now = performance.now()
-      if (now-lastSync < (expiredLocally() ? 4000 : 10000)) return
+      if (!force && now-lastSync < (standalone ? 4000 : 10000)) return
       lastSync = now
       syncing = true
       const before = game
@@ -475,7 +583,7 @@
         const oldInput = wrapper.querySelector('.pet-draw-footer input')
         const focused = oldInput && document.activeElement === oldInput
         applyGame(data)
-        if (before.version !== game?.version || before.status !== game?.status || before.id !== game?.id) {
+        if (before?.version !== game?.version || before?.status !== game?.status || before?.id !== game?.id) {
           render()
           const next = wrapper.querySelector('.pet-draw-footer input')
           if (oldInput && next && before.id === game?.id) {
@@ -485,7 +593,11 @@
         }
       } catch { /* Countdown is local; the next read can recover. */ }
       finally { syncing = false }
-    },1000)
+    }
+    const inviteTimer = setInterval(sync,1000)
+    onNotice?.(notice => {
+      if (notice.gameId !== game?.id || notice.version > game?.version) void sync(true)
+    })
     load({ replay: true })
     return cleanup
   }

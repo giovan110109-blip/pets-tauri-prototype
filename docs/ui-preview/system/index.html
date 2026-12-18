@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>醒酒器桌宠 · 系统优化设计稿</title>
+<link rel="stylesheet" href="../../../ui/theme.css">
+<style>
+body{margin:0;background:#f0e9df;color:var(--pet-text);font:13px/1.5 var(--pet-font)}
+*{box-sizing:border-box}
+article{width:900px;height:620px;margin:0 auto;position:relative;background:radial-gradient(ellipse at 16% 15%,#fffaf3,transparent 64%),linear-gradient(140deg,#f3e8dc,#eee7df);display:flex;align-items:center;justify-content:center;gap:28px;padding:42px 20px 12px}
+article:before{content:attr(data-name);position:absolute;left:26px;top:18px;font-size:14px;font-weight:700;letter-spacing:1px;color:#835241}
+article:after{content:'醒酒器桌宠   /   规划示例';position:absolute;right:26px;top:20px;font-size:11px;color:#816b5e}
+section,.pop{width:398px;height:500px;border:1px solid var(--pet-outline);border-radius:19px;background:var(--pet-surface);box-shadow:0 12px 30px #5f412514,0 2px 6px #5f412509;overflow:hidden;display:flex;flex-direction:column}
+.pop{width:312px;height:auto;padding:14px;gap:10px;border-radius:15px}
+header,footer,.row,.r,.line,.tabs,.tools{display:flex;align-items:center;gap:8px}
+header{height:48px;flex:none;border-bottom:1px solid var(--pet-line);padding:0 12px}
+header img{width:26px;height:26px;border-radius:9px}
+header b{font-size:15px;flex:1} header em{width:32px;text-align:center;font:22px system-ui;color:#746154}
+main{padding:14px 16px;flex:1;min-height:0;display:flex;flex-direction:column;gap:10px}
+footer{padding:10px 16px;border-top:1px solid var(--pet-line);justify-content:flex-end}
+small,.muted{font-size:11px;color:var(--pet-muted);font-weight:400}small{display:block;margin-top:2px}
+.r{justify-content:space-between}.grow{flex:1;min-width:0}.line{min-height:45px;padding:5px 0;border-bottom:1px solid var(--pet-line)}
+.box{padding:10px 12px;background:var(--pet-canvas);border-radius:12px}
+b{font-weight:650}h3{font-size:14px;margin:0}i,em{font-style:normal}
+.accent,.link{color:var(--pet-accent);font-size:12px;font-weight:600}
+button,.input,.tabs{background:var(--pet-field);border:1px solid var(--pet-outline);border-radius:9px;min-height:34px;padding:5px 10px;color:var(--pet-text);font:600 12px var(--pet-font);white-space:nowrap}
+button.primary,.primary{background:var(--pet-accent);border-color:transparent;color:white}
+.soft,.tag{background:var(--pet-accent-soft);color:var(--pet-accent);border-color:transparent}
+.tag{display:inline-block;padding:3px 7px;border-radius:8px;font-weight:600;font-size:11px}
+.good{color:var(--pet-success);background:var(--pet-success-soft)}
+.input{display:flex;align-items:center;justify-content:space-between;color:var(--pet-muted);font-weight:400}
+.tabs{gap:3px;background:var(--pet-canvas);border:none;padding:3px}
+.tabs span{flex:1;text-align:center;font-size:12px;line-height:28px}
+.tabs .on{background:var(--pet-field);border-radius:7px;color:var(--pet-accent);box-shadow:0 1px 4px #412a1714}
+.portrait, .mark{display:grid;place-items:center;flex:none;background:#f9e7dc;border-radius:11px;overflow:hidden;color:var(--pet-accent);width:36px;height:36px}
+.mark svg,.tools svg{width:19px;height:19px;color:var(--pet-accent)}
+.sprite{display:inline-block;background-size:800% 1100%;aspect-ratio:192/208;flex:none}
+.portrait .sprite{margin-top:1px}
+.tools{justify-content:space-around}.tool{display:grid;justify-items:center;gap:5px;font-size:12px}
+.tool .mark{width:40px;height:40px}
+.sw{width:33px;height:19px;border-radius:20px;padding:2px;background:#d9cec4}
+.sw:before{content:'';display:block;width:15px;height:15px;border-radius:50%;background:white}
+.sw.y{background:#a84029}.sw.y:before{margin-left:auto}
+.mid{text-align:center}.stack{display:grid;gap:12px}
+.feed{background:var(--pet-canvas);padding:12px;display:flex;flex-direction:column;gap:10px;flex:1}
+.msg{align-self:flex-start;padding:9px 12px;border-radius:12px 12px 12px 3px;max-width:92%;background:var(--pet-surface)}
+.msg.mine{align-self:flex-end;border-radius:12px 12px 3px 12px;background:#f6d9c8}
+.msg.good{background:var(--pet-success-soft)}.msg.soft{background:var(--pet-accent-soft)}
+.msg b{font-size:14px}.msg small{font-size:12px}
+.side{width:245px;border-right:1px solid var(--pet-line);padding:13px}.side .line{padding:9px 6px}
+.half{flex:1;display:flex;flex-direction:column}
+a{color:var(--pet-accent)}nav{padding:18px;text-align:center}nav a{margin:6px}
+.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.bar{height:7px;border-radius:8px;background:#e5dacf;overflow:hidden;margin:9px 0}.bar div{background:#a84029;height:100%}
+.pad{display:flex;justify-content:center;align-items:center;position:relative;background:radial-gradient(#e4d4c4 .8px,transparent 1px) 0 0/12px 12px;border:1px solid #eaded4;border-radius:12px}
+main:has(.scenes){gap:7px}.scenes{display:grid}.scenes .line{min-height:40px}
+main:has(.today){gap:8px}
+section[style*="350px"] .feed{gap:6px;padding:10px}section[style*="350px"] .msg{padding:7px 10px}
+</style>
+<body class="pet-ui">
+<script>
+const paths={
+ 聊天:'M4 4h16v13H9l-5 4Z M8 9h8M8 13h5',游戏:'M7 6h10q3 0 4 8t-6 2H9q-7 6-6-2T7 6ZM6 11h5M8.5 8.5v5M16 10h.1M18 13h.1',
+ 提醒:'M4 17h16l-2-4V9a6 6 0 0 0-12 0v4ZM10 20q2 3 4 0M12 2v1',专注:'M4 12a8 8 0 1 1 16 0 8 8 0 1 1-16 0M12 7v5l3 2M9 2h6',
+ 动作:'M12 3 9 9l-7 1 5 5-1 7 6-3 6 3-1-7 5-5-7-1Z',好友:'M8 8a4 4 0 1 1 8 0 4 4 0 1 1-8 0M4 21a8 7 0 0 1 16 0',
+ 合照:'M3 7h4l2-3h6l2 3h4v13H3ZM8 13a4 4 0 1 1 8 0 4 4 0 1 1-8 0',缓存:'M3 4h18v6H3ZM3 14h18v6H3ZM6 7h2M6 17h2',送花:'M12 21v-8M12 17l5-3M12 17l-5-3M12 4q5-5 4 2 7 0 2 4 0 5-6 2-6 3-6-2-5-4 2-4-1-7 4-2Z',
+ 更新:'M4 10a8 8 0 1 1 1 7M4 4v6h6M12 7v9m-4-4 4 4 4-4'}
+const icon=n=>'<i class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[n]+'"/></svg></i>'
+const pet=(n=0,w=42,r=0,f=0)=>'<i class="sprite" style="width:'+w+'px;background-image:url(../../../assets/'+['roles/jingjing/','','roles/xingjiuqi/'][n]+'spritesheet.webp);background-position:'+f*100/7+'% '+r*10+'%"></i>'
+const av=n=>'<i class="portrait">'+pet(n,39)+'</i>'
+const btn=(x,c='')=>'<button class="'+c+'">'+x+'</button>',pri=x=>btn(x,'primary'),soft=x=>btn(x,'soft'),tag=(x,c='')=>'<span class="tag '+c+'">'+x+'</span>'
+const info=(x,d='')=>'<div class="grow"><b>'+x+'</b>'+(d?'<small>'+d+'</small>':'')+'</div>'
+const row=(a,b='',c='r')=>'<div class="'+c+'">'+a+b+'</div>'
+const line=(x,d,end='',start='')=>row(start+info(x,d),end,'line')
+const box=x=>'<div class="box">'+x+'</div>',sub=(x,y='')=>row('<h3>'+x+'</h3>','<span class="link">'+y+'</span>')
+const tab=(str,on=0)=>'<div class="tabs">'+str.split(' ').map((x,i)=>'<span class="'+(on===i?'on':'')+'">'+x+'</span>').join('')+'</div>'
+const sw=(on=true)=>'<div class="sw '+(on?'y':'')+'"></div>',field=x=>row(x,'','input'),tools=names=>row(names.split(' ').map(x=>'<div class="tool">'+icon(x)+x+'</div>').join(''),'','tools')
+const win=(name,body,foot='',size='',raw=false)=>'<section style="'+size+'"><header><img src="../../../assets/icon.png"><b>'+name+'</b><em>×</em></header>'+(raw?body:'<main>'+body+'</main>')+(foot?'<footer>'+foot+'</footer>':'')+'</section>'
+const pop=(kind,time,title,d,actions)=>'<div class="pop">'+row(tag(kind),'<small>'+time+'</small>')+info(title,d)+row('<span></span>',actions)+'</div>'
+const msg=(x,d,c='')=>'<div class="msg '+c+'">'+info(x,d)+'</div>'
+const hero=(art,txt)=>'<div class="box mid">'+art+txt+'</div>'
+const bar=v=>'<div class="bar"><div style="width:'+v+'%"></div></div>'
+const form=(k,v)=>row('<b>'+k+'</b>','<div style="width:68%">'+field(v)+'</div>')
+const boards=[]
+function page(name,body){boards.push('<article data-name="'+String(boards.length+1).padStart(2,'0')+'   /   '+name+'">'+body+'</article>')}
+page('桌面快捷操作与气泡',
+ win('快捷面板',sub('等你处理 · 3','通知中心  ›')+
+ line('婧婧 · 五子棋','轮到你了',pri('继续下棋'),av(0))+line('阿强 · 好友申请','2 分钟前',btn('拒绝')+soft('同意'),av(1))+
+ line('周末画室','邀请你加入群聊',soft('查看邀请'),icon('好友'))+sub('最近互动','全部好友  ›')+
+ row([0,1,2].map((n)=>'<div class="tool">'+av(n)+['婧婧','阿强','醒酒器'][n]+'</div>').join(''),'','tools')+
+ sub('常用功能','编辑')+tools('聊天 游戏 动作 提醒 专注'),'','width:350px')+
+ '<div class="stack">'+pop('游戏结果','10:35','你赢了 · 五子棋','婧婧认输，本局共 28 手。',btn('知道了')+soft('再来一局'))+
+ pop('定时提醒','10:40','起身喝点水','下一次提醒在 11:40。',btn('推迟 10 分钟')+pri('已完成'))+
+ '<div class="mid">'+pet(0,146,3,3)+'</div></div>')
+page('通知中心与免打扰',
+ win('通知中心',tab('全部 待处理 游戏 提醒')+sub('今天','全部已读')+
+ line('周末画室 · 群邀请','阿强邀请你加入',btn('拒绝')+pri('加入'),icon('好友'))+
+ line('婧婧 · 你画我猜','对方猜错了，还能猜 2 次。','<small>10:32</small>',av(0))+
+ line('你赢了 · 五子棋','白棋获胜 · 28 手',soft('再战'),icon('游戏'))+
+ line('喝水提醒','已推迟到 10:50',btn('撤销'),icon('提醒'))+sub('昨天')+line('收到一张合照','婧婧和你 · 18:21',btn('查看'),icon('合照')))+
+ win('消息与通知',sub('免打扰','')+box(row(info('专注时静默','保留未读和待办，结束后汇总'),sw()))+
+ line('定时免打扰','每天 22:30 至次日 08:00',sw())+sub('允许桌面提示')+
+ line('私聊消息','隐藏正文，仅显示来源',sw())+line('群聊消息','仅提醒有人 @ 我',sw())+
+ line('游戏邀请与回合','不重复提醒正在玩的对局',sw())+line('游戏结果','关闭后仍在聊天中显示',sw(false))+
+ row('<span class="link">按好友或群聊设置</span>','›')))
+page('宽屏会话与游戏结算',
+ win('桌宠聊天','<div style="display:flex;min-height:0;flex:1"><div class="side">'+tab('聊天 好友 群聊')+'<br>'+field('搜索会话或消息')+'<br>'+
+ row(av(0)+info('婧婧','你赢了 · 五子棋'),'<small>10:35</small>','line soft')+
+ line('周末画室','阿强最先猜对 · 你画我猜',tag('2'),icon('好友'))+line('阿强','[草稿] 晚点一起玩','',av(1))+
+ line('醒酒器','已回踢 · 等你接球','',av(2))+'</div><div class="half"><header>'+info('婧婧','在线')+soft('互动')+btn('搜索')+'</header><div class="feed">'+
+ msg('你画我猜 · 对方猜错了','还有 2 次机会 · 10:27')+msg('对方赢了 · 你画我猜','猜对了！答案是「消防车」 · 10:28','soft')+
+ '<div class="msg mine">来一局五子棋吗？</div>'+msg('你赢了 · 五子棋','对方认输 · 白棋获胜 · 共 28 手<br>10:35　　<span class="link">查看棋谱　再来一局</span>','good')+
+ '</div><footer>'+info('再来一局吧！','草稿已保存到本机')+pri('发送')+'</footer></div></div>','','width:814px;height:498px',true))
+page('好友互动与合照相册',
+ win('好友资料',row(pet(0,78,3,2)+info('婧婧　'+tag('在线','good'),'备注 · 婧婧　　编辑'),pri('发消息'),'row')+
+ tools('游戏 送花 合照 提醒')+sub('共同回忆','全部记录  ›')+row(box(info('12 张','双人合照'))+box(info('36 局','游戏对局'))+box(info('128 次','好友互动')),'','r')+
+ line('特别关注','新互动优先显示',sw())+line('消息免打扰','保留消息和未读',sw(false))+line('好友分组','常用好友','›'))+
+ win('合照相册',tab('全部合照 邀请中 已收藏')+sub('本月','选择')+'<div class="grid">'+
+ [[3,0],[0,3],[4,0],[0,4]].map(([r,f],i)=>hero(pet(0,74,r,2)+pet(1,74,f,2),'<small>'+['周末散步','见面啦','一起跳','午后时光'][i]+'</small>')).join('')+'</div>'+
+ row('<small>仅双方确认的合照可以保存</small>',soft('保存所选'))))
+page('游戏中心与群内结算',
+ win('小游戏',tab('进行中 全部游戏 战绩 排行榜')+sub('轮到你了')+
+ line('五子棋 · 婧婧','你执白 · 第 18 手',pri('继续下棋'),av(0))+
+ line('你画我猜 · 周末画室','第 3 轮 · 剩余 2 次',soft('去猜画'),icon('游戏'))+
+ sub('等待对方')+line('你画我猜 · 阿强','画已发送 · 邀请剩余 03:20',btn('查看'),av(1))+
+ sub('最近对局','全部记录  ›')+line('你赢了 · 五子棋','婧婧 · 认输结束 · 28 手',soft('再战'))+line('平局 · 五子棋','阿强 · 棋盘已满',btn('棋谱')))+
+ win('周末画室 · 第 3 轮',hero(pet(1,80,3,2),'<h3>阿强最先猜对</h3><small>答案是「消防车」 · 3 / 4 人猜中</small>')+
+ sub('本轮得分','查看总榜  ›')+line('阿强','第一个猜中',tag('+3 分','good'),av(1))+line('婧婧','第二个猜中',tag('+2 分','good'),av(0))+
+ line('醒酒器','第三个猜中',tag('+1 分','good'),av(2))+row('<small>下一轮由阿强画，其他人猜。</small>',''),btn('返回聊天')+pri('准备下一轮')))
+const sketch='<div class="pad" style="height:184px"><svg width="215" height="145" viewBox="0 0 215 145" stroke="#573a31" stroke-width="4" stroke-linejoin="round" fill="none"><path d="M27 69L186 17 132 123 91 94 65 113 68 83Z M68 83L186 17 86 91 65 113 M86 91L91 94"/><path stroke="#a84029" stroke-width="2" stroke-dasharray="5 5" d="M5 129Q47 100 26 92T49 112"/></svg></div>'
+const stones=[[7,7],[6,6],[7,8],[6,8],[5,8],[8,8],[7,6],[8,6],[7,5],[7,9],[7,4]]
+const board='<div class="mid"><svg width="248" height="248" style="background:#f2d4a8;border-radius:10px">'+Array.from({length:15},(_,i)=>'<path d="M12 '+(12+i*16)+'h224M'+(12+i*16)+' 12v224" stroke="#b69872"/>').join('')+stones.map(([x,y],i)=>'<circle cx="'+(12+16*x)+'" cy="'+(12+16*y)+'" r="7" fill="'+(i%2?'white':'#352923')+'"/>').join('')+'<path stroke="#db6341" stroke-width="3" d="M124 76V140"/></svg></div>'
+page('选题作画与五子棋再战',
+ win('你画我猜 · 发给婧婧',sub('全部分类　·　简单','换一批  ↻')+tab('纸飞机 闹钟 雨伞')+sketch+
+ row(['#573a31','#a84029','#da9125','#37614b','#315877'].map(c=>'<i style="width:21px;height:21px;border-radius:100%;background:'+c+'"></i>').join(''),btn('撤销')+btn('重做'))+
+ row('<small>草稿已保存 · 仅自己可见</small>','<span class="link">添加提示</span>'),btn('预览')+pri('发送画作'))+
+ win('五子棋 · 阿强',box(row(info('你赢了 · 黑棋连五','第 11 手结束 · 已计入战绩'),tag('胜利','good')))+board+
+ row('<small>下一局交换先手，等对方确认。</small>','<span class="link">回放棋谱</span>'),btn('返回列表')+pri('邀请再战')))
+page('私有导入与动作分配',
+ win('导入动作',hero(pet(0,102,3,2),'<h3>挥手打招呼</h3><small>动作预览　·　重新播放</small>')+
+ form('导入到','婧婧　　　　　　　　　⌄')+line('仅自己使用','导入后不会切换当前桌宠',tag('默认','good'))+
+ box(info('同名动作已存在','保留原动作，新动作将命名为「挥手打招呼 2」。')),btn('取消')+pri('私有导入'))+
+ win('婧婧 · 动作设置',row(pet(0,58,3,2)+info('挥手打招呼','我的动作　·　已收藏'),soft('试播'),'row')+
+ sub('使用场景','恢复默认')+'<div class="scenes">'+['待机随机播放','点击桌宠','收到聊天消息','收到爱心','定时提醒','音乐联动'].map((x,i)=>line(x,'',sw(i===1||i===2))).join('')+'</div>',btn('取消')+pri('保存设置')))
+page('今日提醒与规则编辑',
+ win('定时提醒',tab('今天 全部规则 已暂停')+sub('上午','<b class="today">已完成 1 项</b>')+
+ line('09:00　开始工作','周一至周五',tag('已完成','good'))+box(row(info('10:50　喝水','已推迟 10 分钟'),btn('撤销')+pri('完成')))+
+ line('11:00　活动肩颈','每隔一小时',soft('今天跳过'))+sub('下午')+line('14:00　午休结束','仅工作日',btn('编辑'))+
+ line('17:30　整理桌面','每天',btn('编辑')),btn('从模板添加')+pri('新建提醒'))+
+ win('编辑提醒',form('名称','喝水')+form('重复','周一至周五　　　　　　⌄')+form('时段','09:40　至　17:40')+
+ form('间隔','每隔 60 分钟')+sub('稍后提醒')+tab('5分钟 10分钟 30分钟 自定义',1)+
+ line('专注时也提醒','只对这条规则生效',sw(false))+box(info('下次提醒　今天 10:50','本次已推迟，之后仍按原计划 11:40 提醒。')),btn('取消')+pri('保存规则')))
+page('设置入口与本机存储',
+ win('设置',row(av(0)+info('婧婧','已登录 · 账号与资料'),btn('管理'),'row')+field('搜索设置')+
+ [['通用与外观','开机启动、大小、置顶','动作'],['动作与声音','键盘反馈、音乐联动、节能','专注'],['消息与通知','免打扰、好友与群聊','提醒'],['隐私与权限','系统权限、本机 MCP 服务','好友'],['数据与同步','聊天记录、头像、缓存','缓存'],['关于与更新','检查更新、版本说明','更新']].map(([x,d,i])=>line(x,d,'›',icon(i))).join(''))+
+ win('数据与同步',box(row(info('消息已同步','上次同步　10:36'),tag('在线','good')))+sub('当前账号 · 本机占用','186 MB')+
+ bar(64)+line('头像与图片缓存','可重新下载 · 118 MB',btn('清理'))+line('聊天记录','保留离线记录 · 64 MB',btn('管理'))+line('未发送的草稿','包含文字和画作 · 4 MB',tag('保留'))+
+ sub('再次打开聊天')+line('恢复上次会话','记住阅读位置和搜索条件',sw())))
+page('小窗聊天与消息失败恢复',
+ win('婧婧 · 在线','<div class="feed">'+msg('你猜错了 · 还剩 2 次','你画我猜　　继续猜 ›')+msg('你赢了 · 你画我猜','猜对了！答案是「消防车」。','good')+
+ msg('提前揭晓 · 不计胜负','本局已结束')+msg('平局 · 五子棋','满盘未连五　　再来一局 ›')+msg('再来一局吗？','发送失败　　<span class="link">重试</span>','mine')+'</div>',info('输入消息','互动　　图片')+pri('发送'),'width:350px;height:450px',true)+
+ win('周末画室 · 4 人','<div class="feed">'+msg('本轮无人猜中','答案是「纸飞机」 · 本轮无人得分')+msg('阿强最先猜对 · +3 分','婧婧 +2　醒酒器 +1　　查看总榜 ›','good')+
+ msg('你画我猜 · 提前揭晓','本轮无人猜中 · 得分为 0')+box(row(info('网络连接中断','已保留输入内容'),btn('重连')))+'</div>',info('我来画下一轮','草稿已保存')+btn('等待连接'),'width:350px;height:450px',true))
+const selected=Number(location.hash.slice(1))
+document.body.insertAdjacentHTML('beforeend',boards[selected-1] || boards.join(''))
+</script></body></html>

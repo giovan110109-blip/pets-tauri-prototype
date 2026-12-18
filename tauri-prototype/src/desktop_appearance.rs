@@ -77,11 +77,11 @@ impl Appearance {
         self.set(|p|p.controls_visible = !p.controls_visible)?;
         window.emit("prototype-controls-visible", self.controls_visible()).map_err(|e|e.to_string())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn cross_app_keycaps(&self) -> bool {
         self.value.lock().map(|p| p.cross_app_keycaps).unwrap_or(false)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     pub fn set_cross_app_keycaps(&self, enabled: bool) -> Result<(), String> {
         self.set(|p| p.cross_app_keycaps = enabled)
     }

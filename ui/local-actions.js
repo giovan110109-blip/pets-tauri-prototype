@@ -139,6 +139,28 @@ async function refresh() {
   receivePanel.render()
   if ($('standard-assembly').open) updateFriendNameLabels()
 }
+function showLoadRetry(text, reload) {
+  setStatus(text, true)
+  const retry = document.createElement('button')
+  retry.type = 'button'
+  retry.textContent = '重试刷新'
+  retry.addEventListener('click', async () => {
+    if (locked) return
+    if (reload) return reload()
+    busy(true)
+    retry.disabled = true
+    retry.textContent = '刷新中…'
+    try {
+      await refresh()
+      setStatus()
+    } catch (error) {
+      retry.disabled = false
+      retry.textContent = '重试刷新'
+      petFeedback.toast(message(error, '列表刷新失败。'), 'danger')
+    } finally { busy(false) }
+  })
+  ui.status.append(retry)
+}
 api?.onLocalChanged((id) => {
   if (role?.id === id) void refresh().catch((error) => setStatus(message(error),true))
 })
@@ -170,7 +192,14 @@ async function chooseRole(id) {
   busy(true)
   setStatus()
   try {
-    const next = await api.role(id)
+    let next
+    try { next = await api.role(id) }
+    catch (error) {
+      if (role) ui.roles.value = role.id
+      showLoadRetry(message(error, '角色资料读取失败。'), () => chooseRole(id))
+      return
+    }
+    ui.roles.value = id
     hideDraft()
     clearPreview()
     role = next
@@ -184,7 +213,8 @@ async function chooseRole(id) {
     community.reset()
     ui.placeholder.textContent = '选择一个动作预览。'
     renderActions()
-    await refresh()
+    try { await refresh() }
+    catch (error) { showLoadRetry(message(error, '动作列表读取失败。')) }
     void loadAssembly()
     const initial = builtIns()[0] || cached[0]
     if (initial) await selectAction(initial.motion ? initial : {...initial,group:'custom'},false)
@@ -308,15 +338,15 @@ ui.editor.addEventListener('submit', async (event) => {
     selected = 'custom:' + saved.id
     player.rename(saved.name, saved.frameMs)
     setStatus()
-    await refresh()
     selectedExtra = saved
     selectedAction = undefined
     renderAssembly()
+    await refresh()
     void loadCommunity()
     petFeedback.toast('「' + saved.name + '」已导入并公开。')
   } catch (error) {
     const reason = message(error)
-    if (saved) setStatus('动作已公开，列表暂未刷新，请重新打开本页。', true)
+    if (saved) showLoadRetry('动作已公开，列表暂未刷新。')
     else petFeedback.toast('导入失败。' + reason, 'danger')
   } finally { busy(false) }
 })
@@ -329,9 +359,16 @@ window.addEventListener('keydown', (event) => {
 
 async function init() {
   busy(true)
+  setStatus()
   try {
     if (!api || !query.get('roleId')) throw new Error('请从角色选择进入动作库。')
-    const roles = await api.listRoles()
+    let roles
+    try { roles = await api.listRoles() }
+    catch (error) {
+      showLoadRetry(message(error, '角色列表读取失败。'), init)
+      busy(false)
+      return
+    }
     for (const item of roles) {
       const option = document.createElement('option')
       option.value = item.id
@@ -345,7 +382,6 @@ async function init() {
       option.textContent = query.get('roleName') || '当前角色'
       ui.roles.append(option)
     }
-    ui.roles.value = id
     await chooseRole(id)
   } catch (error) { setStatus(message(error),true); busy(false) }
 }
