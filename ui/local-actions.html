@@ -14,6 +14,7 @@
   <script defer src="local-actions-community.js"></script>
   <script defer src="local-actions-reminders.js"></script>
   <script defer src="local-actions-receiving.js"></script>
+  <script defer src="local-actions-private.js"></script>
   <script defer src="local-actions.js"></script>
   <link rel="stylesheet" href="../build/chat-controls.css">
   <link rel="stylesheet" href="feedback.css">
@@ -39,6 +40,7 @@
       <button type="button" data-category="interaction" aria-pressed="false">互动</button>
       <button type="button" data-category="reminder" aria-pressed="false">提醒</button>
       <button type="button" data-category="custom" aria-pressed="false">自定义</button>
+      <button type="button" data-category="favorites" aria-pressed="false">收藏</button>
       <span id="motion-count" aria-live="polite"></span>
     </div>
     <div id="status" role="status" aria-live="polite" hidden></div>
@@ -58,6 +60,7 @@
             <h2 id="preview-label" hidden></h2>
             <p id="preview-meta" class="quiet" hidden></p>
           </div>
+          <button id="edit-scene" type="button" hidden>动作设置</button>
           <button id="assembly-publish" class="action-visibility" type="button" hidden>公开</button>
         </div>
         <section id="action-purpose" hidden aria-labelledby="action-purpose-title">
@@ -135,6 +138,20 @@
         <button id="community-more" type="button" hidden>加载更多</button>
       </div>
     </dialog>
+  <dialog id="action-scene" class="private-settings" aria-labelledby="scene-title">
+    <header class="subpanel-header"><h2 id="scene-title">动作设置</h2><button type="button" data-dismiss aria-label="关闭动作设置">×</button></header>
+    <div class="batch-body"><div class="batch-hero"><canvas width="96" height="96"></canvas><strong id="scene-label"></strong><button type="button" id="scene-preview">试播</button></div>
+    <label class="batch-row">收藏此动作<input type="checkbox" id="scene-favorite"></label><h3>使用场景</h3><div id="scene-rows"></div><p id="scene-note" role="status"></p></div>
+    <footer class="actions"><button type="button" id="scene-reset">恢复默认</button><button type="button" data-dismiss>取消</button><button type="button" id="scene-save" class="accent-solid">保存设置</button></footer>
+  </dialog>
+  <dialog id="private-batch" class="private-settings" aria-labelledby="batch-title">
+    <header class="subpanel-header"><h2 id="batch-title">导入动作</h2><button type="button" data-dismiss aria-label="关闭导入">×</button></header>
+    <div class="batch-body"><div class="batch-hero"><canvas width="96" height="96" aria-label="所选图集预览"></canvas><strong id="batch-name">选择本机 WebP 动作图集</strong><button type="button" id="batch-play" hidden>重新播放</button></div>
+    <label class="batch-row">导入到<select class="pet-select" id="batch-role"></select></label>
+    <div class="batch-row"><div><b>仅自己使用</b><small>不会切换当前桌宠，不会上传</small></div><span class="private-tag">默认</span></div>
+    <label class="batch-row">选择图集<input type="file" accept=".webp,image/webp" id="batch-files" multiple></label>
+    <ol id="batch-list"></ol><p id="batch-status" role="status"></p></div>
+    <footer><button type="button" data-dismiss>关闭</button><button type="button" id="batch-retry" hidden>只重试失败项</button><button type="button" id="batch-import" class="accent-solid">私有导入</button></footer></dialog>
   <wa-dialog id="publish-action-confirm" class="pet-confirmation">
     <p id="publish-action-detail" data-message></p>
     <div slot="footer" class="pet-confirmation-actions">

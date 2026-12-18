@@ -3,23 +3,89 @@ const body = document.querySelector('#body')
 const time = document.querySelector('#time')
 const category = document.querySelector('#reminder-category')
 const categories = new Map([
-  ['daily', '日常提醒'], ['scheduled', '定时提醒'], ['friend', '好友提醒'], ['game', '游戏提醒'],
+  ['daily', '日常提醒'], ['scheduled', '定时提醒'], ['friend', '好友提醒'], ['game', '游戏提醒'], ['friend-invite','好友申请'], ['group-invite','群聊邀请'], ['message','新消息'], ['summary','免打扰'],
 ])
 const bubble = document.querySelector('.bubble')
 const confirm = document.querySelector('#confirm-reminder')
 const decline = document.querySelector('#decline')
+const quickReply=document.querySelector('#quick-reply')
+quickReply?.addEventListener('click',async()=>{
+  if(quickReply.disabled)return
+  const serial=noticeSerial;quickReply.disabled=true
+  try{const r=await window.pet.openQuickReply();if(r?.ok||serial!==noticeSerial)return;throw Error()}
+  catch{if(serial===noticeSerial){status.textContent='暂时无法打开回复。';status.hidden=false;size()}}
+  finally{if(serial===noticeSerial)quickReply.disabled=false}
+})
+const openChat = document.querySelector('#open-chat')
+openChat?.addEventListener('click', async () => {
+  if (openChat.disabled) return
+  openChat.disabled = true
+  try {
+    const result = await window.pet.openChatMessage()
+    if (!result?.ok) {status.textContent='暂时无法打开原消息。';status.hidden=false;size()}
+  } finally {openChat.disabled=false}
+})
 const snooze = document.querySelector('#snooze')
-snooze.addEventListener('click', () => window.pet.snooze())
+const snoozePanel=document.querySelector('#timer-snooze-options')
+const defaultSnooze=document.querySelector('#snooze-default')
+const customMinutes=document.querySelector('#timer-minutes')
+const timerDone=document.querySelector('#timer-done'),timerSkip=document.querySelector('#timer-skip')
+let timerBusy=false,timerNotice=0
+const timerButtons=[snooze,defaultSnooze,timerDone,timerSkip, ...[5,10,30].map(n=>document.querySelector('#tile-'+n)),document.querySelector('#timer-custom')].filter(Boolean)
+function showSnooze(expanded){
+  snoozePanel.hidden=!expanded
+  snooze.setAttribute('aria-expanded',String(expanded))
+  size()
+}
+async function timerAction(action,minutes){
+  if(timerBusy||kindOfNotice!=='scheduled')return
+  const ticket=timerNotice
+  if(action==='snooze'&&minutes!==undefined&&(!Number.isInteger(minutes)||minutes<1||minutes>1440)){
+    status.textContent='请输入 1–1440 分钟。';status.hidden=false;size();return
+  }
+  timerBusy=true;for(const b of timerButtons)b.disabled=true
+  try{
+    const result=await (action==='snooze'?window.pet.snooze(minutes):action==='done'?window.pet.finishTimer():window.pet.skipTimer())
+    if(ticket!==timerNotice||result?.ok)return
+    throw new Error(result?.message || '提醒已关闭或操作未保存。')
+  }catch(error){
+    if(ticket===timerNotice){status.textContent=error.message;status.hidden=false;size()}
+  }finally{
+    if(ticket===timerNotice){timerBusy=false;for(const b of timerButtons)b.disabled=false}
+  }
+}
+snooze.addEventListener('click',()=>{if(snoozePanel)showSnooze(snoozePanel.hidden)})
+defaultSnooze?.addEventListener('click',()=>void timerAction('snooze'))
+timerDone?.addEventListener('click',()=>void timerAction('done'))
+timerSkip?.addEventListener('click',()=>void timerAction('skip'))
+for(const m of [5,10,30])document.querySelector('#tile-'+m)?.addEventListener('click',()=>void timerAction('snooze',m))
+document.querySelector('#timer-custom')?.addEventListener('click',()=>void timerAction('snooze',customMinutes.valueAsNumber))
 const dismiss = document.querySelector('#dismiss-reminder')
 const status = document.querySelector('#receipt-status')
 let game
+let kindOfNotice
+let inviteKind
+let noticeSerial=0
 let confirmId
 function size() { window.pet.resizeBubble(Math.ceil(bubble.getBoundingClientRect().bottom + 10)) }
 
 window.pet.onReminder((reminder, id) => {
   const kind = categories.has(reminder.kind) ? reminder.kind : id ? 'friend' : 'daily'
+  ++noticeSerial
+  inviteKind=['group-invite','friend-invite'].includes(kind)?kind:null
   bubble.dataset.kind = kind
+  if(quickReply){quickReply.hidden=kind!=='message'||!id||!window.pet.openQuickReply;quickReply.disabled=false}
+  if(openChat) openChat.hidden = !['friend','message'].includes(kind) || !id || !window.pet.openChatMessage
+  kindOfNotice=kind;timerNotice++;timerBusy=false
+  for(const b of timerButtons)b.disabled=false
   snooze.hidden = kind !== 'scheduled'
+  if(timerDone)timerDone.hidden=snooze.hidden
+  if(timerSkip)timerSkip.hidden=snooze.hidden
+  if(snoozePanel)snoozePanel.hidden=true
+  snooze.setAttribute('aria-expanded','false')
+  const minutes=reminder.snoozeMinutes
+  if(defaultSnooze){defaultSnooze.hidden=kind!=='scheduled'||!Number.isInteger(minutes);defaultSnooze.textContent='默认 '+minutes+' 分钟'}
+  if(customMinutes)customMinutes.value=''
   category.textContent = categories.get(kind)
   title.textContent = reminder.title
   body.textContent = reminder.body
@@ -27,13 +93,13 @@ window.pet.onReminder((reminder, id) => {
   time.dateTime = reminder.time
   confirmId = id
   game = reminder.game
-  decline.hidden = game?.kind !== 'gomoku' || game.version !== 1
+  decline.hidden = !inviteKind && (game?.kind !== 'gomoku' || game.version !== 1)
   decline.disabled = false
-  confirm.hidden = !id && !game
-  confirm.textContent = !game ? '收到啦' : game.kind === 'draw' ? '去猜画' : game.event === 'invite' || game.version === 1 ? '查看邀请' : '继续下棋'
+  confirm.hidden = kind==='message' || (!inviteKind && !id && !game)
+  confirm.textContent = inviteKind ? (kind==='group-invite'?'加入':'同意') : !game ? '收到啦' : game.kind === 'draw' ? '去猜画' : game.event === 'invite' || game.version === 1 ? '查看邀请' : '继续下棋'
   confirm.disabled = false
   dismiss.toggleAttribute('data-secondary', Boolean(id || game))
-  dismiss.textContent = game ? '稍后' : id ? '关闭' : '知道了'
+  dismiss.textContent = inviteKind ? '稍后' : game ? '稍后' : id ? '关闭' : '知道了'
   dismiss.setAttribute('aria-label', game ? '稍后处理' : id ? '关闭提醒' : '知道了')
   dismiss.title = id ? '关闭提醒' : ''
   status.hidden = true
@@ -41,7 +107,15 @@ window.pet.onReminder((reminder, id) => {
   size()
 })
 
+async function respondInvite(decision){
+  if(!inviteKind || confirm.disabled || decline.disabled)return
+  const serial=noticeSerial; decline.disabled=confirm.disabled=true
+  let result;try{result=await window.pet.respondInvite(decision)}catch{}
+  if(serial!==noticeSerial || result?.ok)return
+  decline.disabled=confirm.disabled=false; status.textContent=result?.message||'暂未确认，请刷新通知中心。';status.hidden=false;size()
+}
 decline.addEventListener('click', async () => {
+  if(inviteKind)return respondInvite('reject')
   if (decline.disabled || decline.hidden) return
   const target = game
   decline.disabled = confirm.disabled = true
@@ -55,6 +129,7 @@ decline.addEventListener('click', async () => {
 })
 
 confirm.addEventListener('click', async () => {
+  if(inviteKind)return respondInvite('accept')
   if (game && !confirm.disabled) {
     const target = game
     decline.disabled = confirm.disabled = true

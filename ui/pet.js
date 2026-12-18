@@ -38,6 +38,38 @@ const heartLitDuration = 3_500
 
 let currentMotion = 'idle'
 let isReminderMotion = false
+const RANK={idle:0,input:1,friend:2,reminder:3,explicit:4}
+let motionRank=RANK.idle
+let motionEpoch=0
+let activeScheduled, queuedScheduled=[]
+function canStartMotion(rank) {
+  return isVisible && ((pressedPointer===undefined&&!dragMotion)||rank===RANK.explicit) && rank>=motionRank
+}
+function queueScheduled(start) {
+  if (!isVisible) return
+  queuedScheduled.push({start, until:performance.now()+25_000})
+  if(queuedScheduled.length>3)queuedScheduled.shift()
+  if(motionRank<RANK.reminder)pumpScheduled()
+}
+function pumpScheduled(){
+  if(!isVisible||dragMotion||pressedPointer!==undefined||motionRank>=RANK.reminder)return false
+  queuedScheduled=queuedScheduled.filter(item=>item.until>performance.now())
+  activeScheduled=queuedScheduled.shift()
+  if(!activeScheduled)return false
+  activeScheduled.start()
+  return true
+}
+function keepInterruptedReminder(rank){
+  if(rank!==RANK.explicit||!activeScheduled)return
+  if(activeScheduled.until>performance.now())queuedScheduled=[activeScheduled,...queuedScheduled].slice(0,3)
+  activeScheduled=undefined
+}
+function finishMotion(restart=true){
+  if(motionRank===RANK.reminder)activeScheduled=undefined
+  motionRank=RANK.idle
+  playResting(restart)
+}
+
 let isVisible = false
 let windowVisible = false, systemAsleep = false, lowPower = false
 let isTyping = false, desktopTyping = false, localTypingTimer
@@ -46,7 +78,7 @@ let musicRevision = 0
 let musicChoice, musicChoiceRequest = 0
 let dragMotion
 let lastIdleMotion
-let randomMotionPending = false
+let randomMotionPending
 const randomActionRetryAfter = new Map()
 let frameTimer
 let idleTimer
@@ -72,6 +104,7 @@ window.pet.cancelRoleCheck?.((id) => {
 })
 window.pet.checkRole?.(async (requestId, visual, activate) => {
   pendingRoleCheck = requestId
+  if(activate){roleGeneration++;resetSurface()}
   try {
     const images = new Map()
     if (visual.motions) {
@@ -97,6 +130,7 @@ window.pet.checkRole?.(async (requestId, visual, activate) => {
     if (pendingRoleCheck !== requestId) return
     pendingRoleCheck = undefined
     window.pet.reportRoleCheck(requestId, false)
+    if(isVisible)playResting(true)
   }
 })
 
@@ -186,7 +220,8 @@ function canReturnToMusic() {
 
 function restingMotion() {
   if (dragMotion) return dragMotion
-  if (isTyping) return 'typing'
+  if (pressedPointer!==undefined) return 'idle'
+  if (isTyping && incomingHeart.hidden && incomingText?.hidden !== false) return 'typing'
   if (!musicNeedsIdle && canReturnToMusic()) return MUSIC
   return 'idle'
 }
@@ -217,6 +252,16 @@ function waitInIdleBeforeMusic() {
 
 function playResting(restart = false) {
   const finishedPriorityMotion = isReminderMotion
+  if(!isVisible)return
+  if(dragMotion||pressedPointer!==undefined){
+    if(currentMotion===MUSIC)holdMusicResume()
+    if(motionRank===RANK.explicit&&currentMotion===(dragMotion||'idle')&&!restart)return
+    play(dragMotion||'idle',restart,false,false,undefined,RANK.explicit)
+    return
+  }
+  if(motionRank>=RANK.friend)return
+  if(pumpScheduled())return
+  motionRank=RANK.idle
   if ((currentMotion !== 'idle' && currentMotion !== MUSIC) ||
       (currentMotion === MUSIC && !canReturnToMusic())) holdMusicResume()
   play(restingMotion(), restart)
@@ -237,14 +282,15 @@ function restingMotionChoices() {
 }
 
 function canStartIdleMotion() {
-  return currentMotion === 'idle' && isVisible && !isTyping && !dragMotion && pressedPointer === undefined && !isReminderMotion
+  return currentMotion === 'idle' && motionRank===RANK.idle && isVisible && !isTyping && !dragMotion && pressedPointer === undefined && !isReminderMotion
 }
 
-async function playRandomMotion() {
-  if (randomMotionPending || !canStartIdleMotion()) return
+async function playRandomMotion(explicit=false) {
+  const allowed=()=>explicit?canStartMotion(RANK.explicit)&&pressedPointer===undefined&&(!dragMotion):canStartIdleMotion()
+  if (randomMotionPending || !allowed()) return
   const previous = localActionGeneration, roleId = role?.id
-  const stillIdle = () => previous === localActionGeneration && role?.id === roleId && canStartIdleMotion()
-  randomMotionPending = true
+  const stillIdle = () => previous === localActionGeneration && role?.id === roleId && allowed()
+  const ticket=randomMotionPending={}
   try {
     // This IPC only reads local/cached actions. Never wait for a download on click.
     const custom = roleId ? await window.pet.idleActionIds(roleId).catch(() => undefined) : []
@@ -260,48 +306,53 @@ async function playRandomMotion() {
     const choice = pool[Math.floor(Math.random() * pool.length)]
     if (!choice.local) {
       lastIdleMotion = choice.key
-      play(choice.id, false, false, true)
+      play(choice.id,false,false,true,undefined,explicit?RANK.explicit:RANK.idle)
       return true
     }
     const action = await window.pet.idleAction(roleId, choice.id).catch(() => undefined)
-    if (action && stillIdle() && await playLocalAction(action, true)) {
+    if (action && stillIdle() && await playLocalAction(action, true, undefined, explicit?RANK.explicit:RANK.idle)) {
       lastIdleMotion = choice.key
       return true
     }
     // Skip a missing/damaged file briefly while the background cache repairs it.
-    if (role?.id === roleId && canStartIdleMotion()) {
+    if (role?.id === roleId && allowed()) {
       if (randomActionRetryAfter.size >= 128) randomActionRetryAfter.clear()
       randomActionRetryAfter.set(choice.id, performance.now() + 60_000)
     }
   } finally {
-    randomMotionPending = false
+    if(randomMotionPending===ticket)randomMotionPending=undefined
   }
 }
 
 function scheduleIdleMotion() {
-  if (lowPower) return
+  if (lowPower||pressedPointer!==undefined||dragMotion) return
   const first = lastIdleMotion === undefined
   idleTimer = setTimeout(async () => {
     if (currentMotion !== 'idle' || !isVisible || idleTimer !== pendingTimer) return
+    if (lowPower) return
     const played = await playRandomMotion()
-    if (!played && currentMotion === 'idle' && isVisible && idleTimer === pendingTimer) scheduleIdleMotion()
+    if (!played && !lowPower && currentMotion === 'idle' && isVisible && idleTimer === pendingTimer) scheduleIdleMotion()
   }, first ? 4_000 + Math.random() * 2_000 : 12_000 + Math.random() * 12_000)
   const pendingTimer = idleTimer
 }
 
-function play(name, restart = false, reminderMotion = false, once = false, pose) {
+function play(name, restart = false, reminderMotion = false, once = false, pose,
+  rank=reminderMotion?RANK.friend:name===MUSIC||name==='typing'?RANK.input:RANK.idle) {
+  if(!canStartMotion(rank))return false
+  keepInterruptedReminder(rank)
+  motionRank=rank
   const customMusic = name === MUSIC && !once && !reminderMotion && !musicChoice?.builtIn ? musicChoice : undefined
   if (!customMusic && role?.motions && !role.motions[name]) {
     // 未随角色提供的动作只回到本角色待机，不借用另一角色的图集。
     name = 'idle'
     reminderMotion = false
   }
-  if (name === currentMotion && !restart && isReminderMotion === reminderMotion) return
+  if (name === currentMotion && !restart && isReminderMotion === reminderMotion) return true
   if (name !== 'idle' && name !== MUSIC) holdMusicResume()
-  localActionGeneration++
+  const generation=++localActionGeneration
   currentMotion = name
-  if (musicNotes) musicNotes.hidden = !(name === MUSIC && isMusicActive && isVisible && hasMusicMotion())
-  isReminderMotion = reminderMotion
+  if (musicNotes) musicNotes.hidden = !(name === MUSIC && isMusicActive && isVisible && hasMusicMotion() && !lowPower)
+  isReminderMotion = rank>=RANK.friend
   clearTimeout(frameTimer)
   clearTimeout(idleTimer)
   if (restart || isTyping || dragMotion) nextIdleBlink = undefined
@@ -311,7 +362,10 @@ function play(name, restart = false, reminderMotion = false, once = false, pose)
   const roleMotion = role?.motions?.[name]
   const source = customMusic?.image ?? (role?.motions ? roleSheets.get(roleMotion?.sheet) :
     legacyMotionSheet(name))
-  if (!role || !source?.naturalWidth || !isVisible) return
+  if(!role||!source?.naturalWidth){
+    if(rank>=RANK.friend)frameTimer=setTimeout(()=>{if(generation===localActionGeneration)finishMotion()},220)
+    return false
+  }
 
   context.filter = customMusic || role?.motions ? 'none' : (sheetFilters.get(source) ?? 'none')
   const motion = customMusic?.motion ?? roleMotion ?? typing ?? reminder ?? reaction ?? motions[name]
@@ -320,7 +374,7 @@ function play(name, restart = false, reminderMotion = false, once = false, pose)
   if (pose && frames.length) {
     const index = Math.min(frames.length - 1, Math.floor(frames.length / 4))
     draw(source, row, frames[index])
-    frameTimer = setTimeout(() => playResting(true), pose.holdMs)
+    frameTimer = setTimeout(()=>{if(generation===localActionGeneration)finishMotion()},pose.holdMs)
     return
   }
   let delay = motion.delayMs ?? motion.delay
@@ -332,7 +386,8 @@ function play(name, restart = false, reminderMotion = false, once = false, pose)
   }
   let index = 0
   function drawNext() {
-    if (name === MUSIC && index === 0 && !isMusicActive && !once && !reminderMotion) return playResting(true)
+    if(generation!==localActionGeneration||!isVisible)return
+    if (name === MUSIC && index === 0 && !isMusicActive && !once && !reminderMotion) return finishMotion()
     if (customMusic) drawLocalFrame(source, customMusic.action, frames[index], row)
     else draw(source, row, frames[index], motion.effectFrames?.[index])
     let frameDelay = Array.isArray(delay) ? delay[index] : delay
@@ -344,35 +399,37 @@ function play(name, restart = false, reminderMotion = false, once = false, pose)
       nextIdleBlink = performance.now() + idleBlinkInterval
     }
     if (name === 'idle' && !once && (frames.length === 1 || lowPower)) return
+    if(lowPower&&rank===RANK.input)frameDelay=Math.max(96,frameDelay)
     index++
     if ((name === MUSIC ? isMusicActive && pressedPointer === undefined : loop) &&
         !reminderMotion && !once && index === frames.length) index = 0
-    frameTimer = setTimeout(index === frames.length ? () => playResting(name === MUSIC) : drawNext, frameDelay)
+    frameTimer = setTimeout(index === frames.length ? () => {if(generation===localActionGeneration)finishMotion(name===MUSIC)} : drawNext, frameDelay)
   }
   drawNext()
 
-  if (name === 'idle' && !once) scheduleIdleMotion()
+  if (name === 'idle' && !once && rank===RANK.idle) scheduleIdleMotion()
+  return true
 }
 
 sheet.onload = () => {
-  if (!role?.motions && !reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && !reminderMotions[currentMotion] && !reactionMotions[currentMotion]) play(currentMotion,true,isReminderMotion,isReminderMotion,undefined,motionRank)
 }
 reminderSheet.onload = () => {
-  if (!role?.motions && reminderMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && reminderMotions[currentMotion]) play(currentMotion,true,isReminderMotion,isReminderMotion,undefined,motionRank)
 }
 reminderSheet.onerror = () => {
-  if (reminderMotions[currentMotion]) playResting()
+  if (reminderMotions[currentMotion]) finishMotion()
 }
 reactionSheet.onload = () => {
-  if (!role?.motions && reactionMotions[currentMotion]) play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && reactionMotions[currentMotion]) play(currentMotion,true,isReminderMotion,isReminderMotion,undefined,motionRank)
   heartSheetReady(reactionSheet)
 }
 reactionSheet.onerror = () => {
-  if (reactionMotions[currentMotion]) playResting()
+  if (reactionMotions[currentMotion]) finishMotion()
   heartSheetReady(reactionSheet)
 }
 typingSheet.onload = () => {
-  if (!role?.motions && currentMotion === 'typing') play(currentMotion, true, isReminderMotion)
+  if (!role?.motions && currentMotion === 'typing') play(currentMotion,true,isReminderMotion,isReminderMotion,undefined,motionRank)
 }
 sheet.src = '../assets/spritesheet.webp'
 reminderSheet.src = '../assets/reminder-sprites.webp'
@@ -398,6 +455,7 @@ function applyVisual(visual, images) {
     isMusicActive = false
     if (musicNotes) musicNotes.hidden = true
   }
+  resetSurface()
   role = visual
   roleSheets = images
   musicChoice = undefined
@@ -447,26 +505,35 @@ function drawLocalFrame(image, action, column, row) {
     ...fittedFrame(action.frameWidth, action.frameHeight))
 }
 
-async function playLocalAction(action, ambient = false, decoded) {
-  if ((ambient && !canStartIdleMotion()) || !isVisible || dragMotion || (isReminderMotion && !action.official) || (action.roleId && role?.id !== action.roleId)) return
-  const generation = ++localActionGeneration
+async function playLocalAction(action,ambient=false,decoded,rank=ambient?RANK.idle:RANK.explicit) {
+  if (!canStartMotion(rank) || (ambient&&rank===RANK.idle&&!canStartIdleMotion()) || (action.roleId&&role?.id!==action.roleId)) {
+    if(rank===RANK.reminder)finishMotion()
+    return false
+  }
+  keepInterruptedReminder(rank)
+  if(rank>=RANK.friend)motionRank=rank
+  clearTimeout(frameTimer)
+  const generation=++localActionGeneration
   const image = decoded || new Image()
   if (!decoded) {
     image.src = action.imageUrl
-    try { await image.decode() } catch { return }
+    try { await image.decode() } catch {
+      if(generation===localActionGeneration)finishMotion()
+      return false
+    }
   }
-  if (generation !== localActionGeneration || !isVisible || dragMotion || (ambient && !canStartIdleMotion())) return
+  if(generation!==localActionGeneration||!canStartMotion(rank)||(ambient&&rank===RANK.idle&&!canStartIdleMotion()))return false
   clearTimeout(frameTimer)
   clearTimeout(idleTimer)
   holdMusicResume()
   currentMotion = 'local-action'
   if (musicNotes) musicNotes.hidden = true
-  isReminderMotion = !ambient
+  isReminderMotion = rank>=RANK.friend
   context.filter = 'none'
   let frame = 0
   function next() {
     if (generation !== localActionGeneration) return
-    if (frame >= action.frameCount) return playResting(!ambient)
+    if (frame >= action.frameCount) return finishMotion(!ambient)
     drawLocalFrame(image, action, action.frames?.[frame] ?? frame, action.row ?? 0)
     const delay = action.delays?.[frame] ?? action.frameMs
     frame++
@@ -475,10 +542,14 @@ async function playLocalAction(action, ambient = false, decoded) {
   next()
   return true
 }
-window.pet.onLocalAction?.((action) => void playLocalAction(action))
+window.pet.onLocalAction?.((action,source)=>{
+  if(!action)return
+  if(source==='reminder')queueScheduled(()=>void playLocalAction(action,false,undefined,RANK.reminder))
+  else void playLocalAction(action,false,undefined,source==='friend'?RANK.friend:RANK.explicit)
+})
 window.pet.onActionPreview?.(async ({ticket,action}) => {
-  const ready = !isTyping && pressedPointer === undefined && incomingHeart.hidden && incomingText?.hidden !== false
-  const started = ready && (action?.builtIn ? playBuiltInIncoming(action) : await playLocalAction(action))
+  const ready=action&&pressedPointer===undefined&&!dragMotion&&canStartMotion(RANK.explicit)
+  const started=ready&&(action.builtIn?playBuiltInIncoming(action,RANK.explicit):await playLocalAction(action))
   window.pet.actionPreviewResult(ticket,Boolean(started))
 })
 function clearIncomingHeart(keepRain = false) {
@@ -495,7 +566,7 @@ function stopHeartRain() {
   if (heartRain) heartRain.hidden = true
 }
 function startHeartRain() {
-  if (!heartRain || !isVisible) return
+  if (!heartRain || !isVisible || lowPower) return
   stopHeartRain()
   void heartRain.offsetWidth
   heartRain.hidden = false
@@ -551,7 +622,7 @@ function positionKnockTap() {
   return true
 }
 function playKnockEffect(nudge = true) {
-  if (!knockTap || !isVisible) return
+  if (!knockTap || !isVisible || lowPower) return
   stopKnockEffect()
   if (!positionKnockTap()) return
   knockTap.dataset.nudge = String(nudge)
@@ -570,42 +641,40 @@ function heartSheetReady(image) {
 
 let lastReceivedHeartId
 function canPlayIncomingAction() {
-  return isVisible && pressedPointer === undefined && !dragMotion && !isReminderMotion && incomingHeart.hidden
+  return canStartMotion(RANK.friend)&&motionRank<RANK.friend&&incomingHeart.hidden&&incomingText?.hidden!==false
 }
 
 function incomingBuiltInSheet(name) {
   return role?.motions ? roleSheets.get(role.motions[name]?.sheet) : legacyMotionSheet(name)
 }
 
-function playBuiltInIncoming(action) {
-  if (!canPlayIncomingAction() || isTyping || !role || action.roleId !== role.id ||
-      !incomingBuiltInSheet(action.id)?.naturalWidth) return false
-  play(action.id, true, true, true)
-  return true
+function playBuiltInIncoming(action,rank=RANK.friend) {
+  if(!canStartMotion(rank)||!role||action.roleId!==role.id||!incomingBuiltInSheet(action.id)?.naturalWidth)return false
+  return play(action.id,true,true,true,undefined,rank)
 }
 
 async function prepareIncomingChoice(event) {
-  const selectedRole = role
+  const selectedRole=role,epoch=motionEpoch
   if (!selectedRole || typeof window.pet.incomingAction !== 'function') return
   try {
     const action = await window.pet.incomingAction(selectedRole.id, event)
-    if (!action || role !== selectedRole || action.roleId !== selectedRole.id) return
+    if (!action || epoch!==motionEpoch || role !== selectedRole || action.roleId !== selectedRole.id) return
     if (action.builtIn) return incomingBuiltInSheet(action.id)?.naturalWidth ? { action } : undefined
     const image = new Image()
     image.src = action.imageUrl
     await image.decode()
-    if (role === selectedRole && image.naturalWidth === action.frameCount * action.frameWidth &&
+    if (epoch===motionEpoch && role === selectedRole && image.naturalWidth === action.frameCount * action.frameWidth &&
         image.naturalHeight === action.frameHeight) return { action, image }
   } catch { /* Cache removed, broken or stale: use the event's original reaction. */ }
 }
-function tryIncomingChoice(prepared) {
+function tryIncomingChoice(prepared,rank=RANK.friend) {
   if (!prepared) return false
   if (prepared.action.builtIn) {
-    play(prepared.action.id, true, true, true)
-    return true
+    return playBuiltInIncoming(prepared.action,rank)
   }
   // Image was decoded before accepting the event. A decoded start draws frame one synchronously.
-  void playLocalAction(prepared.action, false, prepared.image)
+  if(!canStartMotion(rank))return false
+  void playLocalAction(prepared.action,false,prepared.image,rank)
   return true
 }
 
@@ -624,7 +693,7 @@ function playHeartFeedback(selected, source) {
     if (source?.naturalWidth) play('shy', true, true)
     else {
       canvas.classList.add('heart-received')
-      if (currentMotion === MUSIC) playResting(true)
+      if(currentMotion===MUSIC||currentMotion==='typing')playResting(true)
     }
   }
   incomingHeartTimer = setTimeout(() => {
@@ -634,14 +703,18 @@ function playHeartFeedback(selected, source) {
   }, 1_400)
 }
 
+function canPlayHeart(){
+  // An accepted heart retains its existing precedence over an ordinary text peek.
+  return canStartMotion(RANK.friend)&&incomingHeart.hidden
+}
 window.pet.onHeartRainReplay?.(async () => {
   if (!isVisible) return
   // A local replay never sends a message or replaces a running reminder or drag.
-  if (!canPlayIncomingAction()) return startHeartRain()
+  if (!canPlayHeart()) return startHeartRain()
   const revision = roleGeneration
   const selected = await prepareIncomingChoice('heart')
   if (revision !== roleGeneration || !isVisible) return
-  if (!canPlayIncomingAction()) return startHeartRain()
+  if (!canPlayHeart()) return startHeartRain()
   playHeartFeedback(selected, incomingBuiltInSheet('shy'))
 })
 
@@ -650,7 +723,7 @@ window.pet.onIncomingHeart?.(async (attempt, id) => {
     window.pet.incomingActionResult(attempt, true)
     return
   }
-  if (!canPlayIncomingAction()) {
+  if (!canPlayHeart()) {
     window.pet.incomingActionResult(attempt, false)
     return
   }
@@ -660,7 +733,7 @@ window.pet.onIncomingHeart?.(async (attempt, id) => {
     window.pet.incomingActionResult(attempt, false)
     return
   }
-  if (!canPlayIncomingAction()) {
+  if (!canPlayHeart()) {
     window.pet.incomingActionResult(attempt, false)
     return
   }
@@ -702,7 +775,7 @@ function clearIncomingText() {
 }
 
 window.pet.onIncomingConfirmation?.((attempt) => {
-  if (!canPlayIncomingAction() || isTyping) {
+  if (!canPlayIncomingAction()) {
     window.pet.incomingActionResult(attempt, false)
     return
   }
@@ -713,7 +786,7 @@ window.pet.onIncomingConfirmation?.((attempt) => {
   incomingText.hidden = false
   holdMusicResume()
   canvas.classList.add('confirmation-received')
-  if (currentMotion === MUSIC) playResting(true)
+  if(currentMotion===MUSIC||currentMotion==='typing')playResting(true)
   incomingTextTimer = setTimeout(() => {
     clearIncomingText()
     if (currentMotion === 'idle' && isMusicActive) playResting()
@@ -735,11 +808,10 @@ function playTextFeedback(selected, kind) {
   if (!tryIncomingChoice(selected)) {
     const candidates = kind === 'knock' ? ['lookAround', 'wave', 'think', 'jump'] : ['lookAround']
     const motion = candidates.find(name => incomingBuiltInSheet(name)?.naturalWidth)
-    if (motion) play(motion, true, kind === 'knock', true)
+    if (motion) play(motion,true,true,true,undefined,RANK.friend)
     else {
       if (kind !== 'knock') canvas.classList.add('text-received')
-      if (currentMotion === MUSIC) playResting(true)
-      else if (kind === 'text' && currentMotion === 'typing') play('idle', true)
+      if(currentMotion===MUSIC||currentMotion==='typing')playResting(true)
     }
   }
   // The overlay starts after frame one and never alters the action timer.
@@ -752,23 +824,23 @@ function playTextFeedback(selected, kind) {
 
 window.pet.onKnockReplay?.(async () => {
   if (!isVisible) return
-  if (!canPlayIncomingAction() || isTyping) return playKnockEffect(false)
+  if (!canPlayIncomingAction()) return playKnockEffect(false)
   const revision = roleGeneration
   const selected = await prepareIncomingChoice('knock')
   if (revision !== roleGeneration || !isVisible) return
-  if (!canPlayIncomingAction() || isTyping) return playKnockEffect(false)
+  if (!canPlayIncomingAction()) return playKnockEffect(false)
   playTextFeedback(selected, 'knock')
 })
 
 window.pet.onIncomingText?.(async (attempt, _id, kind) => {
-  if (!canPlayIncomingAction() || (kind !== 'text' && isTyping)) {
+  if (!canPlayIncomingAction()) {
     window.pet.incomingActionResult(attempt, false)
     return
   }
   const revision = roleGeneration
   const selected = window.pet.incomingAction ? await prepareIncomingChoice(kind === 'interaction' ? 'interaction' : kind === 'knock' ? 'knock' : 'text') : undefined
   if (revision !== roleGeneration || !incomingStillPending(attempt) ||
-      !canPlayIncomingAction() || (kind !== 'text' && isTyping)) {
+      !canPlayIncomingAction()) {
     window.pet.incomingActionResult(attempt, false)
     return
   }
@@ -793,7 +865,8 @@ const footballTurns = new Map()
 const footballAnimated = new Set()
 const footballQueue = []
 const reduceFootballMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
-let footballBusy, footballAnimation, footballTimer, footballTransit, footballTransitTimer, footballFlightRevision = 0
+let footballConfirmId, footballConfirmUntil=0
+let footballBusy, footballAnimation, footballTimer, footballAskTimer, footballTransit, footballTransitTimer, footballFlightRevision = 0
 function paintFootball() {
   if (!football) return
   clearTimeout(footballTimer)
@@ -802,6 +875,9 @@ function paintFootball() {
   const turn = footballTurns.values().next().value
   football.hidden = !turn || !isVisible || Boolean(footballTransit)
   if (turn) {
+    const asking=footballConfirmId===turn.id && footballConfirmUntil>now
+    footballReply.classList.toggle('ask-return',asking)
+    footballReply.setAttribute('aria-label',asking?'确认回踢足球':'回踢足球')
     footballReply.disabled = Boolean(footballBusy)
     footballTimer = setTimeout(paintFootball, Math.max(0, turn.until - now + 5))
   }
@@ -811,6 +887,8 @@ function clearFootball() {
   footballAnimated.clear()
   footballQueue.length = 0
   clearTimeout(footballTransitTimer)
+  clearTimeout(footballAskTimer)
+  footballConfirmId=undefined;footballConfirmUntil=0
   footballTransit = undefined
   footballFlightRevision++
   footballBusy = undefined
@@ -820,10 +898,10 @@ function clearFootball() {
 }
 let footballKickIndex = 0
 function showFootballContact() {
-  if (reduceFootballMotion() || !isVisible || dragMotion) return
+  if (reduceFootballMotion()||!canStartMotion(RANK.explicit)||dragMotion||pressedPointer!==undefined)return
   const motion = 'runRight'
-  if (canPlayIncomingAction() && !isTyping && !isMusicActive && incomingBuiltInSheet(motion)?.naturalWidth) {
-    play(motion, true, false, true, { holdMs: 140 })
+  if (incomingBuiltInSheet(motion)?.naturalWidth) {
+    play(motion,true,false,true,{holdMs:140},RANK.explicit)
   } else {
     // Idle-only roles still make a single kick gesture without borrowing another role's frames.
     canvas.animate?.([{ transform: 'translateX(0)' }, { transform: 'translateX(3px)', offset: .22 },
@@ -844,7 +922,7 @@ window.pet.onFootballLanded?.(revision => {
   if (!footballTransit?.local) settleFootball(revision)
 })
 window.pet.onFootballBump?.(() => {
-  if (reduceFootballMotion() || !canPlayIncomingAction() || isTyping || isMusicActive) return
+  if (reduceFootballMotion()||lowPower||!canPlayIncomingAction()) return
   canvas.animate?.([
     { transform: 'translateX(0)' }, { transform: 'translateX(-2px)', offset: .25 },
     { transform: 'translateX(0)' },
@@ -884,7 +962,7 @@ function animateFootball(id, incoming = false, returned = false) {
   if (!isVisible || !footballFlight || footballAnimated.has(id + incoming)) return
   footballAnimated.add(id + incoming)
   if (footballAnimated.size > 1024) footballAnimated.delete(footballAnimated.values().next().value)
-  if (reduceFootballMotion() || !footballFlight.animate) return
+  if (reduceFootballMotion() || lowPower || !footballFlight.animate) return
   footballQueue.push({ id, incoming, returned })
   advanceFootball()
 }
@@ -963,7 +1041,15 @@ footballReply?.addEventListener('click', async () => {
   footballBusy = turn
   paintFootball()
   let reply
-  try { reply = await window.pet.replyFootball(turn.conversationId, turn.id, turn.clientId) } catch {}
+  try {
+    const quick=await window.pet.footballQuick?.().catch(()=>null)
+    if(footballBusy!==turn || footballTurns.get(turn.id)!==turn || turn.until<=Date.now()){if(footballBusy===turn){footballBusy=undefined;paintFootball()}return}
+    if(!(quick?.ok && quick.enabled===true) && !(footballConfirmId===turn.id && footballConfirmUntil>Date.now())){
+      footballConfirmId=turn.id;footballConfirmUntil=Date.now()+4000;footballBusy=undefined;paintFootball()
+      clearTimeout(footballAskTimer);footballAskTimer=setTimeout(paintFootball,4010);return
+    }
+    footballConfirmId=undefined;reply=await window.pet.replyFootball(turn.conversationId,turn.id,turn.clientId)
+  } catch {}
   if (footballBusy !== turn) return
   footballBusy = undefined
   if (reply?.ok) {
@@ -983,24 +1069,29 @@ window.pet.onContextGreeting?.(() => {
   if (role?.motions?.lookAround) play('lookAround', true)
   else play('wave', true)
 })
-window.pet.onMotion((name, reminder) => {
-  if (reminder) {
-    if (isVisible && !dragMotion) play(name, true, true, true)
+window.pet.onMotion((name, source) => {
+  if(source===true||source==='reminder'){
+    queueScheduled(()=>{play(name,true,true,true,undefined,RANK.reminder)})
     return
   }
-  const source = reminderMotions[name] ? reminderSheet : reactionMotions[name] ? reactionSheet : sheet
-  if (source !== sheet || gestures.includes(name) || name === 'typing') {
-    // 提醒指定的表情也要完整播完，期间输入状态仍继续记录。
-    const activeSheet = role?.motions ? roleSheets.get((role.motions[name] ?? role.motions.idle)?.sheet) :
-      name === 'typing' && typingSheet.naturalWidth ? typingSheet : source
-    if (isVisible && !dragMotion && activeSheet && (activeSheet.naturalWidth || !activeSheet.complete)) play(name, true, true)
+  if(source==='friend'){
+    if(canPlayIncomingAction())play(name,true,true,true,undefined,RANK.friend)
     return
   }
-  dragMotion = name === 'runLeft' || name === 'runRight' ? name : undefined
-  if (name === 'gesture') void playRandomMotion().then(played => {
-    if (!played && currentMotion === 'idle' && isMusicActive) playResting()
+  const sheetForMotion=incomingBuiltInSheet(name)
+  if(name!=='gesture'){
+    if(name!=='idle'&&sheetForMotion&&(sheetForMotion.naturalWidth||!sheetForMotion.complete))
+      play(name,true,true,true,undefined,RANK.explicit)
+    return
+  }
+  if(!canStartMotion(RANK.explicit)||pressedPointer!==undefined||dragMotion)return
+  const serial=++tapSerial,tappedRole=role,epoch=motionEpoch
+  const fallback=()=>void playRandomMotion(true)
+  if(!window.pet.incomingAction)fallback()
+  else void prepareIncomingChoice('click').then(art=>{
+    if(serial!==tapSerial||role!==tappedRole||epoch!==motionEpoch||!canStartMotion(RANK.explicit)||pressedPointer!==undefined||dragMotion)return
+    if(!tryIncomingChoice(art,RANK.explicit))fallback()
   })
-  else if (!isReminderMotion || dragMotion) playResting()
 })
 window.pet.onDragMotion?.((name) => {
   if (!isVisible) return
@@ -1008,7 +1099,7 @@ window.pet.onDragMotion?.((name) => {
     pressedPointer = undefined
     if (!dragMotion) return
     dragMotion = undefined
-    playResting()
+    finishMotion(false)
     window.pet.incomingActionReady()
     return
   }
@@ -1073,26 +1164,39 @@ window.pet.onMusicAudio?.((event) => {
   if (!isMusicActive) {
     resetMusicResume()
     if (musicNotes) musicNotes.hidden = true
-    if (event.immediate && currentMotion === MUSIC) playResting(true)
+    if (event.immediate && currentMotion === MUSIC) finishMotion(true)
     return
   }
   if (currentMotion === 'idle' && !isReminderMotion) playResting()
-  else if (currentMotion === MUSIC && musicNotes) musicNotes.hidden = false
+  else if (currentMotion === MUSIC && musicNotes) musicNotes.hidden = lowPower
 })
-function updateVisibility() {
-  const visible = windowVisible && !systemAsleep
-  if (visible === isVisible) return
-  isVisible = visible
-  if (!visible) {
-    clearIncomingHeart(); clearIncomingText(); stopKnockEffect(); showMessageNotice(false); clearFootball()
-    typingBricks?.clear()
-    clearTimeout(localTypingTimer); localTypingTimer = undefined; desktopTyping = false
-    dragMotion = undefined; pressedPointer = undefined; isTyping = false
-    isMusicActive = false; resetMusicResume()
-  }
-  reportMusicRole()
-  playResting(true)
+function resetSurface(){
+  ++motionEpoch; ++localActionGeneration; ++musicChoiceRequest
+  randomMotionPending=undefined
+  motionRank=RANK.idle;activeScheduled=undefined;queuedScheduled=[];isReminderMotion=false
+  clearTimeout(frameTimer);clearTimeout(idleTimer);clearTimeout(localTypingTimer)
+  localTypingTimer=undefined;desktopTyping=false;isTyping=false;dragMotion=undefined;pressedPointer=undefined
+  pendingHeartSheet=undefined;lastReceivedHeartId=undefined
+  clearIncomingHeart();clearIncomingText();stopKnockEffect();showMessageNotice(false);clearFootball()
+  typingBricks?.clear();resetMusicResume()
+  canvas.getAnimations?.().forEach(animation=>animation.cancel())
 }
+function updateVisibility(){
+  const visible=windowVisible&&!systemAsleep&&document.visibilityState!=='hidden'
+  if(visible===isVisible)return
+  isVisible=visible
+  if(!visible){resetSurface();isMusicActive=false}
+  else if(role&&!hasMusicMotion())void refreshMusicChoice(role.id)
+  reportMusicRole()
+  if(isVisible)playResting(true)
+}
+window.pet.onEffectsClear?.(()=>{
+  roleGeneration++;pendingHeartId=undefined;heartRetryAt=0;clearHeartFeedback();heartButton.disabled=false
+  resetSurface()
+  if(isVisible){if(role&&!hasMusicMotion())void refreshMusicChoice(role.id);playResting(true)}
+})
+document.addEventListener?.('visibilitychange',updateVisibility)
+window.addEventListener?.('pagehide',()=>{windowVisible=false;updateVisibility()})
 window.pet.onVisibility((visible) => {
   windowVisible = visible
   updateVisibility()
@@ -1103,22 +1207,22 @@ window.pet.onDesktopSystem?.((state) => {
   lowPower = state.lowPower === true
   systemAsleep = state.asleep === true
   updateVisibility()
-  if (lowPower) typingBricks?.clear()
-  // Do not interrupt a reminder, an explicit action, or music to save power.
-  if (changedPower && wasVisible && isVisible && currentMotion === 'idle') playResting(true)
+  if(lowPower){typingBricks?.clear();stopHeartRain();stopKnockEffect()}
+  if(changedPower&&wasVisible&&isVisible){
+    if(currentMotion==='idle')playResting(true)
+    if(currentMotion===MUSIC&&musicNotes)musicNotes.hidden=lowPower
+  }
 })
 
+let tapSerial = 0
 canvas.addEventListener('pointerdown', (event) => {
   if (event.isPrimary === false || event.button !== 0 || !isVisible) return
   typingBricks?.clear()
   // The OS may not give a pointerup back after native drag. A new press can always recover.
+  tapSerial++
   pressedPointer = event.pointerId
-  if (dragMotion) {
-    dragMotion = undefined
-    playResting()
-  }
-  holdMusicResume()
-  if (currentMotion === MUSIC) playResting(true)
+  dragMotion=undefined
+  playResting(true)
   try { canvas.setPointerCapture(pressedPointer) } catch { /* Window listeners cover an uncaptured pointer. */ }
   window.pet.drag('start', event)
 })
@@ -1132,8 +1236,8 @@ function finishDrag(event) {
   if (event.pointerId !== pressedPointer) return
   pressedPointer = undefined
   window.pet.drag(event.type === 'pointerup' ? 'end' : 'cancel', event)
-  if (isMusicActive) queueMicrotask(() => {
-    if (currentMotion === 'idle' && !randomMotionPending) playResting()
+  if (!dragMotion)queueMicrotask(()=>{
+    if(motionRank===RANK.explicit&&currentMotion==='idle'&&pressedPointer===undefined)finishMotion()
   })
 }
 canvas.addEventListener('pointerup', finishDrag)
@@ -1150,6 +1254,14 @@ window.pet.onChatUnread((unread) => {
   if (unreadEnvelope) unreadEnvelope.hidden = !unread
   messageButton.setAttribute('aria-label', unread ? '消息，有未读消息' : '消息')
 })
+const deskBadge=document.querySelector('#pet-desk-pending')
+deskBadge?.addEventListener('click',()=>window.pet.openDeskPanel?.())
+window.pet.onDeskCount?.(({pending})=>{
+  if(!deskBadge)return
+  deskBadge.hidden=!pending
+  deskBadge.textContent='待办 '+pending
+  deskBadge.setAttribute('aria-label','打开快捷面板，有 '+pending+' 条待处理事项')
+})
 const gameBadge = document.querySelector('#pet-games')
 if (gameBadge) window.pet.onGameNotices?.(items => {
   gameBadge.hidden = !items.length
@@ -1158,7 +1270,7 @@ if (gameBadge) window.pet.onGameNotices?.(items => {
   gameBadge.onclick = () => window.pet.openGames(items.length === 1 ? items[0] : null)
 })
 messageButton.addEventListener('click', () => window.pet.openChat())
-unreadEnvelope?.addEventListener('click', () => window.pet.openChat())
+unreadEnvelope?.addEventListener('click', () => window.pet.openChat(true))
 function clearHeartFeedback() {
   clearTimeout(heartLitTimer)
   heartLitUntil = 0
@@ -1179,7 +1291,7 @@ heartButton.addEventListener('click', async () => {
         heartLitUntil = performance.now() + heartLitDuration
         heartButton.classList.add('is-lit', 'is-pulsing')
         heartLitTimer = setTimeout(clearHeartFeedback, heartLitDuration)
-        if (!dragMotion) play('loveYou', true, true)
+        if(!dragMotion&&!pressedPointer)play('loveYou',true,true,true,undefined,RANK.explicit)
       } else if (Number.isSafeInteger(result.retryAfterSeconds) && result.retryAfterSeconds > 0) {
         heartRetryAt = performance.now() + result.retryAfterSeconds * 1000
       }

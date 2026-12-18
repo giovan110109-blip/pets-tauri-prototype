@@ -34,8 +34,8 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
       purpose[key].dataset.state = available ? 'available' : 'off'
     }
     const extra = Boolean(ctx.selectedExtra)
-    const random = extra || !reservedRandomMotions.has(action.id)
-    set('random', random ? '可用' : '系统专用', random)
+    const random = extra ? action.forIdle!==false : !reservedRandomMotions.has(action.id)
+    set('random', random ? '可用' : extra ? '未启用' : '系统专用', random)
     set('photo', '可用', true)
     const pref = assembly?.preferences
     const standardId = !extra && action.group === 'reminder' ? 'motion-' + action.id : ''

@@ -14,18 +14,20 @@ type Result<T> = std::result::Result<T, Failure>;
 #[derive(Debug)]
 pub struct Failure {
     status: u16,
+    transport: bool,
     pub message: String,
     pub retry_after:Option<u64>,
 }
 
 impl Failure {
     pub(crate) fn status(&self)->u16{self.status}
+    pub(crate) fn is_transport(&self)->bool{self.transport}
     pub fn invalid(message: &str) -> Self {
-        Self { status: 0, message: message.into(), retry_after:None }
+        Self { status: 0, transport:false, message: message.into(), retry_after:None }
     }
 
     fn network() -> Self {
-        Self::invalid("无法连接桌宠服务，请稍后重试。")
+        Self { transport:true, ..Self::invalid("无法连接桌宠服务，请稍后重试。") }
     }
 
     fn invalid_session() -> Self {
@@ -253,7 +255,7 @@ impl Accounts {
                 value.as_u64().or_else(||value.as_str().and_then(|n|n.parse::<u64>().ok()))
                     .or(retry_header).filter(|n|(1..=300).contains(n))
             } else {None};
-            return Err(Failure { status: status.as_u16(), retry_after, message: payload["message"].as_str()
+            return Err(Failure { status: status.as_u16(), transport:false, retry_after, message: payload["message"].as_str()
                 .filter(|text| !text.is_empty()).map(|text| text.chars().take(160).collect())
                 .unwrap_or_else(|| "无法验证桌宠账号，请稍后重试。".into()) });
         }

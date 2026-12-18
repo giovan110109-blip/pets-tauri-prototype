@@ -207,12 +207,15 @@ pub async fn ambient_ids(window:WebviewWindow,role:String)->Vec<String>{
     let Some(scope)=allowed(&window,&role)else{return vec![];};
     let assets=window.state::<Actions>();
     let folder=dir(&assets,&role);let saved=index(&folder,&role);
-    let mut keys=assets.cached_pool(&scope.owner,&role).into_iter().filter(|(_,public)|eligible(saved.available.as_ref(),public.as_deref()))
+    let pool=assets.cached_pool(&scope.owner,&role);
+    let Ok(flags)=window.state::<crate::action_preferences::LocalPreferences>().read(&scope.owner,&role) else{return vec![];};
+    let disabled=pool.iter().filter(|(id,_)|flags.iter().any(|f|f.id==*id&&f.no_idle)).map(|(id,p)|p.as_ref().map_or_else(||id.clone(),|k|format!("public:{k}"))).collect::<BTreeSet<_>>();
+    let mut keys=pool.into_iter().filter(|(_,public)|eligible(saved.available.as_ref(),public.as_deref()))
         .map(|(id,public)|public.map_or(id,|key|format!("public:{key}"))).collect::<BTreeSet<_>>();
     keys.extend(saved.items.iter().filter(|item|eligible(saved.available.as_ref(),Some(&item.id)))
         .map(|item|format!("public:{}",item.id)));
     if allowed(&window,&role).as_ref()!=Some(&scope){return vec![];}
-    keys.into_iter().collect()
+    keys.into_iter().filter(|id|!disabled.contains(id)).collect()
 }
 #[tauri::command]
 pub async fn ambient_visual(window:WebviewWindow,role:String,id:String)->Option<Value>{

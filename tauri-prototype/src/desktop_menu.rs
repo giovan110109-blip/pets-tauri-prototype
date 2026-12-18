@@ -42,6 +42,10 @@ fn active(app: &AppHandle) -> (Option<String>, String) {
     (account.map(|(id, _)| id), id)
 }
 
+pub(crate) fn startup_flags(app:&AppHandle)->(Option<bool>,Option<bool>){
+    let config=app.state::<Settings>();
+    (config.lifecycle.as_ref().and_then(|plan|plan.login_enabled().ok()),config.lifecycle.as_ref().map(Plan::enabled))
+}
 fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)> {
     let config = app.state::<Settings>();
     let visible = app
@@ -61,6 +65,7 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
         &format!("{}{name}", if visible { "隐藏" } else { "显示" }),
     )?)?;
     if let Some(owner) = owner.as_deref() {
+        root.append(&item("desk-panel", "桌面快捷面板…")?)?;
         root.append(&item("chat", "桌宠聊天")?)?;
         root.append(&item("games", "小游戏…")?)?;
         root.append(&item("roles", "角色选择…")?)?;
@@ -136,6 +141,7 @@ fn menu(app: &AppHandle) -> tauri::Result<(Menu<tauri::Wry>, Option<UpdateItem>)
         app, "cross-app-keycaps", "跨应用按键落砖", true,
         app.state::<crate::desktop_appearance::Appearance>().cross_app_keycaps(), None::<&str>,
     )?)?;
+    preferences.insert(&item("settings-hub","全部设置…")?,0)?;
     root.append(&preferences)?;
     let update_item = if updates::available() {
         let (label, enabled) = updates::menu_state(app).presentation();
@@ -205,7 +211,7 @@ pub async fn pet_context_menu(window: WebviewWindow) -> Result<(), String> {
     window.popup_menu(&current).map_err(|e| e.to_string())
 }
 
-async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
+pub(crate) async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window("pet") else {
         return Ok(());
     };
@@ -252,6 +258,7 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
                     mcp_import::toast(&handle, &error, "warning");
                 }
                 refresh(&handle);
+                if let Some(w)=handle.get_webview_window("settings-hub"){let _=w.emit("settings-health",());}
             })?;
         }
         #[cfg(target_os = "windows")]
@@ -267,6 +274,7 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
         }
         "account" => account_windows::open_account(&app, None)?,
         "profile" => account_windows::open_profile(&app)?,
+        "desk-panel" => crate::notifications::open(&app)?,
         "chat" => chat::open(&app)?,
         "games" => crate::game_room::open(&app,serde_json::Value::Null)?,
         "roles" => roles::open(&app)?,
@@ -309,6 +317,7 @@ async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             settings.passthrough.store(next, Ordering::Relaxed);
             refresh(&app);
         }
+        "settings-hub" => crate::settings_hub::open(&app)?,
         "check-update" if updates::available() => {
             let state=updates::menu_state(&app);
             if state.presentation().1 {

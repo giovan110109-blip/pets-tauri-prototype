@@ -112,6 +112,7 @@ fn current_role(app: &AppHandle) -> String {
     app.state::<crate::roles::Roles>().active(account.as_ref().map(|(id, role)| (id.as_str(), role.as_deref())))
 }
 fn choice(app:&AppHandle, id:&str)->Option<Selection> {
+    if !app.state::<crate::desktop_appearance::Appearance>().music_reaction(){return None;}
     let (owner,assigned)=app.state::<crate::accounts::Accounts>().role_identity()?;
     let roles=app.state::<crate::roles::Roles>();
     if roles.active(Some((&owner,assigned.as_deref())))!=id {return None;}
@@ -142,6 +143,13 @@ pub fn active_music_action(window:WebviewWindow,role_id:String)->Option<Value> {
     crate::action_preferences::music_visual(app,&selection.owner,&role_id,&selection.action).ok()
 }
 
+fn capture_status(state:&Control)->&'static str {
+    if state.selection.is_some()&&state.selection==state.failed{"failed"}else if state.playing{"active"}else if state.running.as_ref().is_some_and(|j|!j.stop.load(Ordering::Acquire)){"listening"}else{"idle"}
+}
+pub(crate) fn capture_observation(app:&AppHandle)->&'static str {
+    if !crate::audio_capture::supported(){return "unsupported";}
+    app.state::<MusicAudio>().state.lock().map(|s|capture_status(&s)).unwrap_or("unknown")
+}
 pub(crate) fn playing(app: &AppHandle) -> bool {
     app.state::<MusicAudio>().state.lock().map(|state|state.playing).unwrap_or(false)
 }
@@ -233,6 +241,13 @@ pub async fn music_role_ready(window: WebviewWindow, role_id: Option<String>, ac
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn settings_hub_audio_shows_observed_status_without_claiming_os_permission(){
+        let mut s=Control::default();assert_eq!(capture_status(&s),"idle");
+        let choice=Selection{role:"r".into(),owner:"o".into(),action:MOTION.into()};s.selection=Some(choice.clone());
+        s.running=Some(Job{stop:Arc::new(AtomicBool::new(false))});assert_eq!(capture_status(&s),"listening");
+        s.playing=true;assert_eq!(capture_status(&s),"active");s.failed=Some(choice);assert_eq!(capture_status(&s),"failed");
+    }
     #[test]
     fn a_short_sound_does_not_trigger_and_brief_quiet_does_not_end_the_motion(){
         let mut g=SoundGate::default();

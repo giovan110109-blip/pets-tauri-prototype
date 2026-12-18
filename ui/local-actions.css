@@ -204,3 +204,12 @@ canvas { max-height:99px; }
 #receiving-note:not(:empty) { margin-top:8px; overflow-wrap:anywhere; }
 #open-receiving { white-space:nowrap; }
 @media (max-width:340px) { .action-footer { padding-inline:7px; gap:3px; } .action-footer button { padding-inline:5px; } }
+
+.private-settings{padding:0;border:1px solid var(--pet-outline,#e4d5c8);border-radius:16px;background:var(--pet-surface,#fffcf8);color:var(--pet-text,#352923);width:min(375px,94vw);max-height:94vh;overflow:hidden}
+.private-settings[open]{display:flex;flex-direction:column}.private-settings .batch-body{padding:12px 16px;overflow:auto;min-height:0}
+.batch-hero{display:grid;justify-items:center;padding:10px;gap:4px;border-radius:12px;background:var(--pet-canvas,#f8f2eb)}
+.batch-row,.private-settings li{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 0;border-bottom:1px solid var(--pet-line,#eee4dc)}
+.batch-row small,.private-settings li small{display:block;color:var(--pet-muted,#76665d);font-size:11px}.batch-row input{max-width:68%}
+.private-tag{color:var(--pet-success,#37614b);background:#e5efe4;padding:2px 6px;border-radius:5px}
+.private-settings ol{padding:0;margin:4px 0}.private-settings li button{max-width:55%;text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.private-settings footer{display:flex;justify-content:flex-end;gap:8px;border-top:1px solid var(--pet-line,#eee4dc);padding:10px 16px}.private-settings canvas{height:84px;width:84px}

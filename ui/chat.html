@@ -16,6 +16,7 @@
   <script src="../build/chat-controls.js" defer></script>
   <link rel="stylesheet" href="pet-select.css">
   <script src="pet-motion-data.js" defer></script>
+  <script src="social-album.js" defer></script>
   <script src="pet-social-art.js" defer></script>
   <script src="game-gomoku.js" defer></script>
   <script src="game-draw.js" defer></script>
@@ -30,13 +31,15 @@
     <header class="pet-titlebar" data-drag data-window-titlebar>
       <img src="../assets/icon.png" alt="" class="pet-titlebar-icon" width="26" height="26">
       <h1 class="pet-window-title">醒酒器</h1>
+      <button id="chat-layout" class="icon-button" type="button" title="切换宽屏布局" aria-label="切换宽屏布局"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="4.5" width="14" height="11" rx="2"/><path d="M8 4.5v11"/></svg></button>
+      <button id="close" type="button" data-pet-close aria-label="关闭聊天" title="关闭聊天"></button>
+    </header>
+    <aside id="chat-side" class="chat-side" aria-label="聊天导航">
       <nav class="view-switcher" aria-label="消息导航">
         <button id="chats-open" type="button" aria-pressed="true"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4.5h12v9H9l-5 3zM7 8h6"/></svg>聊天<span id="chat-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
         <button id="contacts-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="6.5" r="2.4"/><path d="M5 15v-1a5 5 0 0 1 10 0v1"/></svg>好友<span id="friend-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
         <button id="groups-open" type="button" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8" cy="6.5" r="2.3"/><path d="M3.5 15v-1a4.5 4.5 0 0 1 9 0v1m1-10a2.2 2.2 0 0 1 0 4.3m1 1.6a3.7 3.7 0 0 1 2 3.2v1"/></svg>群聊<span id="group-dot" class="navigation-dot" aria-hidden="true" hidden></span></button>
       </nav>
-      <button id="close" type="button" data-pet-close aria-label="关闭聊天" title="关闭聊天"></button>
-    </header>
     <section id="chat-list" class="directory" aria-labelledby="directory-title">
       <div class="directory-header">
         <div class="contacts-bar"><h2 id="directory-title">最近聊天</h2><button id="group-create" class="pill" type="button" hidden><span aria-hidden="true">＋</span> 创建群聊</button></div>
@@ -71,21 +74,32 @@
         <div id="contacts-items"></div>
       </div>
     </section>
+    </aside>
+    <div class="chat-content">
+    <p id="chat-select-prompt" hidden>选择一个会话开始聊天</p>
     <div id="conversation-heading" hidden>
       <button id="conversation-back" class="icon-button" type="button" aria-label="返回会话列表" title="返回会话列表"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
       <div id="conversation-identity" class="conversation-identity"></div>
+      <button id="chat-pin" class="icon-button" type="button" aria-pressed="false" hidden>置顶</button>
+      <button id="chat-find-message" class="icon-button" type="button" hidden>搜索</button>
       <button id="group-manage" class="icon-button" type="button" aria-label="群设置" title="群设置" hidden>⋯</button>
     </div>
     <section id="conversation" aria-label="聊天记录" hidden>
-      <wa-button id="reload" type="button" appearance="plain" size="s" hidden>重新加载</wa-button>
+      <wa-button id="reload" type="button" appearance="plain" size="s" hidden>重连并刷新</wa-button>
       <wa-button id="previous" type="button" appearance="plain" size="s" hidden>查看更早消息</wa-button>
       <p id="empty" hidden>还没有消息</p>
       <ol id="messages" aria-live="polite"></ol>
     </section>
+    <div id="chat-reconnect" class="chat-reconnect" role="status" hidden><div><strong>网络连接中断</strong><span>已保留输入内容</span></div><button id="chat-reconnect-now" class="pill" type="button">重连</button></div>
+    <div class="chat-inlog-actions">
+      <button id="jump-back" class="pill" type="button" hidden>返回原位置</button>
+      <button id="chat-new-count" class="pill" type="button" hidden></button>
+    </div>
     <p id="chat-status" role="status" hidden></p>
     <wa-callout id="error" class="pet-callout" role="alert" size="s" hidden></wa-callout>
     <footer class="composer" hidden>
       <form aria-label="发送聊天消息">
+        <div id="chat-quote" class="chat-quote" hidden><span id="chat-quote-label"></span><button id="chat-unquote" class="icon-button" type="button" aria-label="取消引用">×</button></div>
         <div class="mention-anchor">
           <section id="mention-picker" role="listbox" aria-label="选择要 @ 的群成员" hidden></section>
           <wa-textarea id="draft" name="message" rows="2" resize="none" maxlength="500" label="消息内容" placeholder="写条消息…" aria-controls="mention-picker" aria-expanded="false"></wa-textarea>
@@ -107,6 +121,15 @@
         </div>
       </form>
     </footer>
+    </div>
+    <dialog id="message-search" aria-labelledby="message-search-title">
+      <div class="contacts-bar"><h2 id="message-search-title">搜索聊天</h2><button id="close-message-search" class="icon-button" type="button" aria-label="关闭搜索">×</button></div>
+      <form id="message-search-form" class="contacts-bar">
+        <input id="message-search-input" class="pet-field" type="search" maxlength="40" placeholder="搜索最近 500 条消息" aria-label="搜索最近 500 条消息" required>
+        <button type="submit" class="pet-button" data-tone="primary">搜索</button>
+      </form>
+      <p id="message-search-note" role="status"></p><div id="message-search-results"></div>
+    </dialog>
     <dialog id="group-dialog" aria-labelledby="group-dialog-title">
       <div class="contacts-bar" data-popup-drag><strong id="group-dialog-title"></strong><button id="group-close" type="button" data-pet-close aria-label="关闭群聊设置" title="关闭群聊设置"></button></div>
       <form id="group-form" class="pet-window-body">

@@ -65,3 +65,19 @@ body[data-popup-manual-size] #body { max-height: none; }
   color: var(--pet-on-accent); background: var(--pet-accent); border-color: transparent;
 }
 .bubble[data-kind="game"] #confirm-reminder:hover { background: var(--pet-accent-hover); }
+
+.bubble:is([data-kind="message"],[data-kind="friend-invite"],[data-kind="group-invite"]) [data-icon="friend"],
+.bubble[data-kind="summary"] [data-icon="daily"] {display:block;}
+
+#timer-snooze-options{flex-wrap:wrap}
+#timer-minutes{width:52px;min-height:28px;padding:2px 3px;border:1px solid #e9d3bf;border-radius:7px;background:#fffaf4;color:#4d3328}
+
+/* 图 01：类型标签、时间、两行内容和底部操作。 */
+.bubble{padding:13px 14px;gap:9px}
+.bubble-header .bubble-badge{display:none}
+#reminder-category{padding:3px 7px;background:var(--pet-accent-soft);border-radius:7px;color:var(--pet-accent);font-size:11px;font-weight:650}
+.bubble h1{font-size:14px}.bubble-controls{flex-wrap:wrap}
+.bubble-controls button{min-height:34px;border-radius:9px;background:var(--pet-accent);color:var(--pet-on-accent);border-color:transparent}
+.bubble-controls button:hover:not(:disabled){background:var(--pet-accent-hover)}
+.bubble-controls button[data-secondary]{background:var(--pet-field);border-color:var(--pet-outline);color:var(--pet-text)}
+.bubble-controls button[data-secondary]:hover:not(:disabled){background:var(--pet-canvas)}

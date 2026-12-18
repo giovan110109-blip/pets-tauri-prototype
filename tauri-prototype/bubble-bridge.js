@@ -9,7 +9,7 @@
         key=value.key
         const now=new Date()
         const time=[now.getHours(),now.getMinutes()].map(v=>String(v).padStart(2,'0')).join(':')
-        callback({title:value.title,body:value.body,time:value.time || time,kind:value.kind,game:value.game},value.confirmId)
+        callback({title:value.title,body:value.body,time:value.time || time,kind:value.kind,game:value.game,snoozeMinutes:value.snoozeMinutes},value.confirmId)
       }
       listen('prototype-reminder',({payload})=>render(payload))
         .then(()=>request('current')).then(render).catch(console.error)
@@ -21,8 +21,13 @@
     },
     confirmBubble:id=>invoke('bubble_confirm',{key,id}),
     resizeBubble:height=>request('resize',height),
+    respondInvite:decision=>request(decision==='accept'?'invite-accept':'invite-reject'),
     decline:()=>request('decline'),
-    snooze:()=>request('snooze'),
+    openChatMessage:()=>request('open-chat'),
+    openQuickReply:()=>request('quick-reply'),
+    snooze:minutes=>request(minutes==null?'snooze':'snooze:'+minutes),
+    finishTimer:()=>request('timer-done'),
+    skipTimer:()=>request('timer-skip'),
     dismiss:()=>request('dismiss')
   }
 })()

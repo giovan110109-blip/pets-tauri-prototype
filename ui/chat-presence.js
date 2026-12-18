@@ -8,18 +8,19 @@ globalThis.petPresence = (() => {
   const REFRESH_MS = 30_000
   const STALE_MS = 45_000
 
-  function badge(userId, groupId) {
+  function badge(userId, groupId, unknown = false) {
     const label = document.createElement('small')
     label.className = 'pet-presence'
     label.hidden = true
     if (typeof pet?.chatPresence !== 'function' || !/^[a-f0-9]{24}$/.test(userId ?? '')) return label
     label.dataset.presenceUser = userId
     if (groupId) label.dataset.presenceGroup = groupId
+    if(unknown)label.dataset.presenceUnknown='true'
     return label
   }
 
   function paint(label, state) {
-    const message = state === undefined ? '' : state ? '在线' : '离线'
+    const message = state === undefined ? (label.dataset.presenceUnknown==='true'?'状态未知':'') : state ? '在线' : '离线'
     if (label.textContent !== message) label.textContent = message
     if (label.hidden !== !message) label.hidden = !message
     label.classList.toggle('pet-presence-online', state === true)

@@ -13,7 +13,7 @@ const MAX_CONVERSATIONS:usize=40;
 const MAX_MESSAGES:usize=60;
 const LEGACY:&str="legacy";
 
-#[derive(Default,Serialize,Deserialize)]
+#[derive(Default,Clone,Serialize,Deserialize)]
 struct Saved {
     directory:Option<Value>,
     history:BTreeMap<String,Value>,
@@ -87,7 +87,7 @@ fn valid_row(row:&Value)->bool{
 }
 fn clean_row(row:&Value)->Value {
     let mut out=safe_payload(row,&["id","conversationId","seq","sender","kind","text","createdAt","senderId","senderName",
-        "gameNotice","gameResult","gameOutcome","gameLeader","gameId","gameKind","clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole"]);
+        "gameNotice","gameResult","gameOutcome","gameLeader","gameId","gameKind","clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole","replyTo","recalledAt"]);
     if row["kind"]=="text"&&row["interaction"]=="knock"{out["interaction"]=json!("knock");}
     if row["kind"]=="text"&&row["interaction"]=="football"{
         out["interaction"]=json!("football");
@@ -107,7 +107,7 @@ fn cached_knock_keeps_only_the_existing_server_marker(){
 fn remember_peek(saved:&mut Saved,row:&Value){
     let Some(id)=row["conversationId"].as_str().filter(|id|super::conversation(id)) else{return;};
     if !valid_row(row){return;}
-    if saved.previews.get(id).is_none_or(|prior|newer(row,prior)){
+    if saved.previews.get(id).is_none_or(|prior|newer(row,prior)&&!(row["id"]==prior["id"]&&prior["recalledAt"].is_string()&&row["recalledAt"].is_null())){
         saved.previews.insert(id.to_owned(),clean_row(row));
     }
     while saved.previews.len()>MAX_CONVERSATIONS {
@@ -153,6 +153,70 @@ impl Cache {
         }
         Some(result)
     }
+    // Enumerate only entries the avatar writer itself creates. No recursion into
+    // unrelated directories, no symlinks/reparse points, no secret material.
+    fn removable_entries(&self,owner:&str)->Vec<(String,PathBuf,u64)>{
+        let Some(avatars)=self.account_dir(owner).map(|d|d.join("avatars")).filter(|d|regular_dir(d))else{return vec![]};
+        let Ok(iter)=fs::read_dir(avatars) else{return vec![]};
+        let mut entries=iter.flatten().filter_map(|e|{
+            let name=e.file_name().into_string().ok()?;
+            if name.len()!=64 || !name.bytes().all(|c|c.is_ascii_digit() || (b'a'..=b'f').contains(&c)){return None;}
+            let p=e.path();let info=fs::symlink_metadata(&p).ok()?;
+            if !info.is_file(){return None;}
+            #[cfg(windows)] { use std::os::windows::fs::MetadataExt; if info.file_attributes()&0x400!=0{return None;} }
+            Some((name,p,info.len()))
+        }).collect::<Vec<_>>();
+        entries.sort_by(|a,b|a.0.cmp(&b.0));entries
+    }
+    fn manifest(owner:&str,entries:&[(String,PathBuf,u64)])->String{
+        let mut h=Sha256::new();h.update(owner.as_bytes());for (key,_,size) in entries{h.update(key.as_bytes());h.update(size.to_be_bytes());}
+        h.finalize().iter().map(|b|format!("{b:02x}")).collect()
+    }
+    pub(crate) fn cache_usage(&self,owner:&str)->Value{
+        let Ok(_avatar)=self.avatars.lock()else{return Value::Null;};
+        let entries=self.removable_entries(owner);
+        let history=self.account_dir(owner).and_then(|p|fs::symlink_metadata(p.join("chat.json")).ok()).filter(|s|s.is_file()).map_or(0,|s|s.len());
+        let count=self.access(owner,false,|s|s.history.values().map(|page|page["messages"].as_array().map_or(0,Vec::len)).sum::<usize>()).unwrap_or(0);
+        json!({"avatarBytes":entries.iter().map(|x|x.2).sum::<u64>(),"avatarCount":entries.len(),"preview":Self::manifest(owner,&entries),"historyBytes":history,"historyCount":count})
+    }
+    pub(crate) fn clear_previewed_avatars(&self,owner:&str,expected:&str)->Result<u64,String>{
+        let _lock=self.avatars.lock().map_err(|_|"缓存暂不可用")?;
+        let entries=self.removable_entries(owner);
+        if expected!=Self::manifest(owner,&entries){return Err("缓存已变化，请重新查看清理范围。".into());}
+        let mut removed=0;
+        for (_,p,size) in entries{fs::remove_file(p).map_err(|_|"部分缓存未能清理，请刷新后重试。")?;removed+=size;}
+        Ok(removed)
+    }
+    fn conversation_stamp(owner:&str,id:&str,page:&Value,preview:Option<&Value>)->String {
+        digest(&serde_json::to_string(&(owner,id,page,preview)).unwrap_or_default())
+    }
+    pub(crate) fn stored_conversations(&self,owner:&str)->Value{
+        self.access(owner,false,|s|{
+            let mut rows=s.history.iter().map(|(id,page)|{
+                let dir=s.directory.as_ref();
+                let found=dir.into_iter().flat_map(|d|d["groups"].as_array().into_iter().flatten().chain(d["friendships"].as_array().into_iter().flatten())).find(|row|row["conversationId"].as_str()==Some(id));
+                let name=found.and_then(|r|[&r["name"],&r["peer"]["nickname"],&r["peer"]["username"]].into_iter().filter_map(Value::as_str).find(|s|!s.trim().is_empty())).unwrap_or(if id==LEGACY{"桌宠聊天"}else if id.starts_with("pet-group:"){"群聊"}else{"好友会话"});
+                let count=page["messages"].as_array().map_or(0,Vec::len);
+                (s.order.get(id).copied().unwrap_or(0),json!({"id":id,"name":name,"count":count,"preview":Self::conversation_stamp(owner,id,page,s.previews.get(id))}))
+            }).collect::<Vec<_>>();rows.sort_by(|a,b|b.0.cmp(&a.0));json!(rows.into_iter().map(|(_,row)|row).collect::<Vec<_>>())
+        }).unwrap_or_else(||json!([]))
+    }
+    pub(crate) fn clear_previewed_history(&self,owner:&str,id:&str,expected:&str)->Result<(),String>{
+        if id!=LEGACY&&!super::conversation(id){return Err("无效会话。".into());}
+        let path=self.account_dir(owner).ok_or("存储不可用。")?.join("chat.json");
+        self.access(owner,false,|s|->Result<(),String>{
+            let page=s.history.get(id).ok_or("本机记录已变化，请刷新。")?;
+            if expected!=Self::conversation_stamp(owner,id,page,s.previews.get(id)){return Err("有新消息，请重新确认。".into());}
+            let mut next=s.clone();next.history.remove(id);next.order.remove(id);next.previews.remove(id);
+            let bytes=serde_json::to_vec(&next).map_err(|_|"无法保存。")?;
+            write_atomic(&path,&bytes).ok_or("没有完成清理，请重试。")?;*s=next;Ok(())
+        }).ok_or("存储不可用。")?
+    }
+    pub(crate) fn stored_sync(&self,owner:&str)->Option<u64>{
+        let b=crate::role_cache::read_regular(&self.account_dir(owner)?.join("last-sync"),32).ok()?;
+        std::str::from_utf8(&b).ok()?.parse().ok()
+    }
+    pub(crate) fn save_sync(&self,owner:&str,at:u64){if let Some(p)=self.account_dir(owner){let _=write_atomic(&p.join("last-sync"),at.to_string().as_bytes());}}
     pub fn clear_memory(&self){
         if let Ok(mut cache)=self.active.lock(){*cache=None;}
     }
@@ -214,6 +278,7 @@ impl Cache {
                 let Some(messages)=page["messages"].as_array_mut() else{continue;};
                 if !valid_row(row){continue;}
                 if let Some(current)=messages.iter_mut().find(|old|old["id"]==row["id"]){
+                    if row["recalledAt"].is_string(){*current=clean_row(row);continue;}
                     if row["confirmedAt"].is_string(){current["confirmedAt"]=row["confirmedAt"].clone();}
                     continue;
                 }
@@ -263,6 +328,40 @@ impl Cache {
         if used+bytes.len() as u64<=MAX_AVATARS_BYTES && count<MAX_AVATARS {
             let _=write_atomic(&path,bytes);
         }
+    }
+}
+#[cfg(test)]
+mod settings_hub_tests {
+    use super::*;
+    const A:&str="aaaaaaaaaaaaaaaaaaaaaaaa";const B:&str="bbbbbbbbbbbbbbbbbbbbbbbb";
+    #[test] fn safe_cleanup(){
+        let t=tempfile::tempdir().unwrap();let c=Cache::new(Some(t.path().join("chat")));let icon=include_bytes!("../../assets/icon.png");
+        for owner in [A,B]{c.remember_avatar(owner,"one",icon);}
+        c.remember_directory(A,&json!({"selfId":A,"friendships":[]}));
+        let dir=c.account_dir(A).unwrap();let avatars=dir.join("avatars");
+        fs::write(dir.join("private-action"),"persist").unwrap();fs::write(avatars.join("draft"),"persist").unwrap();fs::create_dir(avatars.join("nested")).unwrap();
+        #[cfg(unix)] std::os::unix::fs::symlink(dir.join("private-action"),avatars.join("c".repeat(64))).unwrap();
+        let before=c.cache_usage(A);assert_eq!(before["avatarCount"],1);assert_eq!(before["avatarBytes"],icon.len());assert!(before["historyBytes"].as_u64().unwrap()>0);
+        let old=before["preview"].as_str().unwrap();assert!(c.clear_previewed_avatars(B,old).is_err());
+        c.remember_avatar(A,"two",icon);assert!(c.clear_previewed_avatars(A,old).is_err());assert!(c.avatar(A,"one").is_some());
+        let preview=c.cache_usage(A);assert_eq!(c.clear_previewed_avatars(A,preview["preview"].as_str().unwrap()).unwrap(),(icon.len()*2) as u64);
+        assert_eq!(c.cache_usage(A)["avatarCount"],0);assert!(c.avatar(B,"one").is_some());assert!(c.directory(A).is_some());
+        assert!(dir.join("private-action").exists()&&avatars.join("draft").exists()&&avatars.join("nested").is_dir());
+    }
+    #[test] fn clear_only_previewed_conversation_and_never_touch_other_accounts(){
+        let t=tempfile::tempdir().unwrap();let c=Cache::new(Some(t.path().join("chat")));
+        let group="pet-group:aaaaaaaaaaaaaaaaaaaaaaaa";let other="pet-group:bbbbbbbbbbbbbbbbbbbbbbbb";
+        for who in [A,B]{for conv in [group,other]{c.remember_history(who,Some(conv),&json!({"messages":[]}));}}
+        let rows=c.stored_conversations(A);let token=rows.as_array().unwrap().iter().find(|x|x["id"]==group).unwrap()["preview"].as_str().unwrap();
+        assert!(c.clear_previewed_history(B,group,token).is_err());
+        c.remember_history(A,Some(group),&json!({"messages":[{"id":"cccccccccccccccccccccccc","sender":"admin","kind":"text","createdAt":"2026-01-02T00:00:00Z","text":"more"}]}));
+        assert!(c.clear_previewed_history(A,group,token).is_err());let latest=c.stored_conversations(A);
+        let token=latest.as_array().unwrap().iter().find(|x|x["id"]==group).unwrap()["preview"].as_str().unwrap();
+        c.clear_previewed_history(A,group,token).unwrap();assert!(c.history(A,Some(group)).is_none());assert!(c.history(A,Some(other)).is_some());assert!(c.history(B,Some(group)).is_some());
+    }
+    #[test] fn sync_restart_isolation(){
+        let t=tempfile::tempdir().unwrap();let root=t.path().join("chat");let c=Cache::new(Some(root.clone()));assert_eq!(c.stored_sync(A),None);
+        c.save_sync(A,8932);drop(c);let c=Cache::new(Some(root));assert_eq!(c.stored_sync(B),None);assert_eq!(c.stored_sync(A),Some(8932));
     }
 }
 pub fn avatar_src(bytes:&[u8])->Option<String> {

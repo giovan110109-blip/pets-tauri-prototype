@@ -15,6 +15,7 @@ mod chat_sync;
 mod chat_push;
 mod chat_effects;
 mod bubble;
+mod notifications;
 mod official_notice;
 mod timers;
 mod context_reminders;
@@ -33,6 +34,7 @@ mod ambient;
 mod quick_settings;
 mod webp;
 mod desktop_menu;
+mod settings_hub;
 mod desktop_appearance;
 mod placement;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
@@ -91,7 +93,7 @@ fn main() {
             action_assets::open_role_actions,action_assets::actions_roles,action_assets::actions_role,
             action_assets::actions_motion_asset,action_assets::actions_list,action_assets::actions_load,
             action_assets::actions_public,action_assets::try_public_action,action_assets::action_preview_result,action_assets::action_role_thumbnail,action_assets::install_action,action_assets::clear_action,action_assets::try_action,
-            action_assets::close_actions,action_assets::stage_action,action_assets::save_action,
+            action_assets::close_actions,action_assets::private_import,action_preferences::save_action_flags,action_assets::action_scope,action_assets::stage_action,action_assets::save_action,
             action_assets::publish_local_action,action_assets::set_action_visibility,
             action_preferences::action_assembly,action_preferences::save_local_assembly,
             action_preferences::action_music_setting,action_preferences::save_music_action,music_audio::active_music_action,
@@ -100,7 +102,7 @@ fn main() {
             action_preferences::save_friend_settings,action_preferences::reminder_action_names,
             desktop_appearance::desktop_resize,desktop_appearance::desktop_drag_popup,desktop_appearance::desktop_controls_visible,desktop_appearance::desktop_popup_resize_info,
             chat::open_pet_chat,chat::chat_window,chat::chat_request,chat::initial_chat_mode,chat::send_desktop_heart,chat::chat_avatar,
-            bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,games::pet_game_request,games::pet_game_notices,game_room::game_room,visitor::visitor_control,
+            settings_hub::settings_hub,notifications::desk_panel,bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,games::pet_game_request,games::pet_game_notices,game_room::game_room,visitor::visitor_control,
             quick_settings::quick_reminders,quick_settings::save_quick_reminders,mcp_local::mcp_control,mcp_import::mcp_confirm,mcp_import::desktop_toast,updates::update_reply,music_audio::music_role_ready])
         .setup(move |app| {
             let accounts = accounts::Accounts::new(std::env::var("PETS_TAURI_API_ORIGIN").ok())
@@ -109,6 +111,7 @@ fn main() {
                 else { Some(app.path().app_data_dir()?.join("role-selections.json")) };
             let quick_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("chat-quick-reminders"));
             app.manage(quick_settings::QuickSettings::new(quick_path));
+            app.manage(notifications::Center::new(role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("desktop-notifications"))));
             let assembly_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("local-action-assemblies"));
             app.manage(action_preferences::LocalPreferences::new(assembly_path));
             let incoming_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("incoming-actions"));
@@ -118,6 +121,7 @@ fn main() {
             app.manage(window_position::WindowPosition::new(position_path));
             let appearance_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("desktop-appearance.json"));
             app.manage(desktop_appearance::Appearance::new(appearance_path));
+            app.manage(settings_hub::SyncHealth::default());
             app.manage(system_state::Desktop::default());
             let mcp_path=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("mcp-prefs"));
             let role_path_for_timers=role_path.as_ref().and_then(|p|p.parent()).map(|p|p.join("personal-reminders"));

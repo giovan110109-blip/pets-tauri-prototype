@@ -61,6 +61,8 @@ pub fn stop(window: &WebviewWindow) {
     clear(window);
 }
 
+pub fn permission_allowed() -> bool { unsafe { CGPreflightListenEventAccess() } }
+
 pub fn request_permission() -> bool {
     unsafe { CGPreflightListenEventAccess() || CGRequestListenEventAccess() }
 }

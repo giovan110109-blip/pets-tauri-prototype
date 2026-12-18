@@ -46,6 +46,7 @@ function clearPreview() {
   player.clear()
   selected = ''
   selectedExtra = selectedAction = undefined
+  $('edit-scene').hidden=true
   renderAssembly()
   $('preview-meta').hidden = true
 }
@@ -97,6 +98,7 @@ async function selectAction(action, autoplay = true) {
   selected = key
   selectedAction = action
   selectedExtra = action.group === 'custom' ? cached.find((item) => item.id === action.id) ?? action : undefined
+  $('edit-scene').hidden=!selectedExtra || !api.saveFlags
   display(preview,autoplay)
   const meta = $('preview-meta')
   meta.textContent = (action.motion ? '内置动作' : '自定义动作') + ' · ' + preview.frames.length + ' 帧'
@@ -107,12 +109,12 @@ async function selectAction(action, autoplay = true) {
 function renderActions() {
   const keyword = search.value.trim().toLocaleLowerCase()
   const entries = [...builtIns(), ...cached.map((item) => ({ ...item,group:'custom' }))].filter((item) =>
-    (category === 'all' || item.group === category) && (!keyword || item.name.toLocaleLowerCase().includes(keyword)))
+    (category === 'all' || item.group === category || (category==='favorites' && item.favorite===true)) && (!keyword || item.name.toLocaleLowerCase().includes(keyword)))
   $('motion-count').textContent = entries.length + ' 个动作'
   ui.empty.textContent = keyword ? '没有找到匹配的动作。' : '这一分类还没有动作。'
   ui.list.replaceChildren(...entries.map((action) => {
     const key = action.group + ':' + action.id
-    const {li,button} = tile(action,'▷',action.frameCount + ' 帧',selected === key)
+    const {li,button} = tile(action,action.favorite?'★':'▷',action.frameCount + ' 帧',selected === key)
     button.disabled = locked || Boolean(draft)
     button.addEventListener('click', async () => {
       if (locked || draft) return
@@ -233,6 +235,11 @@ search.addEventListener('input', () => {
   ui.list.parentElement.scrollTop = 0
   renderActions()
 })
+$('edit-scene').onclick=async()=>{
+  if(!selectedExtra || locked || draft || !role)return
+  try{await window.petActionScene.open(api,role,selectedExtra,async()=>{await refresh();await loadAssembly()})}
+  catch(e){setStatus(message(e),true)}
+}
 const receivePanel = createReceivingActions({
   $, api, getRole:()=>role, builtIns, getCached:()=>cached,
   isBlocked:()=>locked||Boolean(draft), message,
@@ -281,6 +288,11 @@ ui['download-skill'].addEventListener('click', async () => {
 })
 ui.pick.addEventListener('click', async () => {
   if (locked || !role) return
+  if (api.privateImport) {
+    try { await window.petPrivateImport.open(api,role,ui.roles.options) }
+    catch(error) { setStatus(message(error),true) }
+    return
+  }
   busy(true)
   setStatus()
   try {
@@ -352,7 +364,7 @@ ui.editor.addEventListener('submit', async (event) => {
 })
 ui.close.addEventListener('click', () => api?.close())
 window.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || friendPanel.open || communityPanel.open || petFeedback.confirming()) return
+  if (event.key !== 'Escape' || event.defaultPrevented || $('private-batch')?.open || $('action-scene')?.open || friendPanel.open || communityPanel.open || petFeedback.confirming()) return
   if (receivePanel.isOpen()) receivePanel.close()
   else api?.close()
 })

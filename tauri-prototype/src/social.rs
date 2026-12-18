@@ -23,7 +23,49 @@ fn scope(window:&WebviewWindow)->Option<Scope>{
 #[derive(Clone)]
 struct Preview{scope:Scope,request:u64,pose:String,at:Instant,ready:bool}
 #[derive(Default)]
-pub struct Photo{current:Mutex<Option<Preview>>,serial:AtomicU64}
+pub struct Photo{current:Mutex<Option<Preview>>,serial:AtomicU64,batch:Mutex<Option<AlbumExport>>}
+struct AlbumExport { subject:Scope,conv:String,serial:u64,dir:std::path::PathBuf,ids:std::collections::BTreeSet<String>,expires:Instant }
+fn can_export(v:&Value)->bool {v["type"]=="photo"&&v["status"]=="accepted"&&v["canExport"]==true}
+fn batch_ids(v:&Value)->Option<std::collections::BTreeSet<String>>{
+    let rows=v.as_array().filter(|a|!a.is_empty()&&a.len()<=16)?;
+    let ids=rows.iter().map(|v|valid_id(v).map(str::to_string)).collect::<Option<std::collections::BTreeSet<_>>>()?;
+    (rows.len()==ids.len()).then_some(ids)
+}
+fn save_album_png(dir:&std::path::Path,id:&str,bytes:&[u8])->std::io::Result<()>{
+    let mut file=tempfile::Builder::new().prefix(".pet-photo-").tempfile_in(dir)?;
+    file.write_all(bytes)?;file.as_file().sync_all()?;
+    for n in 0..1000 {
+        let suffix=if n==0{String::new()}else{format!("-{n}")};
+        let name=dir.join(format!("双人合照-{id}{suffix}.png"));
+        match file.persist_noclobber(name){Ok(_)=>return Ok(()),Err(e) if e.error.kind()==std::io::ErrorKind::AlreadyExists=>file=e.file,Err(e)=>return Err(e.error)}
+    }
+    Err(std::io::Error::other("重名文件过多"))
+}
+async fn album_export(window:&WebviewWindow,subject:&Scope,conv:&str,op:&str,input:&Value)->Result<Value,Value>{
+    let store=window.state::<Photo>();
+    if op=="batchBegin" {
+        let ids=batch_ids(&input["ids"]).ok_or_else(||error("每次请选择 1 至 16 张合照。"))?;
+        let (tx,rx)=tokio::sync::oneshot::channel();
+        window.dialog().file().set_parent(window).set_title("选择合照保存文件夹").pick_folder(move |p|{let _=tx.send(p);});
+        let Some(p)=rx.await.map_err(|_|error("保存窗口不可用。"))? else{return Ok(json!({"ok":false,"canceled":true}))};
+        if scope(window).as_ref()!=Some(subject){return Err(error(BAD));}
+        let dir=p.into_path().map_err(|_|error("请选择本机文件夹。"))?;
+        let serial=store.serial.fetch_add(1,Ordering::Relaxed)+1;
+        *store.batch.lock().unwrap()=Some(AlbumExport{subject:subject.clone(),conv:conv.into(),serial,dir,ids,expires:Instant::now()+Duration::from_secs(900)});
+        return Ok(json!({"ok":true,"batch":serial}))
+    }
+    let serial=input["batch"].as_u64().ok_or_else(||error(BAD))?;
+    let id=valid_id(&input["id"]).ok_or_else(||error(BAD))?;
+    let bytes=png(input["content"].as_str().ok_or_else(||error(BAD))?,1024,768,4*1024*1024,false).ok_or_else(||error("合照图片无效。"))?;
+    let accounts=window.state::<Accounts>();
+    let photo=record(&accounts,&subject.token,conv,id).await?;
+    if !can_export(&photo)||scope(window).as_ref()!=Some(subject){return Err(error("这张合照未确认或不可导出。"));}
+    let mut lock=store.batch.lock().unwrap();
+    let entry=lock.as_mut().filter(|b|b.subject==*subject&&b.conv==conv&&b.serial==serial&&b.expires>Instant::now()&&b.ids.contains(id)).ok_or_else(||error(BAD))?;
+    save_album_png(&entry.dir,id,&bytes).map_err(|_|error("无法写入所选文件夹。"))?;
+    entry.ids.remove(id);if entry.ids.is_empty(){*lock=None;}
+    Ok(json!({"ok":true}))
+}
 fn error(message:&str)->Value{json!({"ok":false,"message":message})}
 fn valid_id(value:&Value)->Option<&str>{value.as_str().filter(|s|asset_id(s))}
 fn private(value:&Value)->Option<&str>{value.as_str().filter(|id|chat::conversation(id)&&chat::group_id(id).is_none())}
@@ -189,6 +231,21 @@ async fn run(window:&WebviewWindow,subject:&Scope,op:&str,input:&Value)->Result<
                 items.len()<=80&&items.iter().all(|item|valid_record(item,conv))){return Err(error("互动记录响应无效。"));}
             return Ok(json!({"ok":true,"data":data}));
         },
+        "album"=>{
+            let filter=input["filter"].as_str().filter(|s|matches!(*s,"all"|"accepted"|"pending"|"favorite")).ok_or_else(||error(BAD))?;
+            let mut q=vec![("conversationId",conv),("filter",filter)];
+            if !input["before"].is_null(){q.push(("before",valid_id(&input["before"]).ok_or_else(||error(BAD))?));}
+            let data=api(&accounts,token,Method::GET,&query(&format!("{ROOT}/album"),&q),None).await?;
+            if !data["more"].is_boolean()||!data["items"].as_array().is_some_and(|rows|rows.len()<=16&&rows.iter().all(|r|r["type"]=="photo"&&valid_record(r,conv))){return Err(error(BAD));}
+            return Ok(json!({"ok":true,"data":data}))
+        },
+        "albumCount"=>{
+            let data=api(&accounts,token,Method::GET,&query(&format!("{ROOT}/album/count"),&[("conversationId",conv)]),None).await?;
+            if data["count"].as_u64().is_none(){return Err(error(BAD));}
+            return Ok(json!({"ok":true,"data":data}))
+        },
+        "favorite"=>api(&accounts,token,Method::POST,&format!("{ROOT}/photo/{}/favorite",id()?),Some(json!({"conversationId":conv,"enabled":input["enabled"].as_bool().ok_or_else(||error(BAD))?}))).await?,
+        "batchBegin"|"batchWrite"=>return album_export(window,subject,conv,op,input).await,
         "record"=>record(&accounts,token,conv,id()?).await?,
         "replay"=>{
             let data=record(&accounts,token,conv,id()?).await?;
@@ -258,6 +315,22 @@ async fn run(window:&WebviewWindow,subject:&Scope,op:&str,input:&Value)->Result<
 }
 #[tauri::command]
 pub async fn social_request(window:WebviewWindow,op:String,input:Value)->Value{
+    if op=="footballQuick"{
+        if !matches!(window.label(),"chat"|"pet"){return error(BAD);}
+        let Some((owner,_))=window.state::<Accounts>().role_identity()else{return error(BAD);};
+        if !asset_id(&owner){return error(BAD);}
+        use sha2::{Digest,Sha256};
+        let Ok(root)=window.path().app_data_dir()else{return error(BAD);};
+        let folder=root.join("football-settings");let key=Sha256::digest(owner.as_bytes()).iter().map(|b|format!("{b:02x}")).collect::<String>();let path=folder.join(format!("{key}.flag"));
+        if let Some(on)=input["enabled"].as_bool(){
+            if window.label()!="chat" {return error(BAD);}
+            if std::fs::create_dir_all(&folder).is_err(){return error("无法保存设置。");}
+            if on{
+                if std::fs::write(&path,b"yes").is_err(){return error("无法保存设置。");}
+            }else if let Err(e)=std::fs::remove_file(&path){if e.kind()!=std::io::ErrorKind::NotFound{return error("无法保存设置。");}}
+        }
+        return json!({"ok":true,"enabled":crate::role_cache::read_regular(&path,3).is_ok_and(|data|data==b"yes")})
+    }
     let Some(subject)=scope(&window)else{return error("请登录后从聊天打开桌宠互动。");};
     let result=run(&window,&subject,&op,&input).await.unwrap_or_else(|error|error);
     if scope(&window).as_ref()!=Some(&subject){return error("账号或角色已切换，请重新打开互动。");}
@@ -267,6 +340,22 @@ pub async fn social_request(window:WebviewWindow,op:String,input:Value)->Value{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn album_export_checks_confirmation_and_rejects_duplicate_or_unscoped_ids(){
+        assert!(!can_export(&json!({"type":"photo","status":"pending","canExport":true})));
+        assert!(!can_export(&json!({"type":"photo","status":"accepted","canExport":false})));
+        assert!(can_export(&json!({"type":"photo","status":"accepted","canExport":true})));
+        let id="abcdefabcdefabcdefabcdef";
+        assert!(batch_ids(&json!([id])).is_some());assert!(batch_ids(&json!([id,id])).is_none());
+        assert!(batch_ids(&json!([])).is_none());assert!(batch_ids(&json!(["../other"])).is_none());
+    }
+    #[test]
+    fn album_exports_never_replace_an_existing_file(){
+        let tmp=tempfile::tempdir().unwrap();
+        for msg in [b"first".as_slice(),b"second".as_slice()]{save_album_png(tmp.path(),"test",msg).unwrap();}
+        assert_eq!(std::fs::read(tmp.path().join("双人合照-test.png")).unwrap(),b"first");
+        assert_eq!(std::fs::read(tmp.path().join("双人合照-test-1.png")).unwrap(),b"second");
+    }
     const CONV:&str="pet-friends:aaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbb";
     #[test]
     fn accepts_only_private_conversations_and_keeps_role_snapshot_for_non_legacy_pose(){

@@ -372,8 +372,13 @@ pub async fn actions_list(window:WebviewWindow,role_id:String)->Result<Vec<Value
     ids.sort_unstable(); ids.dedup();
     let accounts=window.state::<Accounts>();
     let info=if ids.is_empty(){None}else{owned_actions(&accounts,&token,&role_id,&ids).await.ok()};
+    let flags=window.state::<crate::action_preferences::LocalPreferences>().read(&owner,&role_id)?;
     if !target(&window,&role_id).is_ok_and(|record|record==(owner,token)){return Err("账号或角色已切换。".into());}
-    Ok(rows.into_iter().map(|row|visibility_row(row,info.as_ref())).collect())
+    Ok(rows.into_iter().map(|row|{
+        let pref=flags.iter().find(|p|p.id==row.id);let mut value=visibility_row(row,info.as_ref());
+        value["favorite"]=json!(pref.is_some_and(|p|p.favorite));value["forIdle"]=json!(!pref.is_some_and(|p|p.no_idle));
+        value["forTimer"]=json!(pref.is_some_and(|p|p.for_timer));value["forMusic"]=json!(pref.is_some_and(|p|p.for_music));value
+    }).collect())
 }
 #[tauri::command]
 pub fn actions_load(window:WebviewWindow,role_id:String,id:String)->Result<Value,String>{
@@ -583,6 +588,66 @@ pub async fn stage_action(window:WebviewWindow,role_id:String)->Result<Option<Va
     *library.draft.lock().unwrap_or_else(|p|p.into_inner())=
         Some(Draft{id,role:role_id,token,bytes,created:Instant::now(),width,height,frames});
     Ok(Some(display))
+}
+
+// No path or upload command crosses this boundary. The native sheet validation is
+// intentionally repeated at save time; the preview is neither authority nor state.
+#[tauri::command]
+pub fn action_scope(window:WebviewWindow)->Result<String,String>{Ok(account(&window)?.0)}
+fn fit_name(raw:&str,tail:&str)->String{
+    let mut s=String::new();
+    let mut n=tail.encode_utf16().count();
+    for c in raw.chars(){ n+=c.len_utf16(); if n>24{break;} s.push(c); }
+    format!("{}{tail}",s.trim_end())
+}
+fn unique_name(raw:&str, mut exists:impl FnMut(&str)->bool)->String{
+    let mut next=fit_name(raw,"");
+    let mut index=1;
+    while exists(&next){index+=1; next=fit_name(raw,&format!(" {index}"));}
+    next
+}
+impl Actions{
+    fn private_import_row(&self,owner:&str,role:&str,raw:&str,ms:usize,width:usize,height:usize,bytes:Vec<u8>,
+        preview:bool,valid:impl Fn()->bool)->Result<Value,String>{
+        if !valid() || raw.trim().is_empty() || raw.chars().count()>120 || raw.chars().any(char::is_control) ||
+           !(40..=1000).contains(&ms) || bytes.is_empty() || bytes.len()>role_cache::SHEET_LIMIT{return Err("无效的名称、文件或帧间隔。".into());}
+        self.private_base(owner,role)?;
+        let frames=inspect(&bytes,width,height)?;
+        let hex:String=Sha256::digest(&bytes).iter().map(|b|format!("{b:02x}")).collect();
+        let id=local_id(&format!("private:{hex}"));
+        let local=self.private_list(owner,role);
+        // Old private actions have random ids. Compare their actual contents if sizes match.
+        for row in &local{
+            if row.id==id || (row.cache_bytes==bytes.len() && self.private_base(owner,role).ok()
+                .and_then(|dir|role_cache::read_regular(&dir.join(&row.id).join("sheet.webp"),role_cache::SHEET_LIMIT).ok()).is_some_and(|b|b==bytes)){
+                return Ok(json!({"state":"duplicate","id":row.id,"name":row.name,"frames":frames,"fingerprint":hex}));
+            }
+        }
+        let public=self.list(role);
+        let name=unique_name(raw.trim(),|candidate|local.iter().chain(public.iter()).any(|r|r.name==candidate));
+        let conflict=name!=fit_name(raw.trim(),"");
+        if !preview{self.install_private(owner,role,&id,&name,ms,width,height,frames,bytes,valid)?;}
+        Ok(json!({"state":if preview{"ready"}else{"saved"},"id":id,"name":name,"frames":frames,"fingerprint":hex,"conflict":conflict}))
+    }
+}
+#[tauri::command]
+pub async fn private_import(window:WebviewWindow,role_id:String,owner:String,name:String,frame_ms:usize,data:String,preview:bool)->Result<Value,String>{
+    let auth=account(&window)?;
+    if owner!=auth.0 || !role_ok(&role_id) || data.len()>role_cache::SHEET_LIMIT.div_ceil(3)*4{return Err("账号、角色或文件大小无效。".into());}
+    let shape=action_role_shape(&window.state::<Roles>(),&role_id)?;
+    let (w,h)=(shape["cellWidth"].as_u64().unwrap_or(192) as usize,shape["cellHeight"].as_u64().unwrap_or(208) as usize);
+    let app=window.app_handle().clone();
+    let result=tauri::async_runtime::spawn_blocking(move||{
+        let library=app.state::<Actions>();
+        let _guard=library.pending.blocking_lock();
+        let valid=||account(&window).is_ok_and(|session|session==auth);
+        let bytes=STANDARD.decode(data).map_err(|_|"无法读取动作图集。")?;
+        let out=library.private_import_row(&owner,&role_id,&name,frame_ms,w,h,bytes,preview,valid)?;
+        if !valid(){return Err("账号已切换。".into());}
+        if out["state"]=="saved"{let _=window.emit("prototype-actions-changed",&role_id);crate::desktop_menu::refresh(&app);}
+        Ok(out)
+    }).await.map_err(|_|"校验动作失败。")?;
+    result
 }
 
 async fn publish_action(client:&Client,origin:&Url,token:&str,draft:&Draft,name:&str,frame_ms:usize,
@@ -1009,6 +1074,26 @@ mod tests{
             assert!(result.is_err());
         });
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn private_batch_checks_no_overwrite_or_account_role_leak() {
+        use image::{codecs::webp::WebPEncoder,ExtendedColorType};
+        fn strip(c:u8)->Vec<u8>{let mut out=vec![];let pixels=(0..8).flat_map(|n|[c,23,21,if n%2==0{0}else{255}]).collect::<Vec<u8>>();
+            WebPEncoder::new_lossless(&mut out).encode(&pixels,4,2,ExtendedColorType::Rgba8).unwrap();out}
+        let tmp=tempfile::tempdir().unwrap();let path=tmp.path().join("library");
+        let library=Actions::new(Some(path.clone())).unwrap();
+        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";let other="bbbbbbbbbbbbbbbbbbbbbbbb";
+        let import=|r:&str,c:u8,preview|library.private_import_row(owner,r,"挥手",90,2,2,strip(c),preview,||true).unwrap();
+        assert_eq!(import("jingjing",23,true)["state"],"ready");assert!(!path.exists());
+        assert!(library.private_import_row(owner,"jingjing","挥手",90,2,2,b"bad".to_vec(),false,||true).is_err());
+        let first=import("jingjing",23,false);
+        assert_eq!(import("jingjing",23,false)["state"],"duplicate");assert_eq!(import("jingjing",70,true)["conflict"],true);
+        assert_eq!(import("jingjing",70,false)["name"],"挥手 2");assert_eq!(import("xingjiuqi",70,false)["name"],"挥手");
+        let reload=Actions::new(Some(path)).unwrap();assert_eq!(reload.private_list(owner,"jingjing").len(),2);
+        assert_eq!(reload.private_list(owner,"xingjiuqi").len(),1);assert!(reload.private_list(other,"jingjing").is_empty());
+        assert_eq!(reload.private_row(owner,"jingjing",first["id"].as_str().unwrap()).unwrap().name,"挥手");
+        assert_eq!(reload.target(),None);
     }
 
     #[test]

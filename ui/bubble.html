@@ -27,9 +27,21 @@
     </div>
     <div class="actions">
       <p id="receipt-status" role="status" hidden></p>
+      <div id="timer-snooze-options" class="bubble-controls" aria-label="推迟多久" hidden>
+        <button id="snooze-default" type="button" hidden></button>
+        <button id="tile-5" type="button" data-secondary>5 分</button>
+        <button id="tile-10" type="button" data-secondary>10 分</button>
+        <button id="tile-30" type="button" data-secondary>30 分</button>
+        <input id="timer-minutes" type="number" min="1" max="1440" placeholder="分钟" aria-label="自定义推迟分钟">
+        <button id="timer-custom" type="button">确定</button>
+      </div>
       <div class="bubble-controls">
         <button id="decline" type="button" data-secondary hidden>拒绝</button>
-        <button id="snooze" type="button" data-secondary hidden>10 分钟后提醒</button>
+        <button id="quick-reply" type="button" hidden>回复</button>
+        <button id="open-chat" type="button" data-secondary hidden>看原消息</button>
+        <button id="snooze" type="button" aria-expanded="false" data-secondary hidden>推迟</button>
+        <button id="timer-skip" type="button" data-secondary hidden>今天跳过</button>
+        <button id="timer-done" type="button" hidden>完成</button>
         <button id="dismiss-reminder" type="button">知道了</button>
         <button id="confirm-reminder" type="button" hidden>收到啦</button>
       </div>

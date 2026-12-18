@@ -219,7 +219,7 @@
       if (active === s) {
         s.items.set(item.id, item)
         if (item.type === 'photo' && item.status === 'accepted') {
-          openPhoto(s, item, 'history')
+          openPhoto(s, item, s.returnView === 'album' ? 'album' : 'history')
         } else if (s.fromDrawer) {
           dialog.close()
           window.petFeedback?.toast(message)
@@ -231,6 +231,7 @@
           render(s, false)
         }
         setNote(s, message)
+        if (s.album) s.album.invalidate()
         void refresh(s)
       }
     } catch (err) {
@@ -255,8 +256,9 @@
 
   function render(s, resetScroll = true) {
     if (active !== s) return
-    title.textContent = s.view === 'game' ? gameLabels[s.gameKind] : s.view === 'inbox' ? '好友互动' : s.view === 'history' ? '互动记录' : s.group ? '群互动' : '桌宠互动'
-    historyBack.hidden = s.view !== 'history' && s.view !== 'game'
+    dialog.classList.toggle('pet-album-dialog', s.view === 'album')
+    title.textContent = s.view === 'album' ? '合照相册' : s.view === 'game' ? gameLabels[s.gameKind] : s.view === 'inbox' ? '好友互动' : s.view === 'history' ? '互动记录' : s.group ? '群互动' : '桌宠互动'
+    historyBack.hidden = !['album','history','game'].includes(s.view)
     historyBack.setAttribute('aria-label', s.view === 'game' ? '返回互动' : '返回桌宠互动')
     dialog.classList.toggle('pet-social-game-dialog', s.view === 'game')
     const scroll = body.scrollTop
@@ -264,6 +266,16 @@
     content.replaceChildren()
     content.inert = s.busy
     if (resetScroll) body.scrollTop = 0
+    if (s.view === 'album') {
+      s.album ??= window.PetPhotoAlbum.create({pet, art, el, button, conv:s.id, name:friend(s),
+        current:()=>active===s && s.view==='album', paint:()=>render(s,false), content,
+        open:item=>{s.items.set(item.id,item);openPhoto(s,item,'album')},
+        respond:item=>enter(s,'accept',item), invite:()=>enter(s,'invite'),
+        canInvite:()=>s.photoVersion===2 && s.canInteract,
+        permission:v=>{s.canInteract=v}, notice:(m,err)=>setNote(s,m,err), busy:v=>toggleBusy(s,v)})
+      s.album.render(); if (!resetScroll) body.scrollTop=scroll
+      return
+    }
     if (s.view === 'inbox') { renderInbox(s); return }
     if (s.view === 'game') {
       const game = s.gameKind === 'gomoku' ? window.PetGomoku : window.PetDrawGame
@@ -391,6 +403,10 @@
         content.append(link)
       }
       return
+    }
+    if (s.view === 'home' || (s.view==='history' && s.filter==='photo')) {
+      const album = button('合照相册',()=>{s.view='album';render(s)})
+      album.classList.add('pet-social-all-records');content.append(album)
     }
     if (s.historyError && s.filter !== 'games') {
       const warning = el('p', 'pet-social-history-warning', (s.items.size ? '互动记录暂未刷新，已保留当前记录。' : '暂时没能读取互动记录。') + s.historyError.message)
@@ -579,7 +595,7 @@
     heading.tabIndex = -1
     card.append(heading)
     const actions = el('div', 'pet-social-actions')
-    actions.append(button('返回记录', () => back(s)))
+    actions.append(button(s.photoReturn==='album'?'返回相册':'返回记录', () => back(s)))
     if (!item || item.status !== 'accepted' || item.canExport === false || s.canInteract === false) {
       card.append(el('p', 'pet-social-state', '这张合照暂不能查看或保存。'), actions)
       content.append(card)
@@ -655,7 +671,8 @@
 
   function openPhoto(s, item, returnView = s.view) {
     if (active !== s || item.status !== 'accepted') return
-    s.photoReturn = returnView === 'home' ? 'home' : 'history'
+    s.photoReturn = ['album','home'].includes(returnView) ? returnView : 'history'
+    if (returnView==='album' && s.view==='album')s.albumScroll=body.scrollTop
     if (s.photoReturn === 'history') {
       s.historyScroll = s.view === 'history' ? body.scrollTop : 0
       s.filter = 'photo'
@@ -677,10 +694,11 @@
     s.view = photoId ? s.photoReturn : s.returnView || 'home'
     if (photoId) {
       s.focusId = photoId
-      body.scrollTop = s.historyScroll || 0
+      body.scrollTop = (s.view==='album'?s.albumScroll:s.historyScroll) || 0
     }
     setNote(s, '')
     render(s, !photoId)
+    if(photoId && s.view==='album')body.scrollTop=s.albumScroll || 0
     if (!photoId) content.querySelector('button')?.focus()
   }
   function enter(s, view, item) {
@@ -787,7 +805,7 @@
       view: 'game', gameReturn: 'home', gameKind: kind, gameTarget: target, fromDrawer })
   }
   function openInbox(resolveName) { show({view:'inbox',resolveName}) }
-  pet.onSocialChanged?.(() => { if (active?.socialEnabled && dialog.open) void refresh(active) })
+  pet.onSocialChanged?.(() => { if (active?.socialEnabled && dialog.open) { active.album?.invalidate(); void refresh(active) } })
   pet.onGameNotices?.(items => {
     const previous = gameNotices
     gameNotices = Array.isArray(items) ? items.filter(row => Object.hasOwn(gameLabels,row.kind)) : []
@@ -875,6 +893,14 @@
       if (pending) grid.lastElementChild.append(el('span', 'chat-social-tile-dot'))
     }
     drawer.replaceChildren(row, grid)
+    if (!group && state.footballEnabled && pet.footballQuick) {
+      const label=el('label','pet-quick-return'), box=el('input')
+      box.type='checkbox'; box.disabled=true; label.append(box,document.createTextNode('快捷回踢')); drawer.append(label)
+      pet.footballQuick().then(r=>{if(r?.ok){box.checked=r.enabled===true;box.disabled=false}}).catch(()=>{})
+      box.onchange=async()=>{const next=box.checked;box.disabled=true
+        try { const r=await pet.footballQuick(next); if(!r?.ok)throw Error();box.checked=r.enabled===true }
+        catch {box.checked=!next;window.petFeedback?.toast('设置未保存')} finally {box.disabled=false}}
+    }
     drawer.hidden = false
     drawerTrigger.setAttribute('aria-expanded', 'true')
     anchor()

@@ -82,9 +82,9 @@ function fixture() {
 
 test('chat result headline follows the viewer, with no false winner for partial or tied rounds', () => {
   const source = fs.readFileSync(join(__dirname,'../ui/chat.js'),'utf8')
-  const title = require('node:vm').runInNewContext('(' + source.slice(source.indexOf('function gameResultTitle'),source.indexOf('// Older servers')).trim() + ')')
+  const title = require('node:vm').runInNewContext('(' + source.slice(source.indexOf('function gameResultSummary'),source.indexOf('// Older servers')).trim() + ')')
   for (const kind of ['draw','gomoku']) {
-    const first = (sender,gameOutcome) => title({sender,gameOutcome,gameKind:kind}).split(' · ')[0]
+    const first = (sender,gameOutcome) => title({sender,gameOutcome,gameKind:kind}).title.split(' · ')[0]
     assert.equal(first('pet','sender'),'你赢了')
     assert.equal(first('admin','sender'),'对方赢了')
     assert.equal(first('pet','peer'),'对方赢了')
@@ -93,5 +93,5 @@ test('chat result headline follows the viewer, with no false winner for partial 
     assert.equal(first('pet','closed'),'提前揭晓')
     assert.equal(first('admin','miss'),'对方猜错了')
   }
-  assert.equal(title({gameKind:'draw',gameOutcome:'group',gameLeader:'小夏'}),'小夏 最先猜对 · 你画我猜')
+  assert.match(title({gameKind:'draw',gameOutcome:'group',gameLeader:'小夏'}).title,/最先猜对.*小夏/)
 })

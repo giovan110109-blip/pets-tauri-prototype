@@ -19,7 +19,7 @@
     b.addEventListener('click', click)
     return b
   }
-  function mount({root, api, target, close, refresh, onNotice, canInvite, standalone}) {
+  function mount({root, api, target, close, refresh, onNotice, canInvite, standalone, onRoundVisible}) {
     if (!root || !target?.peerId || typeof api !== 'function') return () => {}
     mounted.get(root)?.()
     const panel = node('section', 'pet-gomoku')
@@ -44,6 +44,7 @@
     function cleanup() {
       done = true
       clearInterval(timer)
+      document.removeEventListener("visibilitychange", resume)
       if (mounted.get(root) === cleanup) mounted.delete(root)
     }
     function showError(cause, message) {
@@ -58,6 +59,7 @@
         endTarget = null
       }
       game = incoming
+      onRoundVisible?.(game?.id || null)
       deadline = Number.isFinite(incoming?.invite?.remainingMs) ? performance.now() + incoming.invite.remainingMs : null
       nextRefresh = performance.now() + (incoming?.invite || incoming?.canResign || incoming?.turn !== incoming?.you ? WAIT_REFRESH_MS : IDLE_REFRESH_MS)
       expiredRefresh = false
@@ -189,6 +191,18 @@
         if (inScope()) { pending = false; render(); drainNotice() }
       }
     }
+    async function negotiate(type,decision){
+      if(!inScope()||pending||!game)return
+      pending=true;error='';render()
+      try{
+        const result=await api('gomoku/offer',{peerId:target.peerId,gameId:game.id,version:game.version,type,decision,offerId:game.offer?.id})
+        if(inScope()){apply(result);Promise.resolve(refresh?.()).catch(()=>{})}
+      }catch(cause){
+        if(!inScope())return
+        error=showError(cause,'操作未确认，请刷新棋局。')
+        try{const updated=await api(uri);if(inScope())apply(updated)}catch{}
+      }finally{if(inScope()){pending=false;render();drainNotice()}}
+    }
     function updateClock() {
       const clock = panel.querySelector('.pet-gomoku-invite-clock')
       if (!clock || deadline === null) return
@@ -225,7 +239,7 @@
       numbers.replaceChildren(...Array.from({length:SIZE}, (_,i) => node('span','',String(i+1))))
       for (let y=0;y<SIZE;y++) for (let x=0;x<SIZE;x++) {
         const coord = coordinate(x,y), move = occupied.get(coord), isSelected = matches(selected,x,y)
-        const isOppLast = matches(opponentLast,x,y)
+        const isLast = matches(last,x,y)
         const won = line.has(coord)
         const playableHere = playable() && !move
         const spot = button('', 'pet-gomoku-spot', () => {
@@ -239,7 +253,7 @@
         })
         spot.dataset.coordinate = coord
         spot.tabIndex = focusX === x && focusY === y ? 0 : -1
-        spot.setAttribute('aria-label', coord + (move ? (move.player === 'black' ? '，黑棋' : '，白棋') : '，空位') + (isOppLast ? '，好友最新一手' : '') + (won ? '，获胜连线' : ''))
+        spot.setAttribute('aria-label', coord + (move ? (move.player === 'black' ? '，黑棋' : '，白棋') : '，空位') + (isLast ? '，最新一手' : '') + (won ? '，获胜连线' : ''))
         spot.setAttribute('aria-pressed',String(isSelected))
         spot.setAttribute('aria-disabled',String(!playableHere))
         if (x === 0) spot.classList.add('edge-left')
@@ -248,7 +262,7 @@
         if (y === SIZE-1) spot.classList.add('edge-bottom')
         if ((x === 7 && y === 7) || ([3,11].includes(x) && [3,11].includes(y))) spot.append(node('i','pet-gomoku-star'))
         if (move) {
-          spot.append(node('i','pet-gomoku-stone pet-gomoku-stone--' + (move.player === 'black' ? 'black' : 'white') + (isOppLast ? ' pet-gomoku-stone--latest' : '') + (won ? ' pet-gomoku-stone--winning' : '')))
+          spot.append(node('i','pet-gomoku-stone pet-gomoku-stone--' + (move.player === 'black' ? 'black' : 'white') + (isLast ? ' pet-gomoku-stone--latest' : '') + (won ? ' pet-gomoku-stone--winning' : '')))
         } else if (isSelected) {
           const color = mock?.you === 'white' ? 'white' : 'black'
           spot.append(node('i','pet-gomoku-stone pet-gomoku-stone--'+color+' pet-gomoku-stone--draft'))
@@ -333,15 +347,24 @@
       const foot = node('footer','pet-gomoku-footer')
       const ended = showingGame && showingGame.status !== 'active'
       foot.append(node('span','pet-gomoku-caption',selected ? '已选 '+coordinate(selected.x,selected.y)+' · 尚未落子' : '15 × 15 · 先连成五子获胜'))
+      if(showingGame?.offer){
+        const {type,mine}=showingGame.offer
+        const title={rematch:'交换先手再战',undo:'撤回最后一手',draw:'和棋'}[type]
+        const names=mine?'等待对方确认 · ':'好友申请 · '
+        const hint=node('span','pet-gomoku-caption',names+title);hint.setAttribute('role','status');foot.append(hint)
+        const actions=mine?[['撤回申请','cancel']]:[['拒绝','reject'],['同意','accept']]
+        for(const [label,decision] of actions){const b=button(label,'pet-gomoku-button'+(decision==='accept'?' pet-gomoku-primary':''),()=>negotiate(type,decision));b.disabled=pending;foot.append(b)}
+      }
       if (ended) {
-        if (canInvite && you === 'black') {
-          const swap = button('换先手再邀请','pet-gomoku-button',()=>{nextRound=true;void send(true)})
-          swap.disabled = pending
-          foot.append(swap)
+        if(['won','draw'].includes(showingGame.status)){
+          if(!showingGame.offer){
+            const again=button('邀请再战','pet-gomoku-button pet-gomoku-primary',()=>negotiate('rematch','request'))
+            again.disabled=pending;foot.append(node('span','pet-gomoku-caption','下一局交换先手，等对方确认。'),again)
+          }
+        }else{
+          const again=button('重新发起','pet-gomoku-button pet-gomoku-primary',()=>{nextRound=true;selected=null;render()})
+          again.disabled=pending;foot.append(again)
         }
-        const again = button('再来一局','pet-gomoku-button pet-gomoku-primary',()=>{nextRound=true;selected=null;render()})
-        again.disabled = pending
-        foot.append(again)
       } else if (showingGame?.invite?.canCancel) {
         const cancel = button('取消邀请','pet-gomoku-button pet-gomoku-invite-action',()=>closeInvite(false))
         cancel.disabled = pending
@@ -359,6 +382,10 @@
           const decline = button('拒绝邀请','pet-gomoku-button pet-gomoku-invite-action',()=>closeInvite(true))
           decline.disabled = pending
           foot.append(decline)
+        }
+        if(showingGame?.canResign&&!showingGame.offer&&!endTarget){
+          if(moves().at(-1)?.player===you)foot.append(button('悔棋','pet-gomoku-button',()=>negotiate('undo','request')))
+          foot.append(button('求和','pet-gomoku-button',()=>negotiate('draw','request')))
         }
         if (showingGame?.canResign === true && !showingGame.invite && !endTarget) {
           const end = button('结束对局','pet-gomoku-button pet-gomoku-end',()=>{
@@ -390,18 +417,27 @@
       updateClock()
       if (focused && inside(focusX,focusY)) focusCell(focusX,focusY)
     }
+    function resume(){
+      if (document.hidden || !inScope()) return
+      updateClock()
+      if (!loaded) return
+      if (pending || syncing) queuedNotice ??= {}
+      else void sync()
+    }
     const timer = setInterval(() => {
       if (!inScope()) return cleanup()
+      if (document.hidden) return
       updateClock()
-      if (document.visibilityState !== 'visible' || pending || game?.status !== 'active') return
+      if (document.visibilityState !== 'visible' || pending || !game || !['active','won','draw'].includes(game.status)) return
       const now = performance.now()
       const expired = expiredLocally()
-      if ((expired && !expiredRefresh) || (now >= nextRefresh && (game.invite || game.canResign || game.turn !== game.you))) {
+      if ((expired && !expiredRefresh) || (now >= nextRefresh)) {
         expiredRefresh = expired
         void sync()
       }
     },500)
     mounted.set(root,cleanup)
+    document.addEventListener("visibilitychange",resume)
     onNotice?.(notice => { void sync(notice) })
     void load()
     return cleanup

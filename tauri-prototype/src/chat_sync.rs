@@ -56,8 +56,11 @@ impl Cursor{
         let mut fresh=Vec::new();
         for row in page.received.iter().chain(if page.reset { [].iter() } else { page.delta.iter() }) {
             let id=row["id"].as_str().expect("validated id");
-            if self.seen.insert(id.into()){
-                self.order.push_back(id.into());
+            let recalled=format!("recall:{id}");
+            if !row["recalledAt"].is_string()&&self.seen.contains(&recalled){continue;}
+            let key=if row["recalledAt"].is_string(){recalled}else{id.into()};
+            if self.seen.insert(key.clone()){
+                self.order.push_back(key);
                 fresh.push(row.clone());
                 if self.order.len()>SEEN{
                     if let Some(id)=self.order.pop_front(){self.seen.remove(&id);}
@@ -75,6 +78,7 @@ pub struct Snapshot {
     // rather than restoring an unread count after it has been cleared.
     pub(crate) unread_gate: tokio::sync::Mutex<()>,
     read_refresh: tokio::sync::Notify,
+    pub(crate) directory_dirty: std::sync::atomic::AtomicBool,
 }
 fn update_read(summaries: &mut Value, id: &str, read: &Value) -> Option<bool> {
     let unread = read["unread"].as_bool()?;
@@ -93,6 +97,19 @@ fn update_read(summaries: &mut Value, id: &str, read: &Value) -> Option<bool> {
 impl Snapshot{
     fn replace(&self,data:Option<(String,Value,Value)>){
         if let Ok(mut snapshot)=self.data.lock(){*snapshot=data;}
+    }
+    pub fn unread_target(&self,token:&str)->Option<String>{
+        let lock=self.data.lock().ok()?;
+        let (_,summaries,previews)=lock.as_ref().filter(|row|row.0==token)?;
+        let unread=|row:&&Value| row["unread"]==true || row["unreadCount"].as_u64().unwrap_or(0)>0;
+        let ids=summaries.as_array()?.iter().filter(unread)
+            .filter_map(|row|row["conversationId"].as_str().filter(|id|conversation(id))).collect::<Vec<_>>();
+        if let Some(row)=previews.as_array()?.iter().filter(|p|p["sender"]=="admin" &&
+            p["conversationId"].as_str().is_some_and(|id|ids.contains(&id)) &&
+            p["id"].as_str().is_some_and(asset_id)).max_by_key(|p|p["createdAt"].as_str().unwrap_or("")){
+            return Some(format!("message/{}/{}",row["conversationId"].as_str()?,row["id"].as_str()?));
+        }
+        ids.first().map(|id|(*id).to_string())
     }
     pub fn note_read(&self, app: &AppHandle, token: &str, id: Option<&str>, read: &Value) {
         if let Some(id) = id {
@@ -119,6 +136,18 @@ impl Snapshot{
         };
         self.apply(token, &mut cached);
         Some(cached)
+    }
+    pub fn invalidate_directory(&self,token:&str,key:&str){
+        if let Ok(mut lock)=self.directory.lock(){
+            if let Some((_,dir))=lock.as_mut().filter(|(t,_)|t==token){
+                if let Some((kind,id))=key.split_once('/'){
+                    let field=if kind=="friend"{"requests"}else{"groupInvitations"};
+                    if let Some(rows)=dir[field].as_array_mut(){rows.retain(|r|r["id"]!=id);}
+                }
+            }
+        }
+        self.directory_dirty.store(true,std::sync::atomic::Ordering::Release);
+        self.read_refresh.notify_one();
     }
     pub fn retain_directory(&self, token: Option<&str>) {
         if let Ok(mut directory) = self.directory.lock() {
@@ -165,19 +194,27 @@ fn next_poll(outcome: PollOutcome, push_ready: bool, chat_open: bool) -> u64 {
         PollOutcome::CaughtUp => 15,
     }
 }
+fn chat_in_foreground(app:&AppHandle)->bool{
+    app.get_webview_window("chat").is_some_and(|w|w.is_visible().unwrap_or(false)&&!w.is_minimized().unwrap_or(true))
+}
+fn resume_poll(due:tokio::time::Instant,now:tokio::time::Instant,was_open:bool,open:bool)->tokio::time::Instant{
+    if open&&!was_open {due.min(now)}else{due}
+}
 async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&mut Cursor,dir:&mut Option<Value>,effects:&mut crate::chat_effects::Effects,failed:bool)->Result<PollOutcome,()>{
     let mut legacy=false;
     let store=app.state::<Snapshot>();
+    if store.directory_dirty.swap(false,std::sync::atomic::Ordering::AcqRel){*dir=None;}
     if dir.is_none(){
         match accounts.request(Method::GET,"/api/pets/friends?groups=1",Some(token),None,None).await{
             Ok(mut data)=>{
                 if !current(accounts,owner,token)||!crate::chat::normalize_directory(accounts,owner,&mut data){return Err(());}
                 app.state::<crate::chat::cache::Cache>().remember_directory(owner,&data);
                 store.remember_directory(token,&data);
+                crate::notifications::directory(app,owner,token,&data);
                 *dir=Some(data);
             },
             Err(error) if matches!(error.status(),404|405)=>{ legacy=true; },
-            _=>return Err(())
+            Err(error)=>{if error.is_transport(){effects.game_disconnected();}return Err(())}
         }
     }
     if !current(accounts,owner,token){return Err(());}
@@ -192,6 +229,7 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     let mut data=match accounts.request(Method::GET,&path,Some(token),None,None).await{
         Ok(data)=>data,
         Err(error)=>{
+            if error.is_transport(){effects.game_disconnected();}
             if current(accounts,owner,token)&&matches!(error.status(),401|403){unread(app,false);*dir=None;}
             return Err(())
         }
@@ -201,13 +239,15 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     let page=cursor.parse(&data,sync).ok_or(())?;
     let rows=cursor.deliver(&page);
     unread(app,data["unread"]==true);
+    crate::notifications::incoming(app,owner,token,&data,&rows);
     if let Some(pet)=app.get_webview_window("pet"){
         if page.reset{clear_effects(app);}
-        let mut incoming=effects.collect(&data,&rows,pet.is_visible().unwrap_or(false));
-        if app.state::<crate::game_room::Room>().muted.load(std::sync::atomic::Ordering::Relaxed){
-            incoming.retain(|item|item["kind"]!="interaction");
+        let effect_rows=rows.iter().filter(|r|r["recalledAt"].is_null()&&!crate::notifications::friend_muted(app,r)).cloned().collect::<Vec<_>>();
+        let mut incoming=effects.collect_view(&data,&effect_rows,pet.is_visible().unwrap_or(false),&crate::game_room::foreground(app));
+        if crate::notifications::suppress_quiet(app,owner){
+            incoming.retain(|item|!matches!(item["kind"].as_str(),Some("text"|"heart"|"knock"|"interaction"|"reminder"|"football"|"confirmation")));
         }
-        crate::bubble::ingest(app,token,&rows,&data,effects.floor(),flags);
+        crate::bubble::ingest(app,token,&rows,&data,effects.floor(),effects.game_floor(),flags);
         if !incoming.is_empty(){let _=pet.emit("prototype-incoming",incoming);}
         for row in rows.iter().filter(|row|row["interaction"]=="football"&&row["sender"]=="pet"){
             if let Some(id)=row["footballReplyTo"].as_str().filter(|id|asset_id(id)){let _=pet.emit("prototype-football-replied",id);}
@@ -253,7 +293,8 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     // Paint the notification and update the open chat before persisting the cache.
     app.state::<crate::chat::cache::Cache>().remember_live(owner,&rows);
     drop(gate);
-    if data["sync"]["directory"]==true||failed{*dir=None;}
+    let refresh_directory=data["sync"]["directory"]==true;
+    if refresh_directory||failed{*dir=None;}
     for (conv,ids) in acknowledged(&page){
         if !current(accounts,owner,token){return Err(());}
         let mut body=json!({"received":ids});
@@ -271,7 +312,7 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     }
     if !current(accounts,owner,token){return Err(());}
     if page.cursor.is_some(){cursor.after=page.cursor;}
-    Ok(if page.more{PollOutcome::More}else{PollOutcome::CaughtUp})
+    Ok(if page.more||refresh_directory{PollOutcome::More}else{PollOutcome::CaughtUp})
 }
 fn rows_for_confirmations(data:&Value)->Option<&[Value]>{
     rows(&data["recentConfirmations"],60)
@@ -300,6 +341,7 @@ pub async fn run(app:AppHandle){
     let mut failures=0_u32;
     let mut due=tokio::time::Instant::now();
     let mut last_pull=None;
+    let mut was_open=false;
     loop{
         let now=std::time::SystemTime::now();
         if now.duration_since(last_cycle).is_ok_and(|duration|duration>Duration::from_secs(20)){
@@ -310,11 +352,17 @@ pub async fn run(app:AppHandle){
             due=tokio::time::Instant::now();
         }
         last_cycle=now;
+        let chat_open=chat_in_foreground(&app);
+        due=resume_poll(due,tokio::time::Instant::now(),was_open,chat_open);
+        was_open=chat_open;
         let auth=accounts.role_identity().and_then(|(owner,_)| accounts.role_token(&owner).map(|token|(owner,token)));
         if prior!=auth{
             if let Some((job,_))=push.take(){job.abort();}
             observed=Signal::default();
             unread(&app,false);
+            crate::settings_hub::account_changed(&app);
+            if prior.is_some(){crate::notifications::close(&app);}
+            crate::notifications::changed(&app);
             crate::games::clear(&app);
             store.replace(None);
             store.retain_directory(auth.as_ref().map(|(_, token)| token.as_str()));
@@ -330,6 +378,7 @@ pub async fn run(app:AppHandle){
             due=tokio::time::Instant::now();
         }
         if let Some((owner,token))=&prior{
+            crate::notifications::pulse(&app,owner,token);
             if let Some((_,receiver))=&mut push{
                 if receiver.has_changed().unwrap_or(false){
                     let signal=*receiver.borrow_and_update();
@@ -344,6 +393,7 @@ pub async fn run(app:AppHandle){
                 last_pull=Some(tokio::time::Instant::now());
                 let seconds=match poll(&app,&accounts,owner,token,&mut cursor,&mut directory,&mut effects,failures>0).await{
                     Ok(outcome)=>{
+                        crate::settings_hub::observed(&app,owner,token,true);
                         failures=0;
                         let advertised=directory.as_ref().map(|data|data["pushVersion"]==1);
                         if advertised==Some(false){
@@ -357,11 +407,12 @@ pub async fn run(app:AppHandle){
                             }
                         }
                         next_poll(outcome, push.as_ref().is_some_and(|(_,receiver)|receiver.borrow().ready),
-                            app.get_webview_window("chat").is_some())
+                            chat_open)
                     },
                     Err(())=>{
-                        // A failed request or a reopening socket is not sleep
-                        // or account change. Recent notices can still arrive.
+                        crate::settings_hub::observed(&app,owner,token,false);
+                        // Transport outages mark game alerts for silent catch-up;
+                        // normal message delivery, HTTP errors and ACK retries remain independent.
                         if directory.is_none(){
                             if let Some((job,_))=push.take(){job.abort();}
                             observed=Signal::default();
@@ -391,6 +442,38 @@ pub async fn run(app:AppHandle){
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn recalled_version_is_delivered_once_and_an_old_message_never_reappears(){
+        let id="aaaaaaaaaaaaaaaaaaaaaaaa";
+        let mut cursor=Cursor::default();
+        let original=json!([{"id":id,"text":"old"}]);
+        let recalled=json!([{"id":id,"text":"消息已撤回","recalledAt":"2026-01-01T00:00:01Z"}]);
+        let page=|rows|Page{received:rows,delta:&[],cursor:None,reset:false,more:false};
+        assert_eq!(cursor.deliver(&page(original.as_array().unwrap())).len(),1);
+        assert_eq!(cursor.deliver(&page(recalled.as_array().unwrap())).len(),1);
+        assert!(cursor.deliver(&page(recalled.as_array().unwrap())).is_empty());
+        assert!(cursor.deliver(&page(original.as_array().unwrap())).is_empty());
+    }
+    #[test]
+    fn foreground_return_brings_forward_an_overdue_fallback_without_repeated_polling() {
+        let now=tokio::time::Instant::now();
+        let future=now+Duration::from_secs(15);
+        assert_eq!(resume_poll(future,now,false,true),now);
+        assert_eq!(resume_poll(future,now,true,true),future);
+        assert_eq!(resume_poll(future,now,true,false),future);
+        assert_eq!(resume_poll(future,now,false,false),future);
+    }
+    #[test]
+    fn unread_target_is_current_account_only_and_prefers_latest_unread_peer_message(){
+        let store=Snapshot::default();
+        let a="pet-group:aaaaaaaaaaaaaaaaaaaaaaaa";
+        let b="pet-group:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let m="111111111111111111111111";
+        store.replace(Some(("own".into(),json!([{"conversationId":a,"unread":false},{"conversationId":b,"unread":true}]),
+            json!([{"id":m,"sender":"admin","conversationId":a,"createdAt":"3"},{"id":m,"sender":"admin","conversationId":b,"createdAt":"1"}]))));
+        assert_eq!(store.unread_target("other"),None);
+        assert_eq!(store.unread_target("own"),Some(format!("message/{b}/{m}")));
+    }
     #[test]
     fn push_pulls_immediately_after_idle_and_only_coalesces_a_burst() {
         let now=tokio::time::Instant::now();

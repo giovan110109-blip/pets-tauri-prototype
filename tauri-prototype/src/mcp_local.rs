@@ -380,7 +380,7 @@ impl Mcp{
         self.wake.notify_one();Ok(())
     }
 }
-fn view(app:&AppHandle)->Value{
+pub(crate) fn view(app:&AppHandle)->Value{
     let store=app.state::<Mcp>();
     let auth=current(app);
     let enabled=auth.as_ref().is_some_and(|acc|store.enabled(&acc.owner));

@@ -10,9 +10,13 @@ use tauri::{Manager,WebviewWindow};
 #[serde(rename_all="camelCase")]
 pub struct LocalUse {
     pub(crate) id:String,
-    for_timer:bool,
+    pub(crate) for_timer:bool,
     #[serde(default)]
-    for_music:bool,
+    pub(crate) for_music:bool,
+    #[serde(default)]
+    pub(crate) favorite:bool,
+    #[serde(default)]
+    pub(crate) no_idle:bool,
 }
 
 #[derive(Default)]
@@ -42,9 +46,9 @@ impl LocalPreferences {
             _=>return Err("本机装配设置不可用。".into())
         }
         let mut seen=BTreeSet::new();
-        let entries:Vec<LocalUse>=serde_json::from_slice(&role_cache::read_regular(&file,4096)?)
+        let entries:Vec<LocalUse>=serde_json::from_slice(&role_cache::read_regular(&file,32768)?)
             .map_err(|_|"本机装配设置不正确。")?;
-        if entries.iter().filter(|row|row.for_timer).count()>24 || entries.len()>25 ||
+        if entries.iter().filter(|row|row.for_timer).count()>24 || entries.len()>128 ||
             entries.iter().filter(|row|row.for_music).count()>1 || !entries.iter().all(|row|(action_assets::id_ok(&row.id) || (row.id==crate::music_audio::MOTION && row.for_music && !row.for_timer)) && seen.insert(row.id.as_str())){
             return Err("本机装配设置不正确。".into());
         }
@@ -65,7 +69,10 @@ impl LocalPreferences {
         self.update(owner,role,id,Some(for_timer.is_some_and(|value|value)),None)
     }
     fn update(&self,owner:&str,role:&str,id:String,timer:Option<bool>,music:Option<bool>)->Result<Vec<LocalUse>,String>{
-        if !(action_assets::id_ok(&id) || (id==crate::music_audio::MOTION && timer.is_none() && music.is_some())){return Err("动作装配参数无效。".into());}
+        self.apply(owner,role,id,timer,music,None)
+    }
+    fn apply(&self,owner:&str,role:&str,id:String,timer:Option<bool>,music:Option<bool>,flags:Option<(bool,bool)>)->Result<Vec<LocalUse>,String>{
+        if !(action_assets::id_ok(&id) || (id==crate::music_audio::MOTION && flags.is_none() && timer.is_none() && music.is_some())){return Err("动作装配参数无效。".into());}
         let key=Self::key(owner,role)?;
         let mut map=self.memory.lock().unwrap_or_else(|p|p.into_inner());
         let mut entries=self.stored(&key,&map)?;
@@ -73,12 +80,14 @@ impl LocalPreferences {
             for row in &mut entries {row.for_music=false;}
         }
         let index=entries.iter().position(|row|row.id==id).unwrap_or_else(|| {
-            entries.push(LocalUse{id,for_timer:false,for_music:false});
+            entries.push(LocalUse{id,for_timer:false,for_music:false,favorite:false,no_idle:false});
             entries.len()-1
         });
         if let Some(value)=timer {entries[index].for_timer=value;}
         if let Some(value)=music {entries[index].for_music=value;}
-        entries.retain(|row|row.for_timer||row.for_music);
+        if let Some((favorite,idle))=flags {entries[index].favorite=favorite;entries[index].no_idle=!idle;}
+        entries.retain(|row|row.for_timer||row.for_music||row.favorite||row.no_idle);
+        if entries.len()>128{return Err("这个角色保存的动作设置已达上限。".into());}
         if entries.iter().filter(|row|row.for_timer).count()>24 {return Err("每个角色最多装配 24 项定时动作。".into());}
         if let Some(path)=self.file(&key){
             let folder=path.parent().ok_or("找不到本机装配目录。")?;
@@ -165,9 +174,10 @@ pub async fn action_assembly(window:WebviewWindow,id:String)->Result<Value,Strin
 }
 
 #[tauri::command]
-pub fn save_local_assembly(window:WebviewWindow,id:String,action_id:String,for_timer:Option<bool>)
+pub fn save_local_assembly(window:WebviewWindow,id:String,action_id:String,for_timer:Option<bool>,expected_owner:Option<String>)
     ->Result<Vec<LocalUse>,String>{
     let (owner,_)=action_assets::target(&window,&id)?;
+    if expected_owner.is_some_and(|id|id!=owner){return Err("账号已切换。".into());}
     if for_timer.is_some(){
         let actions=window.state::<Actions>();
         actions.owned_visual(&owner,&id,&action_id)?;
@@ -178,14 +188,24 @@ pub fn save_local_assembly(window:WebviewWindow,id:String,action_id:String,for_t
 }
 
 #[tauri::command]
+pub fn save_action_flags(window:WebviewWindow,role_id:String,action_id:String,owner:String,favorite:bool,idle:bool)->Result<(),String>{
+    let auth=action_assets::target(&window,&role_id)?;
+    if owner!=auth.0{return Err("账号已切换。".into());}
+    window.state::<Actions>().owned_row(&owner,&role_id,&action_id)?;
+    window.state::<LocalPreferences>().apply(&owner,&role_id,action_id,None,None,Some((favorite,idle)))?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn action_music_setting(window:WebviewWindow,id:String)->Result<Option<String>,String>{
     let (owner,_)=action_assets::target(&window,&id)?;
     window.state::<LocalPreferences>().music(&owner,&id)
 }
 
 #[tauri::command]
-pub fn save_music_action(window:WebviewWindow,id:String,action_id:String,enabled:bool)->Result<Option<String>,String>{
+pub fn save_music_action(window:WebviewWindow,id:String,action_id:String,enabled:bool,expected_owner:Option<String>)->Result<Option<String>,String>{
     let (owner,_)=action_assets::target(&window,&id)?;
+    if expected_owner.is_some_and(|id|id!=owner){return Err("账号已切换。".into());}
     if enabled {
         if action_id==crate::music_audio::MOTION {
             if !window.state::<Roles>().visual(&id).is_ok_and(|value|crate::music_audio::has_motion(&value)){
@@ -252,6 +272,19 @@ pub async fn reminder_action_names(window:WebviewWindow,id:String,ids:Vec<String
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]
+    fn private_action_flags_survive_reload_without_changing_role_timer_or_music(){
+        let root=tempfile::tempdir().unwrap();let path=root.path().join("prefs");
+        let a="aaaaaaaaaaaaaaaaaaaaaaaa";let b="bbbbbbbbbbbbbbbbbbbbbbbb";let id="aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+        let pref=LocalPreferences::new(Some(path.clone()));
+        pref.update(a,"jingjing",id.into(),Some(true),Some(true)).unwrap();
+        pref.apply(a,"jingjing",id.into(),None,None,Some((true,false))).unwrap();
+        let new=LocalPreferences::new(Some(path));
+        let result=new.read(a,"jingjing").unwrap();let r=&result[0];assert!(r.favorite && r.no_idle && r.for_timer && r.for_music);
+        assert!(new.read(a,"xingjiuqi").unwrap().is_empty());assert!(new.read(b,"jingjing").unwrap().is_empty());
+        let rows=new.apply(a,"jingjing",id.into(),Some(false),Some(false),Some((false,true))).unwrap();
+        assert!(rows.is_empty());
+    }
     #[test]
     fn local_assembly_is_atomic_and_isolated_by_owner_and_role(){
         let root=tempfile::tempdir().unwrap();

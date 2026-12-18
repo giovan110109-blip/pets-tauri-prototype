@@ -17,17 +17,23 @@
 <main class="pet-window">
   <header class="pet-titlebar" data-drag data-window-titlebar>
     <img src="../assets/icon.png" alt="" class="pet-titlebar-icon" width="26" height="26">
-    <h1 class="pet-window-title">我的定时提醒</h1>
+    <h1 id="window-title" class="pet-window-title">定时提醒</h1>
     <button id="close" type="button" data-pet-close aria-label="关闭定时提醒" title="关闭定时提醒"></button>
   </header>
   <section class="pet-window-body reminder-panel">
     <wa-callout id="status" class="pet-callout" role="status" size="s">正在读取本机提醒…</wa-callout>
     <div id="overview">
-      <div class="row intro">
-        <p>仅当前账号、这台电脑生效。不上传，也不会提醒别人。</p>
-        <button id="add" type="button" class="pet-button" data-tone="primary" disabled>新增提醒</button>
-      </div>
-      <details id="context-reminders" class="context-reminders" hidden>
+      <nav class="reminder-tabs" aria-label="提醒视图">
+        <button type="button" data-reminder-tab="today" aria-pressed="true">今天</button>
+        <button type="button" data-reminder-tab="rules" aria-pressed="false">全部规则</button>
+        <button type="button" data-reminder-tab="paused" aria-pressed="false">已暂停</button>
+      </nav>
+      <div class="reminder-scroll">
+        <section id="agenda" aria-label="今日提醒"><ul id="agenda-list"></ul></section>
+        <section id="rule-page" aria-label="提醒规则" hidden>
+          <p id="empty" class="muted" hidden></p>
+          <ul id="rules" aria-label="定时提醒列表"></ul>
+          <div id="context-container">      <details id="context-reminders" class="context-reminders" hidden>
         <summary>看情况提醒</summary>
         <div class="context-body">
           <p class="muted">只看最近是否在用电脑。锁屏、休眠或离开时不弹；夜里最多两次。</p>
@@ -42,13 +48,23 @@
           </div>
           <p id="context-status" class="muted" role="status"></p>
         </div>
-      </details>
-      <p id="empty" class="muted" hidden>还没有定时提醒，可以新增一条。</p>
-      <ul id="rules" aria-label="定时提醒列表"></ul>
-      <button id="retry" type="button" class="pet-button" data-tone="outline" hidden>重新读取</button>
+      </details></div>
+        </section>
+        <button id="retry" type="button" class="pet-button" data-tone="outline" hidden>重新读取</button>
+      </div>
+      <div id="templates" class="template-choices" aria-label="选择提醒模板" hidden>
+        <button type="button" data-template="water">喝水</button>
+        <button type="button" data-template="stretch">活动肩颈</button>
+        <button type="button" data-template="look-away">远眺</button>
+      </div>
+      <footer class="reminder-actions">
+        <button type="button" id="choose-template" class="pet-button" data-tone="outline" aria-controls="templates" aria-expanded="false" disabled>从模板添加</button>
+        <button id="add" type="button" class="pet-button" data-tone="primary" disabled>新建提醒</button>
+      </footer>
     </div>
     <form id="editor" aria-labelledby="editor-title" aria-describedby="editor-status" hidden>
-      <h2 id="editor-title"></h2>
+      <h2 id="editor-title" class="screen-only"></h2>
+      <div class="reminder-form-scroll">
       <label class="pet-label">提醒标题
         <input id="title" class="pet-field" required maxlength="24" placeholder="例如：喝水">
       </label>
@@ -88,12 +104,30 @@
       <label class="pet-label">播放动作
         <select id="motion" class="pet-field pet-select"></select>
       </label>
+      <fieldset class="snooze-pref">
+        <legend>稍后提醒</legend>
+        <div class="snooze-tabs">
+          <label><input type="radio" name="snooze-default" value="5">5分钟</label>
+          <label><input type="radio" name="snooze-default" value="10" checked>10分钟</label>
+          <label><input type="radio" name="snooze-default" value="30">30分钟</label>
+          <label><input type="radio" name="snooze-default" value="custom">自定义</label>
+        </div>
+        <label id="snooze-custom-field" class="pet-label" hidden>分钟数
+          <input id="snooze-custom" class="pet-field" type="number" min="1" max="1440" step="1" inputmode="numeric">
+        </label>
+      </fieldset>
+      <label class="reminder-focus-row">
+        <span><strong>专注时也提醒</strong><small>只对这条规则生效</small></span>
+        <input id="remind-during-focus" type="checkbox" role="switch">
+      </label>
+      <p id="next-trigger" class="next-trigger" role="status" aria-live="polite"></p>
       <wa-callout id="editor-status" class="pet-callout" role="status" size="s"></wa-callout>
-      <div class="row">
+      </div>
+      <div class="row reminder-actions">
         <button id="delete" type="button" class="pet-button" data-tone="danger" hidden>删除</button>
         <div class="row end">
-          <button id="cancel" type="button" class="pet-button" data-tone="outline">返回</button>
-          <button type="submit" class="pet-button" data-tone="primary">保存提醒</button>
+          <button id="cancel" type="button" class="pet-button" data-tone="outline">取消</button>
+          <button type="submit" class="pet-button" data-tone="primary">保存规则</button>
         </div>
       </div>
     </form>

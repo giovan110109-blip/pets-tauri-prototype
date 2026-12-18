@@ -21,10 +21,16 @@
   </header>
   <main>
     <section id="lobby">
-      <div id="pending"></div>
-      <h2>一起玩</h2>
+      <nav class="game-tabs" aria-label="游戏栏目">
+        <button type="button" data-tab="ongoing" aria-pressed="true">进行中</button>
+        <button type="button" data-tab="play" aria-pressed="false">全部游戏</button>
+        <button type="button" data-tab="records" aria-pressed="false">战绩</button>
+        <button type="button" data-tab="scores" aria-pressed="false">排行榜</button>
+      </nav>
+      <div id="pending"></div><div id="records" hidden></div><div id="scores" hidden></div>
+      <section id="available" hidden><h2>一起玩</h2>
       <input type="search" class="pet-field" id="search" placeholder="搜索好友或群聊" aria-label="搜索好友或群聊">
-      <div id="players"></div>
+      <div id="players"></div></section>
     </section>
     <section id="round" hidden></section>
     <p id="error" role="alert"></p>

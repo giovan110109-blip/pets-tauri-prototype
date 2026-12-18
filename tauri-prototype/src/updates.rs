@@ -14,7 +14,7 @@ const CHANNEL:&str="tauri-prototype";
 
 #[derive(Clone,Debug)]
 struct Release{version:String,file:String,digest:[u8;64],size:u64,notes:String}
-fn version(value:&str)->Option<[u32;3]>{
+pub(crate) fn version(value:&str)->Option<[u32;3]>{
     let mut parts=value.split('.');
     let mut answer=[0;3];
     for part in &mut answer{
@@ -790,6 +790,12 @@ async fn run_mode(app:AppHandle,manual:bool,install_from_menu:bool){
         };
         Feed::Official{owner,token}
     };
+    // Reuse the existing verified feed response, and never associate it with a different login.
+    let notice_account=match &feed{
+        Feed::Official{owner,token}=>Some((owner.clone(),token.clone())),
+        Feed::Independent(_)=>app.state::<crate::accounts::Accounts>().role_identity()
+            .and_then(|(owner,_)|app.state::<crate::accounts::Accounts>().role_token(&owner).map(|t|(owner,t))),
+    };
     let Ok(client)=client()else{return;};
     if manual{
         if let Feed::Official{owner,..}=&feed{
@@ -810,6 +816,9 @@ async fn run_mode(app:AppHandle,manual:bool,install_from_menu:bool){
         futures_util::future::Either::Right((_closed,pending))=>{drop(pending);return;}
     };
     if !feed.current_account(&app){return;}
+    if let (Some((owner,token)),Ok(found))=(&notice_account,&outcome) {
+        crate::notifications::release_checked(&app,owner,token,found.as_ref().map(|r|r.version.as_str()));
+    }
     let release=match outcome{
         Ok(Some(data))=>data,
         Ok(None)=>{

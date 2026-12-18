@@ -39,7 +39,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
   const registrar = (name) => (fn) => { callbacks[name] = fn }
   const pet = {
     checkRole: registrar('checkRole'), cancelRoleCheck: registrar('cancelRoleCheck'),
-    reportRoleCheck: (id, ok) => roleResults.push([id, ok]), onVisibility: registrar('visibility'), onTyping: registrar('typing'),
+    reportRoleCheck: (id, ok) => roleResults.push([id, ok]), onVisibility: registrar('visibility'), onDesktopSystem:registrar('desktopSystem'), onEffectsClear:registrar('effectsClear'), onTyping: registrar('typing'),
     drag: (phase,event) => drag.push([phase, event.pointerId]),
     onMotion: registrar('motion'), onDragMotion: registrar('dragMotion'), onLocalAction: registrar('localAction'), onChatUnread: registrar('unread'), onIncomingHeart: registrar('heart'), onIncomingText: registrar('text'), onMessageNotice: registrar('messageNotice'), onIncomingConfirmation: registrar('confirmation'),
     incomingActionResult: (attempt, started) => incoming.push([attempt, started]),
@@ -213,10 +213,8 @@ test('explicit reminder confirmation plays a single nod with a labeled status an
   const f = fixture()
   f.callbacks.typing(true)
   f.callbacks.confirmation(1, 'confirmed-message')
-  assert.deepEqual(f.incoming.at(-1), [1, false])
+  assert.deepEqual(f.incoming.at(-1), [1, true])
   f.callbacks.typing(false)
-  f.callbacks.confirmation(2, 'confirmed-message')
-  assert.deepEqual(f.incoming.at(-1), [2, true])
   assert.equal(f.classNames.has('confirmation-received'), true)
   assert.equal(f.read('incomingText.textContent'), '收到啦')
   await f.advance(1600)
@@ -288,24 +286,69 @@ test('click and idle share loaded public expansions and one no-repeat history', 
   assert.equal(f.frames.filter((x) => x === 'custom-sheet').length, 2)
 })
 
-test('click does not replace typing, drag, or an in-progress reminder', async () => {
-  const f = fixture()
+test('explicit action beats a reminder, which queues behind a drag and then returns to current typing', async () => {
+  const f=fixture({ids:[]})
   f.callbacks.typing(true)
-  f.callbacks.motion('gesture')
-  await f.advance(100)
-  assert.equal(f.read('currentMotion'), 'typing')
-  assert.deepEqual(f.requests, [])
-  f.callbacks.typing(false)
-  f.read('pressedPointer = 12')
+  f.callbacks.dragMotion('runRight')
+  f.callbacks.motion('water','reminder')
+  assert.equal(f.read('currentMotion'),'runRight')
+  f.callbacks.dragMotion(null)
+  assert.equal(f.read('currentMotion'),'water')
+  f.callbacks.motion('loveYou')
+  assert.equal(f.read('currentMotion'),'loveYou')
+  await f.advance(210)
+  assert.equal(f.read('currentMotion'),'water')
+  await f.advance(425)
+  assert.equal(f.read('currentMotion'),'typing')
+})
+test('a reminder supersedes friend motion and continues even as typing and other friend actions arrive',async()=>{
+  const f=fixture()
+  f.callbacks.motion('wave','friend')
+  assert.equal(f.read('currentMotion'),'wave')
+  f.callbacks.motion('water','reminder')
+  f.callbacks.typing(true)
+  f.callbacks.motion('wave','friend')
+  assert.equal(f.read('currentMotion'),'water')
+  await f.advance(225)
+  assert.equal(f.read('currentMotion'),'typing')
+})
+test('locked, hidden, role or account replacement cancels stale animation work',async()=>{
+  let release
+  const f=fixture({loadAction:()=>new Promise(r=>{release=r})})
   f.callbacks.motion('gesture')
   await new Promise(setImmediate)
-  assert.deepEqual(f.requests, [])
-  f.read('pressedPointer = undefined')
-  f.callbacks.motion('water', true)
-  f.callbacks.motion('gesture')
-  await f.advance(170)
-  assert.equal(f.read('currentMotion'), 'water')
-  assert.deepEqual(f.requests, [])
+  assert.ok(release)
+  f.callbacks.effectsClear()
+  release({id:'custom-1',roleId:'test-role',imageUrl:'stale-account',frameWidth:32,frameHeight:32,frameCount:2,frameMs:100})
+  await new Promise(setImmediate)
+  assert.ok(!f.frames.includes('stale-account'))
+  for(let i=0;i<20;i++){
+    f.callbacks.motion('water','reminder')
+    f.callbacks.desktopSystem({asleep:true,lowPower:false})
+    const stopped=f.frames.length
+    await f.advance((i+1)*250)
+    assert.equal(f.frames.length,stopped)
+    assert.equal(f.read('queuedScheduled.length'),0)
+    f.callbacks.desktopSystem({asleep:false,lowPower:false})
+    f.callbacks.role(f.role('role-'+i))
+  }
+  f.callbacks.visibility(false)
+  const hidden=f.frames.length
+  await f.advance(30000)
+  assert.equal(f.frames.length,hidden)
+  assert.equal(f.read('queuedScheduled.length'),0)
+})
+test('low power keeps a static idle, skips ambient requests, and preserves explicit motions',async()=>{
+  const f=fixture()
+  f.callbacks.desktopSystem({asleep:false,lowPower:true})
+  const start=f.frames.length
+  await f.advance(4000)
+  assert.equal(f.frames.length,start)
+  assert.deepEqual(f.requests,[])
+  f.callbacks.motion('water')
+  await f.advance(4260)
+  assert.equal(f.frames.filter(x=>x.endsWith('/water.webp')).length,2)
+  assert.equal(f.read('currentMotion'),'idle')
 })
 
 test('a click waiting for an extra does not play it after role change', async () => {

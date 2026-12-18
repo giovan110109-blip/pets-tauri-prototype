@@ -109,6 +109,8 @@ fn snapshot(app: &AppHandle) -> Value {
 }
 
 pub fn refresh(app: &AppHandle) {
+    // Invalidate native contact/visiting overlays together with the renderer's role revision.
+    crate::visitor::recover(app);
     crate::music_audio::clear_if_role_changed(app);
     crate::desktop_menu::refresh(app);
     if let Some(pet) = app.get_webview_window("pet") {

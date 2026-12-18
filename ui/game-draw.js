@@ -4,12 +4,19 @@
   const WIDTH = 600
   const HEIGHT = 400
   const PALETTE = [
-    ['深棕', '#392824'], ['橙色', '#e77f4c'], ['紫色', '#9b7bc4'], ['绿色', '#4c987b'],
+    ['深棕', '#392824'], ['砖红', '#a4422f'], ['金色', '#d69a38'], ['绿色', '#4c987b'], ['蓝色', '#416e91'],
   ]
   const MAX_STROKES = 100
   const MAX_STROKE_POINTS = 400
   const MAX_POINTS = 3600
-  const blank = () => ({ termId: '', strokes: [] })
+  // A bounded, per-account sample of actual prompts offered. Custom prompts never enter metrics.
+  function recordPromptBatch(entries,key,ids){
+    const existing=entries.find(i=>i.key===key)?.sample||[]
+    const sample=[...existing,...[...new Set(ids)]].slice(-120)
+    return [...entries.filter(i=>i.key!==key),{key,sample}].slice(-48)
+  }
+  const repeatStats=sample=>({shown:sample.length,repeated:sample.length-new Set(sample).size})
+  const blank = () => ({ termId: '',customTerm:'',hint:'',strokes: [] })
   const $ = (tag, className, text) => {
     const el = document.createElement(tag)
     if (className) el.className = className
@@ -57,7 +64,7 @@
   }
   const message = err => typeof err?.message === 'string' && err.message.trim() ? err.message : '操作没成功，请再试一次。'
 
-  function mount({ root, api, target, close, refresh, standalone, owner, onNotice }) {
+  function mount({ root, api, target, close, refresh, standalone, owner, onNotice, onRoundVisible }) {
     const scope = target?.groupId ? { groupId: target.groupId } : { peerId: target?.peerId }
     const key = scope.groupId ? 'groupId' : 'peerId'
     const query = 'draw?' + key + '=' + encodeURIComponent(scope[key] || '')
@@ -71,12 +78,18 @@
     let game = null
     let deadline = null
     let lastSync = 0
-    let syncing = false
+    let syncing = false, refreshQueued = false
+    let seriesLength=3,groupOrganizer=false
     const expiredLocally = () => deadline !== null && performance.now() >= deadline
     function applyGame(data) {
-      game = data?.game ?? null
+      const next=data?.game ?? null
+      if(next && game && Number.isSafeInteger(next.version) && Number.isSafeInteger(game.version) && next.version<game.version) return false
+      game = next
+      onRoundVisible?.(game?.id || null)
+      if(typeof data?.groupOrganizer==='boolean')groupOrganizer=data.groupOrganizer
       deadline = Number.isFinite(game?.invite?.remainingMs) ? performance.now()+game.invite.remainingMs : null
       lastSync = performance.now()
+      return true
     }
     function updateClock() {
       const clock = wrapper.querySelector('.pet-draw-invite-clock')
@@ -88,7 +101,7 @@
     let terms = []
     let draft = blank()
     const draftKey = owner && 'draw.v1.' + owner + '.' + query
-    let undoDraft
+    let undoDraft, redoStrokes=[]
     if (draftKey) {
       try {
         const saved = JSON.parse(localStorage.getItem(draftKey))
@@ -120,6 +133,7 @@
     function cleanup() {
       disposed = true
       clearInterval(inviteTimer)
+      document.removeEventListener("visibilitychange",resume)
       haltReplay()
     }
     const byMe = round => typeof round?.isDrawer === 'boolean'
@@ -158,6 +172,7 @@
             delete el.dataset.drawBusy
             el.disabled = false
           }
+          drainRefresh()
         }
       }
     }
@@ -181,21 +196,24 @@
         const before = game
         applyGame(data)
         const sameRound = before?.id && before.id === game?.id
-        writing = Boolean(writing && (!game || game.status === 'revealed') && (!before || sameRound))
+        writing = Boolean(writing && (!game || game.status === 'revealed' || game.competition?.isMyTurn) && (!before || sameRound))
         render(replay && (!sameRound || first))
-        if (first && standalone && (!game || (game.status !== 'active' && draft.strokes.length))) {
+        if (first && standalone && (!game&&!scope.groupId || (!game?.competition || game.competition.isMyTurn) && game?.status !== 'active' && draft.strokes.length)) {
           setTimeout(() => { if (alive() && !writing) loadingTerms() },0)
         }
       })
     }
     const recentKey = owner && 'draw.recent.' + owner
-    let recent = [], category = '', options = []
+    let recent = [], category = '',difficulty='',options = [],promptStats=[],showStats=false
+    const statsKey=owner&&'draw.pool-stats.'+owner
     try {
       const saved = recentKey && JSON.parse(localStorage.getItem(recentKey))
       if (Array.isArray(saved)) recent = saved.slice(-120)
+      const stats=statsKey&&JSON.parse(localStorage.getItem(statsKey))
+      if(Array.isArray(stats))promptStats=stats.slice(-48).filter(s=>typeof s?.key==='string'&&Array.isArray(s.sample)).map(s=>({key:s.key,sample:s.sample.slice(-120)}))
     } catch {}
     function pickTerms(keep) {
-      const pool = terms.filter(t => (!category || t.category === category) && t.id !== draft.termId)
+      const pool = terms.filter(t => (!category || t.category === category) && (!difficulty || (t.difficulty||'normal')===difficulty) && t.id !== draft.termId)
       const fresh = pool.filter(t => !recent.includes(t.id))
       options = keep ? terms.filter(t => t.id === draft.termId) : []
       while (options.length < 3 && pool.length) {
@@ -206,6 +224,11 @@
         options.push(next)
       }
       if (!options.length) return
+      const newChoices=options.filter(t=>!keep||t.id!==draft.termId)
+      if(newChoices.length){
+        promptStats=recordPromptBatch(promptStats,(category||'全部')+'/'+(difficulty||'all'),newChoices.map(t=>t.id))
+        if(statsKey)try{localStorage.setItem(statsKey,JSON.stringify(promptStats))}catch{}
+      }
       for (const t of options) recent = recent.filter(id => id !== t.id).concat(t.id).slice(-120)
       if (recentKey) try { localStorage.setItem(recentKey,JSON.stringify(recent)) } catch {}
       if (!keep) draft.termId = options[0].id
@@ -214,7 +237,7 @@
       return transact(() => api('draw/terms'), data => {
         terms = Array.isArray(data?.terms) ? data.terms.filter(t => t && typeof t.id === 'string' && typeof t.label === 'string') : []
         if (!terms.length) throw Error('没有可用题目，请稍后再试。')
-        pickTerms(terms.some(t => t.id === draft.termId))
+        pickTerms(draft.termId==='custom'||terms.some(t => t.id === draft.termId))
         writing = true
         render()
         if (draft.strokes.length) note('已恢复上次的画稿。')
@@ -230,19 +253,87 @@
       body.append(box)
       return { canvas, ctx: canvas.getContext('2d') }
     }
+    function changeSeries(command) {
+      const target=game
+      return transact(()=>api('draw/competition',{...scope,gameId:target?.id,version:target?.version,command,limit:seriesLength}),data=>{
+        applyGame(data);render()
+      },true)
+    }
+    function displaySeries(body,current,canConfigure=false) {
+      if(!scope.groupId)return
+      const series=current?.competition
+      const available=!series||series.phase==='finished'
+      const card=$('section','pet-draw-series')
+      if(series){
+        const title=series.phase==='ready'?'群赛准备':series.phase==='finished'?'整场结算':
+          series.waitingForDrawer?'准备下一轮':'第 '+series.round+' / '+series.limit+' 轮'
+        card.append($('strong','',title))
+        const titleFor=id=>id===owner?'我':series.standings?.find(s=>s.userId===id)?.nickname||'群友'
+        if(series.awards?.length){
+          const round=$('div','pet-draw-series-list')
+          round.append($('strong','','本轮得分'))
+          for(const item of series.awards)round.append($('span','',(item.nickname||titleFor(item.userId))+' · +'+item.earned+' 分'))
+          card.append(round)
+        }else if(current?.status==='revealed'&&series.inRound){
+          card.append($('p','pet-draw-muted','本轮无人猜中。'))
+        }
+        if(series.champions?.length){
+          const champion=series.champions.length>1?'并列冠军':'整场冠军'
+          card.append($('p','pet-draw-success',champion+' · '+series.champions.map(r=>r.nickname||titleFor(r.userId)).join('、')))
+        }else if(series.phase==='finished')card.append($('p','pet-draw-muted','本场无人得分，无冠军。'))
+        if(series.standings?.length&&series.phase!=='ready'){
+          const total=$('details','pet-draw-series-list');total.append($('summary','','查看总榜'))
+          for(const r of series.standings)total.append($('div','',r.rank+' · '+(r.nickname||titleFor(r.userId))+' · '+r.points+' 分'+(r.tied?'（并列）':'')))
+          card.append(total)
+        }
+        if(series.phase==='ready'){
+          card.append($('p','pet-draw-muted',series.readyCount+' 人已准备 · 共 '+series.limit+' 轮'))
+          const ops=$('div','pet-draw-row')
+          ops.append(button(series.ready?'取消准备':'准备',()=>changeSeries(series.ready?'unready':'ready'),series.ready?'outline':'primary'))
+          if(series.isOrganizer){
+            const start=button('开始比赛',()=>changeSeries('start'),'primary');start.disabled=series.readyCount<2;ops.append(start)
+          }
+          card.append(ops)
+        }
+        if(series.phase==='running'){
+          if(series.insufficient)card.append($('p','pet-draw-muted','已准备成员不足，群主可结束比赛。'))
+          else if(series.isMyTurn)card.append(button('画下一轮',loadingTerms,'primary'))
+          else if(series.waitingForDrawer)card.append($('p','pet-draw-muted','下一轮由'+titleFor(series.drawer)+'出题。'))
+        }
+        if(series.isOrganizer&&series.phase!=='finished'){
+          const actions=$('div','pet-draw-row')
+          if(series.maySkip)actions.append(button('跳过这位',()=>changeSeries('skip')))
+          actions.append(button('结束比赛',e=>{
+            if(e.currentTarget.dataset.confirm!=='1'){e.currentTarget.dataset.confirm='1';e.currentTarget.textContent='确认结束比赛';return}
+            changeSeries('end')
+          }))
+          card.append(actions)
+        }
+      }
+      if(available&&canConfigure&&(series?.isOrganizer??groupOrganizer)){
+        const opts=$('div','pet-draw-row'),limit=$('select','pet-field')
+        limit.setAttribute('aria-label','比赛总轮数')
+        for(let i=2;i<=12;i++){const o=$('option','',i+' 轮');o.value=String(i);limit.append(o)}
+        limit.value=String(seriesLength);limit.onchange=()=>{seriesLength=Number(limit.value)}
+        opts.append(limit,button(series?'新开群赛':'准备群赛',()=>changeSeries('configure'),'soft'))
+        card.append(opts)
+      }
+      if(card.childElementCount)body.append(card)
+    }
     function empty() {
       const { header, body } = base('你画我猜', '还没有进行中的画题。')
       header.append(button('刷新', () => load({ replay: true })))
       body.append(button('画一张给' + label, loadingTerms, 'primary'))
+      displaySeries(body,null,true)
     }
     function compose() {
       const { body } = base('画给' + label)
-      const term = terms.find(t => t.id === draft.termId)
+      const term = draft.termId==='custom' ? {label:draft.customTerm||'自定义'} : terms.find(t => t.id === draft.termId)
       const row = $('div', 'pet-draw-row pet-draw-between')
       row.append($('strong', 'pet-draw-term', '题目：' + (term?.label || '')))
       const choices = $('div', 'pet-draw-row')
       function shuffle() {
-        pickTerms(Boolean(draft.strokes.length))
+        pickTerms(Boolean(draft.strokes.length)||draft.termId==='custom')
         render()
       }
       const categories = [...new Set(terms.map(t => t.category).filter(Boolean))]
@@ -258,12 +349,24 @@
         select.onchange = () => { category = select.value; shuffle() }
         row.append(select)
       }
+      const level=$('select','pet-field pet-draw-category')
+      level.setAttribute('aria-label','题目难度')
+      for(const [v,n] of [['','全部难度'],['easy','简单'],['normal','普通'],['hard','困难']]){
+        const o=$('option','',n);o.value=v;level.append(o)
+      }
+      level.value=difficulty;level.onchange=()=>{difficulty=level.value;shuffle()};row.append(level)
       if (terms.length > 3) row.append(button('换一批',shuffle))
+      row.append(button('自定义',()=>{
+        if(draft.termId==='custom')return
+        if(draft.strokes.length)undoDraft=draft
+        draft={...blank(),termId:'custom'};redoStrokes=[];saveDraft();render()
+        wrapper.querySelector('.pet-draw-custom')?.focus()
+      }))
       for (const next of options) {
         const chosen = next.id === draft.termId
         const choice = button(next.label, () => {
           if (draft.strokes.length) undoDraft = draft
-          draft = {termId:next.id, strokes:[]}
+          draft = {...blank(),termId:next.id};redoStrokes=[]
           saveDraft()
           render()
           if (undoDraft) note('已换题，可撤销恢复原画。')
@@ -273,6 +376,16 @@
         choices.append(choice)
       }
       body.append(row,choices)
+      const summary=repeatStats(promptStats.find(s=>s.key===(category||'全部')+'/'+(difficulty||'all'))?.sample||[])
+      if(summary.shown && showStats)body.append($('p','pet-draw-muted','最近 '+summary.shown+' 个候选 · 重复 '+Math.round(100*summary.repeated/summary.shown)+'%'))
+      row.append(button(showStats?'收起统计':'题库统计',()=>{showStats=!showStats;render()}))
+
+      if(draft.termId==='custom'){
+        const custom=$('input','pet-field pet-draw-custom');custom.placeholder='自定义题目';custom.maxLength=24
+        custom.value=draft.customTerm||'';custom.setAttribute('aria-label','自定义题目')
+        custom.oninput=()=>{draft.customTerm=custom.value;saveDraft();update()}
+        body.append(custom)
+      }
       const { canvas, ctx } = getCanvas(body, true)
       if (!ctx) { note('画板无法加载。', true); return }
       paint(ctx, draft.strokes)
@@ -307,18 +420,29 @@
           return
         }
         const removed = draft.strokes.pop()
+        if(removed)redoStrokes.push(removed)
         saveDraft()
         if (removed) totalPoints -= removed.points.length
         paint(ctx, draft.strokes)
         update()
       })
       undo.classList.add('pet-draw-push')
-      toolbar.append(brushBtn, eraseBtn, undo)
+      const redo=button('重做',()=>{
+        if(active!=null||!redoStrokes.length)return
+        const s=redoStrokes.pop();draft.strokes.push(s);totalPoints+=s.points.length
+        paint(ctx,draft.strokes);saveDraft();update()
+      })
+      toolbar.append(brushBtn, eraseBtn, undo,redo)
       body.append(toolbar)
+      const hint=$('input','pet-field pet-draw-hint');hint.placeholder='给对方的提示（可选）';hint.maxLength=48
+      hint.value=draft.hint||'';hint.setAttribute('aria-label','可选提示')
+      hint.hidden=!hint.value
+      hint.oninput=()=>{draft.hint=hint.value;saveDraft()}
+      body.append(button('添加提示',()=>{hint.hidden=!hint.hidden;if(!hint.hidden)hint.focus()}),hint)
       const footer = $('div', 'pet-draw-row pet-draw-footer')
       const clear = button('清空', () => {
         if (active != null) return
-        undoDraft = draft
+        undoDraft = draft;redoStrokes=[]
         draft = {...draft,strokes:[]}
         saveDraft()
         totalPoints = 0
@@ -330,24 +454,31 @@
         if (active != null) return
         const pixels = ctx.getImageData(0, 0, WIDTH, HEIGHT).data
         if (!pixels.some((v, i) => i % 4 === 3 && v > 0)) { note('画板还是空的。', true); return }
-        const request = { ...scope, termId: draft.termId, strokes: draft.strokes }
+        const request = { ...scope, termId: draft.termId, strokes: draft.strokes,
+          ...(draft.termId==='custom'?{customTerm:draft.customTerm?.trim()}:{}),...(draft.hint?.trim()?{hint:draft.hint.trim()}:{}) }
         transact(() => api('draw/start', request), data => {
           applyGame(data)
           writing = false
           draft = blank()
-          undoDraft = null
+          undoDraft = null;redoStrokes=[]
           saveDraft()
           render()
           note('已发送，等对方来猜。')
         }, true)
       }, 'primary')
       send.classList.add('pet-draw-fill')
-      footer.append(clear, send)
+      const preview=button('预览',()=>{
+        const next=canvas.classList.toggle('preview-only')
+        preview.textContent=next?'继续编辑':'预览'
+        toolState()
+      })
+      footer.append(clear,preview,send)
       body.append(footer)
       function update() {
         clear.disabled = !draft.strokes.length
         undo.disabled = clear.disabled && !undoDraft
-        send.disabled = !draft.strokes.some(s => !s.erase)
+        redo.disabled=!redoStrokes.length
+        send.disabled = !draft.strokes.some(s => !s.erase) || draft.termId==='custom'&&!draft.customTerm?.trim()
       }
       function point(e) {
         const r = canvas.getBoundingClientRect()
@@ -356,10 +487,11 @@
       }
       function limitNote() { note('画到上限了，可以先撤销一笔或发送。') }
       canvas.onpointerdown = e => {
-        if (e.button !== 0 || pending || active != null) return
+        if (e.button !== 0 || pending || active != null||canvas.classList.contains('preview-only')) return
         if (draft.strokes.length >= MAX_STROKES || totalPoints >= MAX_POINTS) { limitNote(); return }
         note('')
         if (erase && !draft.strokes.length) return
+        redoStrokes=[]
         active = e.pointerId
         try { canvas.setPointerCapture(e.pointerId) } catch {}
         const s = { color: brush, width: erase ? 24 : width, erase, points: [point(e)] }
@@ -398,10 +530,11 @@
       const round = game
       const mine = byMe(round)
       const ended = round.status === 'revealed'
-      if (round.status === 'cancelled' || round.status === 'expired') {
-        const { header, body } = base(round.status === 'cancelled' ? '邀请已取消' : '邀请已超时')
+      if (['cancelled','expired','lobby'].includes(round.status)) {
+        const { header, body } = base(round.competition?'群赛':round.status==='cancelled'?'邀请已取消':'邀请已超时')
         header.append(button('刷新', () => load()))
-        body.append(button('再发一张画', loadingTerms, 'primary'))
+        displaySeries(body,round,true)
+        if(!round.competition||round.competition.phase==='finished')body.append(button('再发一张画',loadingTerms,'primary'))
         return
       }
       const { header, body } = base(ended ? '答案揭晓' : mine ? (scope.groupId ? '等大家来猜' : '等' + label + '来猜') : (standalone ? label + ' · 猜画' : '收到一张画'),
@@ -415,6 +548,7 @@
       }
       if (round.invite) status.append($('span','pet-draw-badge pet-draw-invite-clock'))
       body.append(status)
+      if(round.hint)body.append($('p','pet-draw-muted','提示：'+round.hint))
       if (mine && round.progress) body.append($('p','pet-draw-result',round.progress))
       if (ended && !scope.groupId && round.guesses) {
         const correct = round.guesses.some(g => g.correct)
@@ -460,11 +594,15 @@
       if (ended && scope.groupId && round.standings?.length) {
         const board = $('section','pet-draw-history')
         board.append($('strong','pet-draw-term','群积分榜'),$('p','pet-draw-muted','按猜中顺序，第一名 3 分，第二名 2 分，其余猜中者 1 分。'))
+        const leader=round.guesses?.find(g=>g.correct)
+        if(leader)body.prepend($('p','pet-draw-result',(leader.userId===owner?'你':leader.nickname||'群友')+'最先猜对 · '+(round.correctCount||0)+' / '+(round.eligibleCount||0)+' 人猜中'))
         const scores = $('ol','pet-draw-guesses')
-        round.standings.forEach((score,i) => {
+        round.standings.forEach((score) => {
           const name = score.userId === owner ? '我' : score.nickname || '群友'
+          const rank=round.standings.findIndex(s=>s.points===score.points)+1
+          const tie=round.standings.filter(s=>s.points===score.points).length>1
           const line = $('li')
-          line.append($('span','',(i+1) + '. ' + name),$('strong','', score.points + ' 分' + (score.earned ? '（+' + score.earned + '）' : '')))
+          line.append($('span','',rank + '. ' + name + (tie?'（并列）':'')),$('strong','', score.points + ' 分' + (score.earned ? '（+' + score.earned + '）' : '')))
           scores.append(line)
         })
         board.append(scores)
@@ -495,12 +633,16 @@
         if (round.myResult === 'wrong' && attempts === 0) {
           body.append($('p', 'pet-draw-muted', '三次机会已用完，本局未猜中。'))
         }
-        if (standalone) {
-          const next = scope.groupId ? round.guesses?.find(g => g.correct)?.userId : mine ? null : owner
-          const myTurn = next === owner || (scope.groupId && !next && !mine)
-          body.append($('p','pet-draw-muted',myTurn ? '换你出题，画好后再发送。' : '可以等对方出题，也可以继续画。'))
-          body.append(button(myTurn ? '换我画' : '再画一张',loadingTerms,'primary'))
-        } else body.append(button(scope.groupId ? '画下一题' : '画一张回去', loadingTerms, 'primary'))
+        if(!scope.groupId){
+          const n=round.nextTurn
+          const action=decision=>transact(()=>api('draw/next-turn',{...scope,gameId:round.id,version:round.version,decision,offerId:n?.id}),data=>{applyGame(data);render()},true)
+          if(!n&&!mine)body.append(button('换我画',()=>action('request'),'primary'))
+          else if(!n)body.append($('p','pet-draw-muted','等对方发起换画邀请。'))
+          else if(n.state==='accepted'&&n.mine)body.append(button('开始出题',loadingTerms,'primary'))
+          else if(n.state==='accepted')body.append($('p','pet-draw-muted','已同意换画，等对方出题。'))
+          else if(n.mine)body.append($('p','pet-draw-muted','等对方同意后再画。'),button('撤回邀请',()=>action('cancel')))
+          else body.append($('p','pet-draw-muted','对方想接力出题。'),button('拒绝',()=>action('reject')),button('同意换画',()=>action('accept'),'primary'))
+        }else if(!round.competition||round.competition.phase==='finished') body.append(button('画下一题',loadingTerms,'primary'))
       } else if (mine) {
         if (round.invite?.canCancel) {
           const cancel = button('取消邀请', () => {
@@ -545,6 +687,7 @@
         body.append(form)
       }
       if (!ended && !mine && round.canReveal) body.append(endRoundButton(round, '结束本局'))
+      displaySeries(body,round,ended)
     }
     function endRoundButton(round, label) {
       return button(label, e => {
@@ -570,8 +713,12 @@
     }
     async function sync(force = false) {
       if (!alive()) return cleanup()
+      if (document.hidden || document.visibilityState !== 'visible') return
       updateClock()
-      if (writing || (!force && game?.status !== 'active') || pending || syncing || document.visibilityState !== 'visible') return
+      if (writing) return
+      if (pending || syncing) {if(force)refreshQueued=true;return}
+      if (!force && game?.status !== 'active' && !(game?.status==='revealed'&&!scope.groupId) && !scope.groupId) return
+      refreshQueued=false
       const now = performance.now()
       if (!force && now-lastSync < (standalone ? 4000 : 10000)) return
       lastSync = now
@@ -582,8 +729,8 @@
         if (!alive() || pending || game !== before) return
         const oldInput = wrapper.querySelector('.pet-draw-footer input')
         const focused = oldInput && document.activeElement === oldInput
-        applyGame(data)
-        if (before?.version !== game?.version || before?.status !== game?.status || before?.id !== game?.id) {
+        if(!applyGame(data))return
+        if (before?.version !== game?.version || before?.status !== game?.status || before?.id !== game?.id || before?.nextTurn?.id!==game?.nextTurn?.id || before?.competition?.drawer!==game?.competition?.drawer || before?.competition?.readyCount!==game?.competition?.readyCount) {
           render()
           const next = wrapper.querySelector('.pet-draw-footer input')
           if (oldInput && next && before.id === game?.id) {
@@ -592,9 +739,12 @@
           }
         }
       } catch { /* Countdown is local; the next read can recover. */ }
-      finally { syncing = false }
+      finally { syncing = false;drainRefresh() }
     }
+    function drainRefresh(){if(refreshQueued&&!syncing&&!pending&&!writing&&alive()&&!document.hidden)void sync(true)}
+    function resume(){if(!document.hidden&&alive())void sync(true)}
     const inviteTimer = setInterval(sync,1000)
+    document.addEventListener("visibilitychange",resume)
     onNotice?.(notice => {
       if (notice.gameId !== game?.id || notice.version > game?.version) void sync(true)
     })
@@ -602,5 +752,5 @@
     return cleanup
   }
 
-  window.PetDrawGame = { mount }
+  window.PetDrawGame = { mount, recordPromptBatch, repeatStats, paintPreview: (canvas,strokes)=>{const ctx=canvas.getContext('2d');if(ctx)paint(ctx,strokes)} }
 })()

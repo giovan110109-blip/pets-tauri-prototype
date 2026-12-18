@@ -15,21 +15,44 @@ fn valid_target(key:&str,id:&str)->bool{
     match key {"peerId"=>asset_id(id),"groupId"=>chat::group_id(id).is_some()||asset_id(id),_=>false}
 }
 fn route(input:&str,body:Option<&Value>)->Option<(Method,String)>{
-    if input.len()>144 || input.chars().any(|c|c.is_control()||c.is_whitespace()) {return None;}
+    let max_len=if input.starts_with("draw/records?"){320}else{144};
+    if input.len()>max_len || input.chars().any(|c|c.is_control()||c.is_whitespace()) {return None;}
     let (name,query)=input.split_once('?').map_or((input,None),|(name,query)|(name,Some(query)));
     match (name,query,body){
-        ("draw/terms",None,None)=>Some((Method::GET,format!("{ROOT}/{name}"))),
-        ("gomoku"|"draw",Some(query),None)=>{
+        ("draw/records",query,None)=>{
+            let Some(q)=query else{return Some((Method::GET,format!("{ROOT}/{name}")))};
+            if q.is_empty()||q.contains('#'){return None;}
+            let parsed=Url::parse(&format!("http://localhost{ROOT}/{name}?{q}")).ok()?;
+            let mut allowed=std::collections::BTreeSet::new();
+            let mut encoded=Url::parse(&format!("http://localhost{ROOT}/{name}")).ok()?;
+            for (k,v) in parsed.query_pairs(){
+                if !allowed.insert(k.to_string()){return None;}
+                let valid=match k.as_ref(){
+                    "kind"=>matches!(v.as_ref(),"gomoku"|"draw"),
+                    "peerId"|"groupId"=>valid_target(&k,&v),
+                    "from"|"to"=>!v.is_empty()&&v.len()<=13&&v.bytes().all(|x|x.is_ascii_digit()),
+                    "cursor"=>v.len()<=64&&v.split_once('~').is_some_and(|(ms,t)| !ms.is_empty()&&ms.len()<=13&&ms.bytes().all(|x|x.is_ascii_digit())&&t.split_once(':').is_some_and(|(kind,id)|matches!(kind,"draw"|"gomoku")&&game_id(id))),
+                    _=>false};
+                if !valid{return None;} encoded.query_pairs_mut().append_pair(&k,&v);
+            }
+            if (allowed.contains("peerId")&&allowed.contains("groupId"))||allowed.contains("from")!=allowed.contains("to"){return None;}
+            Some((Method::GET,format!("{}?{}",encoded.path(),encoded.query()?)))
+        },
+        ("draw/terms"|"draw/overview"|"gomoku/overview",None,None)=>Some((Method::GET,format!("{ROOT}/{name}"))),
+        ("gomoku"|"draw"|"gomoku/history"|"draw/history",Some(query),None)=>{
             if query.contains('#'){return None;}
             let parsed=Url::parse(&format!("http://localhost{ROOT}/{name}?{query}")).ok()?;
             let mut parts=parsed.query_pairs();
             let (k,id)=parts.next()?;
-            if parts.next().is_some()||!valid_target(&k,&id)||name=="gomoku"&&k!="peerId"{return None;}
+            let extra=parts.next();
+            if parts.next().is_some()||!valid_target(&k,&id)||name.starts_with("gomoku")&&k!="peerId"{return None;}
+            if extra.as_ref().is_some_and(|(k,v)|!name.ends_with("/history")||k!="gameId"||!game_id(v)){return None;}
             let mut encoded=Url::parse(&format!("http://localhost{ROOT}/{name}")).ok()?;
             encoded.query_pairs_mut().append_pair(&k,&id);
+            if let Some((k,v))=extra{encoded.query_pairs_mut().append_pair(&k,&v);}
             Some((Method::GET,format!("{}?{}",encoded.path(),encoded.query()?)))
         },
-        ("gomoku/start"|"gomoku/move"|"gomoku/cancel"|"gomoku/decline"|"gomoku/resign"|"draw/cancel"|"draw/start"|"draw/guess"|"draw/reveal",None,Some(body))=>{
+        ("gomoku/start"|"gomoku/move"|"gomoku/cancel"|"gomoku/decline"|"gomoku/resign"|"gomoku/offer"|"draw/cancel"|"draw/start"|"draw/guess"|"draw/reveal"|"draw/next-turn"|"draw/competition",None,Some(body))=>{
             let fields=body.as_object()?;
             let mut targets=["peerId","groupId"].into_iter().filter_map(|k|fields.get(k).map(|v|(k,v)));
             let (key,id)=targets.next()?;
@@ -127,6 +150,14 @@ mod tests{
         assert!(route(&format!("draw?groupId=pet-group:{id}"),None).is_some());
         assert!(route(&format!("gomoku?peerId={id}"),None).is_some());
         assert!(route("draw/terms",None).is_some());
+        for path in ["draw/records","draw/records?kind=draw&from=1000&to=2000","draw/records?cursor=123~draw:0123456789abcdef01234567"]{assert!(route(path,None).is_some());}
+        for path in ["draw/records?owner=other","draw/records?kind=draw&kind=gomoku","draw/records?from=100","draw/records?cursor=bad"]{assert!(route(path,None).is_none());}
+        for path in ["draw/overview","gomoku/overview"]{assert!(route(path,None).is_some());}
+        assert!(route(&format!("draw/history?groupId=pet-group:{id}&gameId={id}"),None).is_some());
+        assert!(route(&format!("gomoku/history?peerId={id}&gameId={id}"),None).is_some());
+        assert!(route(&format!("gomoku?peerId={id}&gameId={id}"),None).is_none());
+        assert!(route(&format!("draw/history?peerId={id}&gameId=123"),None).is_none());
+        assert!(route("draw/competition",Some(&json!({"groupId":id,"command":"ready"}))).is_some());
         assert!(route("gomoku/cancel",Some(&json!({"peerId":id}))).is_some());
         assert!(route("draw/cancel",Some(&json!({"groupId":id}))).is_some());
         assert!(route("gomoku/cancel",Some(&json!({"groupId":id}))).is_none());

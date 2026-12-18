@@ -62,3 +62,9 @@
 .pet-draw-category { width: auto; margin-left: auto; max-width: 128px; }
 .pet-draw .pet-draw-button[aria-pressed="true"]:disabled { opacity: 1; border-color: var(--pet-accent); }
 .pet-draw-result { padding: 8px; color: var(--pet-accent); background: var(--pet-accent-soft); border-radius: 9px; }
+
+.pet-draw-custom,.pet-draw-hint{width:100%}.pet-draw-board:has(.preview-only){pointer-events:none}
+
+.pet-draw-series{display:grid;gap:8px;padding:12px;background:var(--pet-canvas);border-radius:12px}
+.pet-draw-series .pet-draw-row{justify-content:flex-end}.pet-draw-series-list{display:grid;gap:5px}
+.pet-draw-series-list summary{cursor:pointer;color:var(--pet-accent);font-weight:600}

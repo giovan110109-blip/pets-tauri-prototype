@@ -7,11 +7,11 @@ use tauri::{AppHandle,Manager,WebviewWindow};
 
 #[derive(Clone,Copy,Debug,Deserialize,Serialize,PartialEq,Eq,PartialOrd,Ord)]
 #[serde(rename_all="lowercase")]
-pub enum Event { Text, Knock, Heart, Interaction }
+pub enum Event { Text, Knock, Heart, Interaction, Click }
 
 impl Event {
     fn default_motion(self)->&'static str {
-        match self { Self::Text|Self::Knock=>"lookAround", Self::Heart=>"shy", Self::Interaction=>"wave" }
+        match self { Self::Text|Self::Knock|Self::Click=>"lookAround", Self::Heart=>"shy", Self::Interaction=>"wave" }
     }
 }
 
@@ -115,8 +115,9 @@ pub fn incoming_action_settings(window:WebviewWindow,role_id:String)->Result<Cho
     window.state::<Preferences>().read(&owner,&role_id)
 }
 #[tauri::command]
-pub async fn save_incoming_action(window:WebviewWindow,role_id:String,event:Event,choice:Option<Choice>)->Result<Choices,String> {
+pub async fn save_incoming_action(window:WebviewWindow,role_id:String,event:Event,choice:Option<Choice>,expected_owner:Option<String>)->Result<Choices,String> {
     let auth=action_assets::target(&window,&role_id)?;
+    if expected_owner.is_some_and(|id|id!=auth.0){return Err("账号已切换。".into());}
     let (app,owner,role)=(window.app_handle().clone(),auth.0.clone(),role_id.clone());
     tauri::async_runtime::spawn_blocking(move||{
         if let Some(choice)=choice.as_ref(){resolve(&app,&owner,&role,choice)?;}
@@ -170,6 +171,7 @@ mod tests {
         store.save(a,"jingjing",Event::Knock,Some(wave.clone())).unwrap();
         store.save(a,"jingjing",Event::Heart,Some(shy.clone())).unwrap();
         store.save(a,"jingjing",Event::Interaction,Some(wave.clone())).unwrap();
+        store.save(a,"jingjing",Event::Click,Some(local.clone())).unwrap();
         assert!(store.read(b,"jingjing").unwrap().is_empty());
         assert!(store.read(a,"xingjiuqi").unwrap().is_empty());
         let reopened=Preferences::new(Some(root.path().join("receiving")));
@@ -179,6 +181,7 @@ mod tests {
         assert_eq!(after[&Event::Heart],shy);
         assert_eq!(after[&Event::Interaction],wave);
         assert_eq!(after[&Event::Text],local);
+        assert_eq!(after[&Event::Click],local);
         assert!(reopened.save(a,"jingjing",Event::Text,Some(Choice::Local("../other".into()))).is_err());
         assert_eq!(Event::Knock.default_motion(),"lookAround");
         assert_eq!(Event::Heart.default_motion(),"shy");

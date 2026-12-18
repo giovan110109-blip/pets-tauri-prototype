@@ -519,3 +519,7 @@ canvas:active {
   box-shadow: 0 2px 6px #3529231a; border-radius: 12px; font: 650 11px system-ui; cursor: pointer;
 }
 #pet-games:hover { background: #f9e7dc; }
+
+#pet-desk-pending {position:absolute;z-index:6;top:9px;right:8px;padding:5px 8px;border:1px solid #e4a884;color:#793220;background:#fff0e2;border-radius:99px;font:600 10px system-ui;cursor:pointer}
+#pet-desk-pending[hidden]{display:none}
+#pet-football-reply.ask-return::after{content:'回踢？';position:absolute;inset:0;display:grid;place-items:center;color:white;background:#28392fe3;border-radius:50%;font:bold 10px system-ui}

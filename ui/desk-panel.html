@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>醒酒器 · 桌面快捷</title>
+  <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="desk-panel.css">
+  <script src="desk-panel.js" defer></script>
+</head>
+<body class="pet-ui">
+  <header class="desk-header pet-titlebar" data-window-titlebar>
+    <img class="pet-titlebar-icon" src="../assets/icon.png" alt=""><h1 id="desk-page-title" class="pet-window-title">快捷面板</h1>
+    <nav aria-label="面板页面">
+      <button type="button" data-page="quick" aria-label="返回快捷面板" hidden>返回</button>
+      <button type="button" data-page="center" aria-label="返回通知中心" hidden>返回</button>
+      <button type="button" data-page="prefs" hidden>通知设置</button>
+    </nav><button id="desk-close" type="button" data-pet-close aria-label="关闭窗口">×</button>
+  </header>
+  <div id="desk-feedback" class="feedback" hidden><span id="desk-note" role="status"></span><button id="desk-retry" type="button" hidden>重试</button></div>
+  <main id="desk-main" aria-label="桌宠快捷面板"></main><span id="desk-unread" class="counter" aria-live="polite" hidden></span>
+  <footer id="desk-shortcuts"><h2>常用功能</h2><div class="desk-footer" aria-label="常用入口">
+    <button type="button" data-quick="chat"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v12H9l-5 4v-4H3z M7 9h10 M7 12h7"/></svg></span>聊天</button>
+    <button type="button" data-quick="games"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 7h9c2 0 3 1 3.7 3.5l1.4 5c.7 2.5-1.8 4.3-3.6 2.6l-2.5-2.5h-7l-2.5 2.5c-1.8 1.7-4.3-.1-3.6-2.6l1.4-5C4.5 8 5.5 7 7.5 7z M6 11.5h5 M8.5 9v5 M15.5 10.5h.1 M18 13h.1"/></svg></span>游戏</button>
+    <button type="button" data-quick="actions"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 2.7 6.8 7.1.4-5.5 4.8 1.7 7-6-3.8L6 21l1.7-7-5.5-4.8 7.1-.4z"/></svg></span>动作</button>
+    <button type="button" data-quick="timers"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17h14l-2-4V9a5 5 0 0 0-10 0v4z M10 20a2 2 0 0 0 4 0"/></svg></span>提醒</button>
+    <button type="button" data-page="prefs"><span aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 13V8 M9 2h6 M17.5 5.5 19 4"/></svg></span>专注</button>
+  </div></footer>
+</body></html>

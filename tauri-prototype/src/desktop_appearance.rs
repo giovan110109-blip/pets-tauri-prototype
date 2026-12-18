@@ -13,13 +13,15 @@ const CHAT_MAX: (f64, f64) = (980.0, 1000.0);
 struct Preferences {
     controls_visible: bool,
     cross_app_keycaps: bool,
+    music_reaction:bool,
+    prefer_economy:bool,
     pet_scale: f64,
     chat_size: (f64, f64),
     popup_sizes: BTreeMap<String,(f64,f64)>,
 }
 
 impl Default for Preferences {
-    fn default() -> Self { Self { controls_visible: true, cross_app_keycaps: true, pet_scale: 1.0, chat_size: CHAT_DEFAULT, popup_sizes: BTreeMap::new() } }
+    fn default() -> Self { Self { controls_visible: true, cross_app_keycaps: true, music_reaction:true, prefer_economy:false, pet_scale: 1.0, chat_size: CHAT_DEFAULT, popup_sizes: BTreeMap::new() } }
 }
 
 pub struct Appearance { file: Option<PathBuf>, value: Mutex<Preferences> }
@@ -33,6 +35,17 @@ fn load(path: &Path) -> Option<Preferences> {
     Some(prefs)
 }
 
+#[cfg(test)]
+mod settings_hub_pref_tests {
+    use super::*;
+    #[test] fn choices_are_independent_and_survive_reopen(){
+        let tmp=tempfile::tempdir().unwrap();let file=tmp.path().join("prefs.json");
+        let pref=Appearance::new(Some(file.clone())); assert!(pref.music_reaction()); assert!(!pref.prefer_economy());
+        pref.set_music_reaction(false).unwrap();pref.set_economy(true).unwrap();
+        let loaded=Appearance::new(Some(file));assert!(!loaded.music_reaction());assert!(loaded.prefer_economy());
+        #[cfg(any(target_os="macos",target_os="windows"))] assert!(loaded.cross_app_keycaps());
+    }
+}
 fn save(path: &Path, value: &Preferences) -> std::io::Result<()> {
     let parent = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(parent)?;
@@ -50,6 +63,7 @@ fn popup_min(label: &str) -> Option<(f64,f64)> {
         "account" => (320.,280.),
         "profile" | "roles" | "timers" => (320.,360.),
         "actions" => (350.,390.),
+        "settings-hub" => (320.,360.),
         "mcp-settings" | "update-prompt" => (320.,260.),
         "mcp-confirm" => (280.,210.),
         "bubble" => (250.,100.),
@@ -72,6 +86,10 @@ impl Appearance {
         *value = next;
         Ok(())
     }
+    pub(crate) fn music_reaction(&self)->bool{self.value.lock().map(|p|p.music_reaction).unwrap_or(false)}
+    pub(crate) fn prefer_economy(&self)->bool{self.value.lock().map(|p|p.prefer_economy).unwrap_or(false)}
+    pub(crate) fn set_music_reaction(&self,on:bool)->Result<(),String>{self.set(|p|p.music_reaction=on)}
+    pub(crate) fn set_economy(&self,on:bool)->Result<(),String>{self.set(|p|p.prefer_economy=on)}
     pub fn controls_visible(&self) -> bool { self.value.lock().map(|p|p.controls_visible).unwrap_or(true) }
     pub fn toggle_controls(&self, window: &WebviewWindow) -> Result<(), String> {
         self.set(|p|p.controls_visible = !p.controls_visible)?;

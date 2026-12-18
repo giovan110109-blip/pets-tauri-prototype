@@ -130,6 +130,7 @@ pub fn start(pet: WebviewWindow) {
         let mut tick = tokio::time::interval(Duration::from_secs(3));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut previous = (Vec::new(), None);
+        let mut battery_low = false;
         let mut applied = 0;
         let mut checked = Instant::now();
         let mut last = SystemTime::now();
@@ -142,17 +143,19 @@ pub fn start(pet: WebviewWindow) {
             last = now;
             let desktop = pet.state::<Desktop>();
             let power = platform::battery();
+            battery_low = low_battery(power.0,power.1,battery_low);
             let (new, old) = {
                 let mut state = desktop.0.lock().unwrap();
                 let old = *state;
                 let new = State {
                     asleep: platform::asleep(),
-                    low_power: low_battery(power.0, power.1, old.low_power),
+                    low_power: pet.state::<crate::desktop_appearance::Appearance>().prefer_economy() || battery_low,
                 };
                 *state = new;
                 (new, old)
             };
             if new != old {
+                if new.asleep && !old.asleep{crate::visitor::recover(pet.app_handle());}
                 #[cfg(any(target_os = "macos", target_os = "windows"))]
                 crate::typing_activity::awake(!new.asleep);
                 #[cfg(target_os = "macos")]
@@ -225,6 +228,8 @@ mod platform {
             user: *mut c_void,
         ) -> i32;
         fn CGDisplayIsAsleep(display: u32) -> u32;
+        fn CGSessionCopyCurrentDictionary() -> Ref;
+        static kCGSessionOnConsoleKey: Ref;
     }
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
@@ -240,6 +245,8 @@ mod platform {
         fn CFStringCreateWithCString(allocator: Ref, text: *const c_char, encoding: u32) -> Ref;
         fn CFDictionaryGetValue(dict: Ref, key: Ref) -> Ref;
         fn CFEqual(a: Ref, b: Ref) -> u8;
+        fn CFBooleanGetTypeID() -> usize;
+        fn CFBooleanGetValue(value: Ref) -> u8;
         fn CFNumberGetTypeID() -> usize;
         fn CFGetTypeID(value: Ref) -> usize;
         fn CFNumberGetValue(value: Ref, kind: isize, out: *mut c_void) -> u8;
@@ -291,8 +298,18 @@ mod platform {
             CGDisplayRegisterReconfigurationCallback(display_event, std::ptr::null_mut());
         }
     }
+    fn boolean(value:Ref)->Option<bool>{
+        if value.is_null(){return None;}
+        unsafe{(CFGetTypeID(value)==CFBooleanGetTypeID()).then(||CFBooleanGetValue(value)!=0)}
+    }
     pub fn asleep() -> bool {
-        unsafe { CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
+        if unsafe{CGDisplayIsAsleep(CGMainDisplayID())!=0}{return true;}
+        let session=Owned(unsafe{CGSessionCopyCurrentDictionary()});
+        if session.0.is_null(){return false;}
+        // Only inspect booleans; no user name, screen content, or permissions.
+        // The optional lock flag can be absent on some OS versions.
+        boolean(get(session.0,c"CGSSessionScreenIsLocked"))==Some(true)||
+            boolean(unsafe{CFDictionaryGetValue(session.0,kCGSessionOnConsoleKey)})==Some(false)
     }
     pub fn battery() -> (Option<u8>, bool) {
         let info = Owned(unsafe { IOPSCopyPowerSourcesInfo() });
@@ -333,6 +350,8 @@ mod platform {
     type Handle = *mut c_void;
     static SUSPENDED: AtomicBool = AtomicBool::new(false);
     static DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+    static SESSION_LOCKED:AtomicBool=AtomicBool::new(false);
+    static SESSION_REGISTERED:AtomicBool=AtomicBool::new(false);
     static NOTIFICATION: AtomicUsize = AtomicUsize::new(0);
     // GUID_SESSION_DISPLAY_STATUS, in native little-endian GUID layout.
     #[repr(align(4))]
@@ -359,6 +378,11 @@ mod platform {
     extern "system" {
         fn RegisterPowerSettingNotification(window: Handle, guid: *const u8, flags: u32) -> Handle;
         fn UnregisterPowerSettingNotification(handle: Handle) -> i32;
+    }
+    #[link(name="wtsapi32")]
+    extern "system" {
+        fn WTSRegisterSessionNotification(window:Handle,flags:u32)->i32;
+        fn WTSUnRegisterSessionNotification(window:Handle)->i32;
     }
     #[link(name = "comctl32")]
     extern "system" {
@@ -395,12 +419,17 @@ mod platform {
                 }
                 _ => {}
             }
+        } else if msg==0x02B1 {
+            // WM_WTSSESSION_CHANGE: this window subscribes only to its own session.
+            match wp{7=>SESSION_LOCKED.store(true,Relaxed),8=>SESSION_LOCKED.store(false,Relaxed),_=>{}}
         } else if msg == 0x0082 {
             // WM_NCDESTROY
             let handle = NOTIFICATION.swap(0, Relaxed) as Handle;
             if !handle.is_null() {
                 UnregisterPowerSettingNotification(handle);
             }
+            if SESSION_REGISTERED.swap(false,Relaxed){WTSUnRegisterSessionNotification(w);}
+            SESSION_LOCKED.store(false,Relaxed);
             RemoveWindowSubclass(w, callback, id);
         }
         DefSubclassProc(w, msg, wp, lp)
@@ -411,6 +440,7 @@ mod platform {
         };
         unsafe {
             if SetWindowSubclass(hwnd.0, callback, 571, 0) != 0 {
+                SESSION_REGISTERED.store(WTSRegisterSessionNotification(hwnd.0,0)!=0,Relaxed);
                 NOTIFICATION.store(
                     RegisterPowerSettingNotification(hwnd.0, DISPLAY.0.as_ptr(), 0) as usize,
                     Relaxed,
@@ -419,7 +449,7 @@ mod platform {
         }
     }
     pub fn asleep() -> bool {
-        SUSPENDED.load(Relaxed) || DISPLAY_OFF.load(Relaxed)
+        SUSPENDED.load(Relaxed) || DISPLAY_OFF.load(Relaxed) || SESSION_LOCKED.load(Relaxed)
     }
     pub fn battery() -> (Option<u8>, bool) {
         let mut p = std::mem::MaybeUninit::<Power>::uninit();

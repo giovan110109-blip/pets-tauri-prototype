@@ -13,7 +13,7 @@ function setup(has=true) {
   const log=[],notes={hidden:true},timers=new Map()
   let serial=0
   const ctx=vm.createContext({
-    MUSIC_RETURN_IDLE_MS:520, musicResumeTimer:undefined, musicNeedsIdle:false,
+    lowPower:false,document:{},MUSIC_RETURN_IDLE_MS:520, musicResumeTimer:undefined, musicNeedsIdle:false,
     clearTimeout:id=>timers.delete(id), setTimeout:(fn,ms)=>{timers.set(++serial,{fn,ms});return serial},
     MUSIC:'enjoyMusic', musicChoice:has?{builtIn:true,action:{id:'enjoyMusic'}}:undefined, musicChoiceRequest:0, musicRevision:0,isVisible:true,isMusicActive:false,pressedPointer:undefined,
     dragMotion:undefined,isTyping:false,isReminderMotion:false,currentMotion:'idle',
@@ -26,7 +26,7 @@ function setup(has=true) {
     if(name!==ctx.currentMotion||restart)log.push(['play',name])
     ctx.currentMotion=name; ctx.isReminderMotion=false; notes.hidden=name!=='enjoyMusic'
   }
-  vm.runInContext(part('function hasMusicMotion()', 'function legacyMotionSheet(')+part('window.pet.onMusicAudio?.(', 'window.pet.onVisibility('),ctx)
+  vm.runInContext(part('const RANK=', 'let isVisible =')+part('function hasMusicMotion()', 'function legacyMotionSheet(')+part('window.pet.onMusicAudio?.(', 'window.pet.onVisibility('),ctx)
   const runTimer=(ms)=>{const row=[...timers].find(([,value])=>value.ms===ms);assert.ok(row);timers.delete(row[0]);row[1].fn()}
   return {ctx,log,notes,timers,runTimer}
 }
@@ -209,6 +209,7 @@ function systemFixture() {
   const {ctx,log,timers}=setup()
   Object.assign(ctx,{
     windowVisible:true,systemAsleep:false,lowPower:false,
+    canvas:{},stopHeartRain:()=>{},localActionGeneration:0,frameTimer:undefined,randomMotionPending:undefined,pendingHeartSheet:undefined,lastReceivedHeartId:undefined,
     clearIncomingHeart:()=>{},clearIncomingText:()=>{},stopKnockEffect:()=>{},showMessageNotice:()=>{},
     localTypingTimer:undefined,desktopTyping:false,clearFootball:()=>{},typingBricks:{clear:()=>{ctx.clearedBricks=(ctx.clearedBricks??0)+1}},
     idleTimer:undefined,lastIdleMotion:undefined,

@@ -1,0 +1,619 @@
+use crate::{accounts::Accounts,chat,public_catalog::asset_id};
+use serde::{Deserialize,Serialize};
+use serde_json::{json,Value};
+use std::{collections::{BTreeMap,BTreeSet,VecDeque},io::Write,path::PathBuf,sync::Mutex};
+use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
+#[path="notification_policy.rs"] mod policy;
+use policy::Policy;
+pub(crate) use policy::{DesktopNotice,DesktopTypes};
+const MAX:usize=240;
+fn now()->i64{chrono::Utc::now().timestamp_millis()}
+fn stamp(v:&Value)->Option<i64>{chrono::DateTime::parse_from_rfc3339(v.as_str()?).ok().map(|t|t.timestamp_millis())}
+fn text(v:&Value,fallback:&str)->String{v.as_str().map(str::trim).filter(|s|!s.is_empty())
+    .unwrap_or(fallback).chars().filter(|c|!c.is_control()).take(60).collect()}
+fn peer(v:&Value)->String{text(v.get("nickname").filter(|n|n.as_str().is_some_and(|s|!s.is_empty())).unwrap_or(&v["username"]),"桌宠好友")}
+#[derive(Clone,Serialize,Deserialize)]
+#[serde(rename_all="camelCase")]
+struct Item{
+    key:String,category:String,title:String,detail:String,at:i64,read:bool,status:String,
+    #[serde(default,skip_serializing_if="Option::is_none")] expires:Option<i64>,
+    #[serde(default,skip_serializing_if="Value::is_null")] target:Value,
+}
+impl Item{
+    fn new(key:String,category:&str,title:String,detail:String,at:i64,target:Value)->Self{
+        Self{key,category:category.into(),title,detail,at,read:false,status:"notice".into(),expires:None,target}
+    }
+    fn pending(mut self,expires:Option<i64>)->Self{self.status="pending".into();self.expires=expires;self}
+    fn current(&self,t:i64)->bool{self.status=="pending"&&self.expires.is_none_or(|end|end>t)}
+}
+#[derive(Clone,Default,Serialize,Deserialize)]
+#[serde(default,rename_all="camelCase")]
+struct Saved{ items:VecDeque<Item>, game_muted:bool, quiet_until:i64, quiet_targets:BTreeSet<String>, quiet_friends:BTreeSet<String>, policy:Policy, suppressed:u32 }
+impl Saved{
+    fn record(&mut self,item:Item){self.record_with_popup(item,None);}
+    fn record_with_popup(&mut self,item:Item,popup:Option<bool>){
+        if self.items.iter().any(|x|x.key==item.key){return;}
+        let t=now();
+        if self.silent(t) && item.at>=t-120_000 && !item.key.starts_with("summary/") &&
+            !popup.unwrap_or(item.category=="reminders" && if item.key.starts_with("reminder/"){self.policy.local}else{self.policy.important}) {
+            self.suppressed=self.suppressed.saturating_add(1);
+        }
+        self.items.push_front(item);
+        if self.items.len()>MAX{
+            // Keep the single active/deferred update so repeat detections cannot re-notify it.
+            let idx=self.items.iter().rposition(|x|x.category!="updates"&&!x.current(now()))
+                .or_else(||self.items.iter().rposition(|x|x.category!="updates"));
+            if let Some(idx)=idx{self.items.remove(idx);}
+        }
+    }
+    fn prune_installed(&mut self,installed:&str) {
+        let Some(here)=crate::updates::version(installed)else{return;};
+        self.items.retain(|i|i.category!="updates" || i.key.strip_prefix("update/").and_then(crate::updates::version).is_some_and(|v|v>here));
+    }
+    fn release_checked(&mut self,installed:&str,available:Option<&str>,at:i64)->bool{
+        let Some(here)=crate::updates::version(installed)else{return false;};
+        let wanted=match available{
+            Some(v)=>match crate::updates::version(v){Some(n) if n>here=>Some(format!("update/{v}")),Some(_)=>None,None=>return false},
+            None=>None
+        };
+        let before=self.items.len();
+        self.items.retain(|i|i.category!="updates"||Some(&i.key)==wanted.as_ref());
+        let removed=self.items.len()!=before;
+        if let (Some(key),Some(v))=(wanted,available){
+            if self.items.iter().any(|i|i.key==key){return removed;}
+            self.record_with_popup(Item::new(key,"updates","桌宠有新版本".into(),format!("版本 {v}"),at,Value::Null).pending(None),Some(true));
+            return true;
+        }
+        removed
+    }
+    fn later_update(&mut self,key:&str)->bool{
+        let Some(i)=self.items.iter_mut().find(|i|i.key==key && i.category=="updates" && i.current(now()))else{return false;};
+        i.status="later".into();i.read=true;true
+    }
+    fn reconcile(&mut self,prefix:&str,incoming:Vec<Item>,t:i64){
+        let keys=incoming.iter().map(|item|item.key.clone()).collect::<BTreeSet<_>>();
+        for item in &mut self.items{
+            if item.key.starts_with(prefix)&&item.status=="pending"&&!keys.contains(&item.key){
+                item.status=if item.expires.is_some_and(|end|end<=t){"expired"}else{"handled"}.into();
+            }
+        }
+        for item in incoming{self.record(item);}
+    }
+    fn silent(&self,t:i64)->bool{self.quiet_until>t || self.policy.active(t,policy::scene())}
+    fn finish_summary(&mut self,t:i64)->Option<String>{
+        if self.suppressed==0 || self.silent(t){return None;}
+        let n=std::mem::take(&mut self.suppressed);
+        let msg=format!("静默期间有 {n} 条新通知，可在通知中心查看。");
+        self.record(Item::new(format!("summary/{t}"),"summary","免打扰已结束".into(),msg.clone(),t,Value::Null));
+        Some(msg)
+    }
+    fn counts(&self,t:i64)->(usize,usize){
+        (self.items.iter().filter(|x|!x.read).count(),self.items.iter().filter(|x|x.current(t)).count())
+    }
+}
+pub struct Center{
+    root:Option<PathBuf>,
+    memory:Mutex<BTreeMap<String,Saved>>,
+    respond:tokio::sync::Mutex<()>,
+    refresh:tokio::sync::Mutex<()>,
+    // Ephemeral navigation only: no private message text or session credentials on disk.
+    compose:Mutex<Option<(String,String,u64)>>,
+    compose_serial:std::sync::atomic::AtomicU64,
+}
+impl Center{
+    pub fn new(root:Option<PathBuf>)->Self{Self{root,memory:Mutex::default(),respond:tokio::sync::Mutex::new(()),refresh:tokio::sync::Mutex::new(()),compose:Mutex::default(),compose_serial:Default::default()}}
+    fn path(&self,owner:&str)->Option<PathBuf>{if !asset_id(owner){return None;}Some(self.root.as_ref()?.join(format!("{owner}.json")))}
+    fn change<T>(&self,owner:&str,save:bool,run:impl FnOnce(&mut Saved)->T)->Result<T,String>{
+        let mut memory=self.memory.lock().map_err(|_|"通知记录暂不可用")?;
+        let state=memory.entry(owner.into()).or_insert_with(||self.path(owner).and_then(|p|std::fs::read(p).ok())
+            .filter(|bytes|bytes.len()<=512_000).and_then(|bytes|serde_json::from_slice(&bytes).ok()).unwrap_or_default());
+        // Also enforce this offline at first read after an app upgrade.
+        state.prune_installed(env!("CARGO_PKG_VERSION"));
+        if !save{return Ok(run(state));}
+        let mut candidate=state.clone();
+        let result=run(&mut candidate);
+        let data=serde_json::to_vec(&candidate).map_err(|_|"无法保存通知")?;
+        if serde_json::to_vec(state).ok().as_ref()==Some(&data){return Ok(result);}
+        if let Some(path)=self.path(owner){
+            let dir=path.parent().ok_or("无效的通知目录")?;
+            let err=|_|"无法保存本机通知记录";
+            std::fs::create_dir_all(dir).map_err(err)?;
+            let mut f=tempfile::Builder::new().prefix(".desk-notice-").tempfile_in(dir).map_err(err)?;
+            f.write_all(&data).map_err(err)?;
+            f.as_file().sync_all().map_err(err)?;
+            f.persist(path).map_err(|_|"无法替换本机通知记录")?;
+        }
+        *state=candidate;
+        Ok(result)
+    }
+}
+fn current(app:&AppHandle,owner:&str,token:&str)->bool{app.state::<Accounts>().role_token(owner).as_deref()==Some(token)}
+fn auth(app:&AppHandle)->Option<(String,String)>{
+    let accounts=app.state::<Accounts>();let (owner,_)=accounts.role_identity()?;let token=accounts.role_token(&owner)?;Some((owner,token))
+}
+pub(crate) fn available_update(app:&AppHandle,owner:&str)->Option<String>{
+    app.state::<Center>().change(owner,false,|s|s.items.iter().find(|i|i.category=="updates")
+        .and_then(|i|i.key.strip_prefix("update/")).map(str::to_owned)).ok().flatten()
+}
+pub(crate) fn release_checked(app:&AppHandle,owner:&str,token:&str,version:Option<&str>){
+    if !current(app,owner,token){return;}
+    if app.state::<Center>().change(owner,true,|s|s.release_checked(env!("CARGO_PKG_VERSION"),version,now())).unwrap_or(false){changed(app);}
+}
+pub fn changed(app:&AppHandle){
+    let (unread,pending)=auth(app).and_then(|(id,_)|app.state::<Center>().change(&id,false,|s|s.counts(now())).ok()).unwrap_or_default();
+    if let Some(w)=app.get_webview_window("pet"){let _=w.emit("prototype-desk-count",json!({"unread":unread,"pending":pending}));}
+    if let Some(w)=app.get_webview_window("desk-panel"){let _=w.emit("desk-center-changed",());}
+}
+pub fn close(app:&AppHandle){
+    if let Ok(mut intent)=app.state::<Center>().compose.lock(){*intent=None;}
+    if let Some(w)=app.get_webview_window("desk-panel"){let _=w.destroy();}
+}
+// The current backend returns a BSON ObjectId but no createdAt for a friend request.
+pub(crate) fn invite_time(row:&Value,kind:&str)->Option<i64>{
+    stamp(&row["createdAt"]).or_else(||{
+        if kind!="friend"{return None;}
+        let id=row["id"].as_str().filter(|v|asset_id(v))?;
+        i64::from_str_radix(&id[..8],16).ok().map(|sec|sec*1000)
+    })
+}
+fn directory_item(row:&Value,key:&str,t:i64)->Option<Item>{
+    let id=row["id"].as_str().filter(|v|asset_id(v))?;
+    if row["status"]!="pending"{return None;}
+    Some(match key{
+        "friend" if row["direction"]=="incoming"=>Item::new(format!("friend/{id}"),"pending",peer(&row["peer"]),
+            "申请添加你为好友".into(),invite_time(row,key).unwrap_or(t),json!({"id":id})).pending(None),
+        "group"=>Item::new(format!("group/{id}"),"pending",text(&row["groupName"],"群聊邀请"),
+            format!("{} 邀请你加入",peer(&row["inviter"])),invite_time(row,key).unwrap_or(t),json!({"id":id})).pending(stamp(&row["expiresAt"])),
+        _=>return None,
+    })
+}
+pub fn directory(app:&AppHandle,owner:&str,token:&str,data:&Value){
+    if !current(app,owner,token){return;}
+    let t=now();
+    let _=app.state::<Center>().change(owner,true,|state|{
+        for (field,kind) in [("requests","friend"),("groupInvitations","group")]{
+            if let Some(rows)=data[field].as_array(){
+                state.reconcile(&format!("{kind}/"),rows.iter().filter_map(|r|directory_item(r,kind,t)).collect(),t);
+            }
+        }
+    });
+    changed(app);
+}
+pub fn handled(app:&AppHandle,owner:&str,token:&str,key:&str,decision:&str){
+    if !current(app,owner,token){return;}
+    let _=app.state::<Center>().change(owner,true,|s|if let Some(i)=s.items.iter_mut().find(|i|i.key==key){
+        i.status=match decision {"accept"=>"accepted","reject"=>"rejected",_=>"handled"}.into();i.read=true;
+    });
+    crate::bubble::remove_invite(app,token,key);
+    app.state::<crate::chat_sync::Snapshot>().invalidate_directory(token,key);
+    changed(app);
+}
+pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value]){
+    if !current(app,owner,token){return;}
+    let t=now();
+    let _=app.state::<Center>().change(owner,true,|state|{
+        if let Some(ids)=data["incomingRequests"].as_array(){
+            for item in &mut state.items{
+                if item.key.starts_with("friend/")&&item.status=="pending"&&!ids.contains(&item.target["id"]){item.status="handled".into();}
+            }
+        }
+        if let Some(games)=data["gameNotices"].as_array(){
+            let notices=crate::games::clean(&Value::Array(games.clone()));
+            state.reconcile("game/",notices.into_iter().map(|n| {
+                let raw=games.iter().find(|row|row["gameId"]==n["gameId"]&&row["version"]==n["version"]);
+                let at=raw.and_then(|row|stamp(&row["updatedAt"])).unwrap_or(t);
+                let expires=raw.and_then(|row|stamp(&row["expiresAt"])).or_else(||{
+                    ((n["kind"]=="gomoku" && n["event"]=="invite") || (n["kind"]=="draw" && n["version"]==1))
+                        .then_some(at.saturating_add(5*60_000))
+                });
+                let game=if n["kind"]=="gomoku"{"五子棋"}else{"你画我猜"};
+                let label=if n["event"]=="invite"{"邀请你参加"}else if n["event"]=="guess"{"有画等你猜"}else{"轮到你了"};
+                Item::new(format!("game/{}/{}/{}",n["kind"].as_str().unwrap(),n["gameId"].as_str().unwrap(),n["version"]),
+                    "games",game.into(),label.into(),at,n).pending(expires)
+            }).collect(),t);
+        }
+        for row in rows.iter().filter(|row|row["sender"]=="admin"&&row["recalledAt"].is_null()){
+            let Some(id)=row["id"].as_str().filter(|id|asset_id(id)) else{continue;};
+            let Some(conv)=row["conversationId"].as_str().filter(|id|chat::conversation(id))else{continue;};
+            let profile=if chat::group_id(conv).is_some(){"群消息"}else{"好友"};
+            let (category,detail)=if row["gameResult"]==true{("games","对局已结算")}
+                else if row["gameNotice"]==true{("games","对局有新进展")}
+                else if row["kind"]=="reminder"{("reminders","发来提醒")}
+                else if !row["social"].is_null()||row["interaction"]=="football"{("interactions","发来互动")}
+                else{("messages","发来消息")};
+            let title=if row["gameResult"]==true{
+                let name=if row["gameKind"]=="gomoku"{"五子棋"}else{"你画我猜"};
+                match row["gameOutcome"].as_str(){
+                    Some("peer") if row["gameKind"]=="gomoku"=>format!("{name} · 你赢了"),
+                    Some("sender") if row["gameKind"]=="gomoku"=>format!("{name} · 对方赢了"),
+                    Some("tie")=>format!("{name} · 平局"),
+                    _=>format!("{name} · 结果"),
+                }
+            }else{text(&row["senderName"],profile)};
+            // General private/group message bodies are deliberately never stored here.
+            let detail=if row["gameResult"]==true{text(&row["text"],detail)}else{detail.into()};
+            state.record(Item::new(format!("message/{id}"),category,title,
+                detail,stamp(&row["createdAt"]).unwrap_or(t),json!({"mode":format!("message/{conv}/{id}"),"canReply":category=="messages"&&row["kind"]=="text"&&row["interaction"].is_null()&&(chat::group_id(conv).is_none()||row["mentionIds"].as_array().is_some_and(|a|a.iter().any(|v|v==owner)))})));
+        }
+    });
+    changed(app);
+}
+pub fn reminder(app:&AppHandle,owner:&str,id:&str,title:&str,popup:bool){
+    let _=app.state::<Center>().change(owner,true,|s|s.record_with_popup(Item::new(format!("reminder/{id}"),"reminders",
+        title.chars().take(60).collect(),if popup{"本机提醒"}else{"静默期间的本机提醒"}.into(),now(),Value::Null),Some(popup)));
+    changed(app);
+}
+pub fn pulse(app:&AppHandle,owner:&str,token:&str){
+    if !current(app,owner,token){return;}
+    let center=app.state::<Center>();let t=now();
+    let (sample,finish)=center.change(owner,false,|s|(s.policy.fullscreen||s.policy.presentation,s.suppressed>0&&!s.silent(t))).unwrap_or_default();
+    if sample{policy::poll(app);}
+    if finish {
+        if let Ok(Some(msg))=center.change(owner,true,|s|s.finish_summary(t)){
+            if current(app,owner,token){crate::bubble::summary(app,token,&msg);changed(app);}
+        }
+    }
+}
+pub(crate) fn desktop_types(app:&AppHandle)->DesktopTypes{
+    auth(app).and_then(|(owner,_)|app.state::<Center>().change(&owner,false,|s|s.policy.desktop).ok()).unwrap_or_default()
+}
+pub fn allow_important(app:&AppHandle)->bool{
+    auth(app).and_then(|(o,_)|app.state::<Center>().change(&o,false,|s|s.policy.important).ok()).unwrap_or(false)
+}
+pub(crate) fn local_quiet(app:&AppHandle,owner:&str,t:i64)->(bool,bool,bool){
+    app.state::<Center>().change(owner,false,|s|(s.quiet_until>t,s.policy.active(t,policy::scene()),s.policy.local)).unwrap_or((false,false,true))
+}
+pub fn allow_local(app:&AppHandle)->bool{
+    auth(app).and_then(|(o,_)|app.state::<Center>().change(&o,false,|s|!s.silent(now())||s.policy.local).ok()).unwrap_or(true)
+}
+pub fn game_setting(app:&AppHandle,owner:&str)->bool{
+    app.state::<Center>().change(owner,false,|s|s.game_muted).unwrap_or(false)
+}
+pub fn quiet_remaining(app:&AppHandle)->bool{
+    auth(app).and_then(|(owner,_)|app.state::<Center>().change(&owner,false,|s|s.silent(now())).ok()).unwrap_or(false)
+}
+pub fn suppress_quiet(app:&AppHandle,owner:&str)->bool{
+    app.state::<Center>().change(owner,false,|s|s.silent(now())).unwrap_or(false)
+}
+pub fn games_muted(app:&AppHandle)->bool{
+    auth(app).and_then(|(owner,_)|app.state::<Center>().change(&owner,false,|s|s.game_muted||s.silent(now())).ok()).unwrap_or(false)
+}
+pub(crate) fn friend_mute(app:&AppHandle,owner:&str,id:&str,value:Option<bool>)->Result<bool,String>{
+    if !asset_id(id){return Err("好友标识无效。".into());}
+    app.state::<Center>().change(owner,value.is_some(),|s|{
+        if let Some(muted)=value {
+            if muted&&s.quiet_friends.len()<240{s.quiet_friends.insert(id.into());}
+            if !muted{s.quiet_friends.remove(id);}
+        }
+        s.quiet_friends.contains(id)
+    })
+}
+pub fn friend_muted(app:&AppHandle,row:&Value)->bool{
+    if row["conversationId"].as_str().is_some_and(|id|chat::group_id(id).is_some()){return false;}
+    row["senderId"].as_str().zip(auth(app)).is_some_and(|(id,(owner,_))|
+        friend_mute(app,&owner,id,None).unwrap_or(false))
+}
+pub fn game_muted_for(app:&AppHandle,target:&Value)->bool{
+    auth(app).and_then(|(owner,_)|app.state::<Center>().change(&owner,false,|s|{
+        s.game_muted||s.silent(now())||
+            target["peerId"].as_str().is_some_and(|id|s.quiet_friends.contains(id)) ||
+            target["peerId"].as_str().or_else(||target["groupId"].as_str()).is_some_and(|id|s.quiet_targets.contains(id))
+    }).ok()).unwrap_or(false)
+}
+pub fn save_game_mute(app:&AppHandle,owner:&str,value:bool)->Result<(),String>{
+    app.state::<Center>().change(owner,true,|s|s.game_muted=value)?;changed(app);Ok(())
+}
+pub fn open(app:&AppHandle)->tauri::Result<()>{
+    if auth(app).is_none(){return crate::account_windows::open_account(app,None);}
+    if let Some(w)=app.get_webview_window("desk-panel"){return crate::placement::show(app,&w);}
+    let w=WebviewWindowBuilder::new(app,"desk-panel",WebviewUrl::App("ui/desk-panel.html".into()))
+        .title("醒酒器 · 桌面快捷").inner_size(398.,500.).min_inner_size(330.,400.).decorations(false).transparent(true).visible(false)
+        .on_navigation(|u|matches!((u.scheme(),u.host_str()),("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))
+            &&u.port().is_none()&&u.username().is_empty()&&u.password().is_none()&&u.path()=="/ui/desk-panel.html").build()?;
+    crate::placement::show(app,&w)
+}
+pub fn open_reply(app:&AppHandle,owner:&str,token:&str,id:&str)->bool{
+    if !current(app,owner,token){return false;}
+    let c=app.state::<Center>();let key=format!("message/{id}");
+    if !c.change(owner,false,|s|s.items.iter().any(|i|i.key==key&&i.target["canReply"]==true)).unwrap_or(false){return false;}
+    let serial=c.compose_serial.fetch_add(1,std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+    if let Ok(mut it)=c.compose.lock(){*it=Some((owner.into(),key,serial));}else{return false;}
+    if open(app).is_err(){if let Ok(mut it)=c.compose.lock(){if it.as_ref().is_some_and(|x|x.2==serial){*it=None;}}return false;}
+    changed(app);true
+}
+fn display(app:&AppHandle,owner:&str,token:&str)->Value{
+    let t=now();
+    let dir=app.state::<crate::chat_sync::Snapshot>().cached_directory(token).unwrap_or_default();
+    let data=app.state::<Center>().change(owner,false,|s|{
+        let (unread,pending)=s.counts(t);
+        let mut items=s.items.iter().cloned().collect::<Vec<_>>();
+        for i in &mut items{if i.status=="pending"&&i.expires.is_some_and(|v|v<=t){i.status="expired".into();}}
+        items.sort_by_key(|i|std::cmp::Reverse(i.at));
+        json!({"items":items,"unread":unread,"pending":pending,"gameMuted":s.game_muted,"quietUntil":s.quiet_until,"quietTargets":s.quiet_targets,"policy":s.policy,"supportsPresentation":cfg!(target_os="windows")})
+    }).unwrap_or_default();
+    let previews=dir["previews"].as_array();
+    let mut peers=dir["friendships"].as_array().into_iter().flatten().filter_map(|r| {
+        if r["canSend"]!=true{return None;}
+        let conv=r["conversationId"].as_str().filter(|id|chat::football_conversation(id))?;
+        let id=r["peer"]["id"].as_str().filter(|id|asset_id(id))?;
+        let latest=previews.into_iter().flatten().filter(|p|p["conversationId"]==conv).filter_map(|p|stamp(&p["createdAt"])).max().unwrap_or(0);
+        Some((latest,json!({"name":peer(&r["peer"]),"conversation":conv,"id":id,"avatar":r["peer"]["avatar"]})))
+    }).collect::<Vec<_>>();
+    peers.sort_by_key(|i|std::cmp::Reverse(i.0));
+    let compose=app.state::<Center>().compose.lock().ok().and_then(|it|it.as_ref().filter(|(o,_,_)|o==owner).map(|(_,k,n)|json!({"key":k,"serial":n})));
+    json!({"ok":true,"data":data,"compose":compose,"friends":peers.into_iter().take(12).map(|(_,p)|p).collect::<Vec<_>>(),
+        "targets":crate::game_room::targets(&dir)})
+}
+fn authorize_item(item:&Item)->bool{item.current(now())}
+fn fail(msg:&str)->Value{json!({"ok":false,"message":msg})}
+pub async fn respond(app:&AppHandle,owner:&str,token:&str,id:&str,decision:&str)->Value{
+    if !current(app,owner,token){return fail("账号已切换。");}
+    let state=app.state::<Center>();let accounts=app.state::<Accounts>();
+            let Ok(_guard)=state.respond.try_lock()else{return fail("正在处理上一条通知。");};
+            let item=state.change(owner,false,|s|s.items.iter().find(|i|i.key==id&&authorize_item(i)).cloned()).ok().flatten();
+            let Some(item)=item else{return fail("该通知已经处理或过期。");};
+            let decision=matches!(decision,"accept"|"reject").then_some(decision);
+            let Some(decision)=decision else{return fail("无效操作。");};
+            let op=if id.starts_with("friend/"){"friendRespond"}else if id.starts_with("group/"){"groupInviteRespond"}else{return fail("该事项需前往对应窗口操作。");};
+            let result=chat::wire(&accounts,token,owner,op,json!({"id":item.target["id"],"action":decision})).await;
+            if !current(app,owner,token){return fail("账号已切换。");}
+            if result["ok"]==true{handled(app,owner,token,id,decision);}
+            else if matches!(result["status"].as_u64(),Some(404|409|410)){handled(app,owner,token,id,"handled");}
+            else{return result;}
+            if let Some(chat)=app.get_webview_window("chat"){let _=chat.emit("prototype-chat-directory",());}
+    json!({"ok":true})
+}
+pub fn pending_invite_keys(app:&AppHandle,owner:&str)->BTreeSet<String>{
+    app.state::<Center>().change(owner,false,|s|s.items.iter().filter(|i|i.category=="pending"&&i.current(now())).map(|i|i.key.clone()).collect()).unwrap_or_default()
+}
+#[tauri::command]
+pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)->Value{
+    let app=window.app_handle();
+    if window.label()=="pet"&&action=="open"{return json!({"ok":open(app).is_ok()});}
+    if !matches!(window.label(),"desk-panel"|"pet"){return fail("请从桌宠操作。");}
+    if window.label()=="desk-panel" && action=="dismiss-window"{return json!({"ok":window.close().is_ok()});}
+    if window.label()=="desk-panel" && action=="drag-window"{return json!({"ok":window.start_dragging().is_ok()});}
+    let Some((owner,token))=auth(app)else{return fail("请先登录桌宠。");};
+    let state=app.state::<Center>();let accounts=app.state::<Accounts>();
+    if window.label()=="pet"{
+        return if action=="counts"{let (unread,pending)=state.change(&owner,false,|s|s.counts(now())).unwrap_or_default();
+            json!({"ok":true,"unread":unread,"pending":pending})}else{fail("请从桌面快捷面板操作。")};
+    }
+    let input=input.unwrap_or_default();
+    let id=input["key"].as_str().unwrap_or_default();
+    match action.as_str(){
+        "snapshot"=>return display(app,&owner,&token),
+        "compose-seen"=>{
+            if let Ok(mut it)=state.compose.lock(){if it.as_ref().is_some_and(|(o,_,n)|o==&owner&&Some(*n)==input["serial"].as_u64()){*it=None;}}
+            return json!({"ok":true});
+        }
+        "refresh"=>{
+            let Ok(_guard)=state.refresh.try_lock()else{return display(app,&owner,&token);};
+            let result=chat::wire(&accounts,&token,&owner,"directory",Value::Null).await;
+            if !current(app,&owner,&token){return fail("账号已切换。");}
+            if result["ok"]!=true{return fail("连接失败，已保留上次通知。");}
+            let snapshot=app.state::<crate::chat_sync::Snapshot>();
+            snapshot.remember_directory(&token,&result["data"]);
+            directory(app,&owner,&token,&result["data"]);
+            return display(app,&owner,&token);
+        },
+        "read-all"=>if let Err(e)=state.change(&owner,true,|s|{for i in &mut s.items{i.read=true;}}){return fail(&e)},
+        "settings"=>{
+            let value=input["value"].as_bool().unwrap_or(false);
+            let result=match input["setting"].as_str(){
+                Some("desktop")=>{
+                    let (Some(key),Some(enabled))=(input["category"].as_str(),input["value"].as_bool())else{return fail("无效的通知类型设置。");};
+                    if !DesktopTypes::default().set(key,enabled){return fail("无效的通知类型。");}
+                    state.change(&owner,true,|s|{s.policy.desktop.set(key,enabled);})
+                }
+                Some("games")=>save_game_mute(app,&owner,value),
+                Some("focus")=>state.change(&owner,true,|s|s.quiet_until=if value{now()+25*60_000}else{0}),
+                Some("schedule")=>{
+                    let (Some(start),Some(end))=(input["start"].as_str().and_then(policy::minute),input["end"].as_str().and_then(policy::minute)) else{return fail("时间须为 HH:MM。");};
+                    if start==end{return fail("起止时间不能相同。");}
+                    state.change(&owner,true,|s|{s.policy.scheduled=value;s.policy.start=start;s.policy.end=end;})
+                },
+                Some(k @ ("fullscreen"|"meeting"|"presentation"|"important"|"local"))=>state.change(&owner,true,|s|match k{
+                    "fullscreen"=>s.policy.fullscreen=value,"meeting"=>s.policy.meeting=value,"presentation"=>s.policy.presentation=value,
+                    "important"=>s.policy.important=value,_=>s.policy.local=value
+                }),
+                Some("target")=>{
+                    let Some(target)=input["target"].as_str().filter(|v|asset_id(v)||chat::group_id(v).is_some()) else{return fail("无效的会话。");};
+                    state.change(&owner,true,|s|{if value&&s.quiet_targets.len()<200{s.quiet_targets.insert(target.into());}else if !value{s.quiet_targets.remove(target);}})
+                },
+                _=>return fail("无效的设置。"),
+            };
+            if let Err(e)=result{return fail(&e);}
+            if input["setting"]=="desktop"{
+                if let Ok(types)=state.change(&owner,false,|s|s.policy.desktop){
+                    crate::bubble::desktop_changed(app,&token,types);
+                }
+            }
+        }
+        "respond"=>{
+            let r=respond(app,&owner,&token,id,input["decision"].as_str().unwrap_or("")).await;
+            if r["ok"]!=true{return r;}
+        }
+        "reply"=>{
+            let conv=state.change(&owner,false,|s|s.items.iter().find(|i|i.key==id && i.target["canReply"]==true)
+                .and_then(|i|i.target["mode"].as_str()?.strip_prefix("message/")?.rsplit_once('/').map(|x|x.0.to_string()))).ok().flatten();
+            let Some(conv)=conv.filter(|v|chat::conversation(v)) else{return fail("该通知不可回复。");};
+            let mut delivered=false;
+            if input["retry"]==true{
+                let status=chat::wire(&accounts,&token,&owner,"sendStatus",json!({"clientId":input["clientId"],"conversationId":conv})).await;
+                if !current(app,&owner,&token){return fail("账号已切换。");}
+                if status["ok"]!=true{return fail("暂时无法确认上次发送结果，未重复发送。");}
+                delivered=status["data"]["message"].is_object();
+            }
+            let result=if delivered{json!({"ok":true})}else{chat::wire(&accounts,&token,&owner,"send",json!({"kind":"text","conversationId":conv,
+                "clientId":input["clientId"],"text":input["text"]})).await};
+            if !current(app,&owner,&token){return fail("账号已切换。");}
+            if result["ok"]!=true{return result;}
+            let _=state.change(&owner,true,|s|if let Some(i)=s.items.iter_mut().find(|i|i.key==id){i.read=true;});
+        }
+        "update-later"=>{
+            if !state.change(&owner,true,|s|s.later_update(id)).unwrap_or(false){return fail("没有待处理的此版本更新。");}
+        }
+        "activate"=>{
+            let item=state.change(&owner,false,|s|s.items.iter().find(|i|i.key==id).cloned()).ok().flatten();
+            let Some(item)=item else{return fail("该通知已不在列表。");};
+            if item.category=="updates"{
+                if crate::settings_hub::open_updates(app).is_err(){return fail("未能打开关于与更新。");}
+            }else if let Some(mode)=item.target["mode"].as_str(){if chat::open_view(app,mode).is_err(){return fail("聊天窗口未能打开。");}}
+            else if item.key.starts_with("game/")&&item.current(now()){
+                if crate::game_room::open(app,item.target).is_err(){return fail("游戏窗口未能打开。");}
+            }else{return fail("该事项已处理或过期。");}
+            let _=state.change(&owner,true,|s|if let Some(i)=s.items.iter_mut().find(|i|i.key==id){i.read=true;});
+        }
+        "quick"=>{
+            let op=input["op"].as_str().unwrap_or_default();
+            match op{
+                "contacts"=>if chat::open_view(app,"contacts").is_err(){return fail("未能打开好友。");},
+                "chat"=>if chat::open(app).is_err(){return fail("未能打开聊天。");},
+                "games"=>if crate::game_room::open(app,Value::Null).is_err(){return fail("未能打开游戏。");},
+                "actions"=>{let accounts=app.state::<Accounts>();let hint=accounts.role_identity().and_then(|(_,r)|r);
+                    let role=app.state::<crate::roles::Roles>().active(Some((&owner,hint.as_deref())));
+                    if crate::action_assets::open(app,role).is_err(){return fail("未能打开动作库。");}},
+                "timers"=>if crate::timers::open(app).is_err(){return fail("未能打开提醒。");},
+                _=>{
+                    let Some(conv)=input["conversation"].as_str().filter(|id|chat::football_conversation(id))else{return fail("请选择好友。");};
+                    let dir=app.state::<crate::chat_sync::Snapshot>().cached_directory(&token).unwrap_or_default();
+                    let f=dir["friendships"].as_array().into_iter().flatten().find(|row|row["conversationId"]==conv&&row["canSend"]==true);
+                    let Some(f)=f else{return fail("好友状态已变化，请刷新。");};
+                    let result=match op{
+                        "friend-chat"=>chat::open_view(app,conv),
+                        "visit"|"photo"=>chat::open_view(app,&format!("{op}/{conv}")),
+                        "friend-game"=>crate::game_room::open(app,json!({"peerId":f["peer"]["id"],"label":peer(&f["peer"])})),
+                        "heart"=>{
+                            let result=chat::wire(&accounts,&token,&owner,"send",json!({"kind":"heart","conversationId":conv,"clientId":input["clientId"]})).await;
+                            if !current(app,&owner,&token){return fail("账号已切换。");}
+                            return result;
+                        },
+                        _=>return fail("无效的互动操作。"),
+                    };
+                    if result.is_err(){return fail("窗口未能打开。");}
+                }
+            }
+        },
+        _=>return fail("无效的面板操作。"),
+    }
+    changed(app);
+    display(app,&owner,&token)
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    const ME:&str="aaaaaaaaaaaaaaaaaaaaaaaa";
+    const OTHER:&str="bbbbbbbbbbbbbbbbbbbbbbbb";
+    const INVITE:&str="111111111111111111111111";
+    const GROUP:&str="222222222222222222222222";
+    fn friend(t:i64)->Item{directory_item(&json!({"id":INVITE,"status":"pending","direction":"incoming","peer":{"nickname":"婧婧"}}),"friend",t).unwrap()}
+    #[test]
+    fn quiet_summary_once_across_reopen_and_exceptions_do_not_count(){
+        let t=now();let mut s=Saved::default();s.policy.meeting=true;s.policy.local=true;
+        let new_item=|k:&str,category:&str|Item::new(k.into(),category,"标题".into(),"通知".into(),t,Value::Null);
+        s.record(new_item("message/1","messages"));s.record(new_item("message/1","messages"));
+        s.record(new_item("reminder/local","reminders"));s.record(new_item("message/2","reminders"));
+        s.policy.important=true;s.record(new_item("message/3","reminders"));
+        assert_eq!(s.suppressed,2);assert!(s.finish_summary(t).is_none());
+        let mut restored:Saved=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
+        restored.policy.meeting=false;
+        assert!(restored.finish_summary(t).unwrap().contains("2 条"));assert!(restored.finish_summary(t+1).is_none());
+        assert_eq!(restored.items.iter().filter(|i|i.category=="summary").count(),1);
+    }
+    #[test]
+    fn read_and_action_counts_remain_separate_and_terminal_actions_do_not_resurrect(){
+        let mut store=Saved::default();let t=now();
+        store.reconcile("friend/",vec![friend(t)],t);
+        store.reconcile("friend/",vec![friend(t+1)],t+1);
+        assert_eq!(store.counts(t),(1,1));
+        for i in &mut store.items{i.read=true;}
+        assert_eq!(store.counts(t),(0,1));
+        store.items[0].status="accepted".into();
+        store.reconcile("friend/",vec![friend(t+2)],t+2);
+        assert_eq!(store.counts(t),(0,0));
+        assert_eq!(store.items[0].status,"accepted");
+        assert!(!authorize_item(&store.items[0]));
+    }
+    #[test]
+    fn disappeared_invitations_remove_actions_and_expiry_is_enforced(){
+        let mut store=Saved::default();let t=now();
+        let group=Item::new(format!("group/{GROUP}"),"pending","周末画室".into(),"加入".into(),t,Value::Null).pending(Some(t+100));
+        store.reconcile("friend/",vec![friend(t)],t);
+        store.reconcile("group/",vec![group],t);
+        assert_eq!(store.counts(t),(2,2));
+        assert_eq!(store.counts(t+200),(2,1));
+        store.reconcile("group/",vec![],t+200);
+        assert_eq!(store.items[0].status,"expired");
+        store.reconcile("friend/",vec![],t+200);
+        assert_eq!(store.items[1].status,"handled");
+        assert_eq!(store.counts(t+200),(2,0));
+        assert!(directory_item(&json!({"id":INVITE,"status":"pending","direction":"outgoing"}),"friend",t).is_none());
+    }
+    #[test]
+    fn desktop_switches_are_independent_preserve_history_and_have_legacy_defaults(){
+        let defaults:Policy=serde_json::from_value(json!({"scheduled":true,"start":1300})).unwrap();
+        for kind in [DesktopNotice::Private,DesktopNotice::Group,DesktopNotice::GameTurn,DesktopNotice::GameResult]{
+            assert!(defaults.desktop.allows(kind));
+        }
+        let dir=tempfile::tempdir().unwrap();let root=Some(dir.path().to_path_buf());
+        let first=Center::new(root.clone());
+        first.change(ME,true,|state|{
+            state.record(friend(now()));
+            state.policy.desktop.set("private",false);state.policy.desktop.set("gameResult",false);
+            assert!(!state.policy.desktop.set("someOtherSetting",false));
+        }).unwrap();
+        let reopened=Center::new(root);
+        reopened.change(ME,false,|s|{
+            assert!(!s.policy.desktop.allows(DesktopNotice::Private)&&!s.policy.desktop.allows(DesktopNotice::GameResult));
+            assert!(s.policy.desktop.allows(DesktopNotice::Group)&&s.policy.desktop.allows(DesktopNotice::GameTurn));
+            assert_eq!(s.counts(now()),(1,1));
+        }).unwrap();
+        reopened.change(OTHER,false,|s|{
+            assert!(s.policy.desktop.allows(DesktopNotice::Private)&&s.policy.desktop.allows(DesktopNotice::GameResult));
+            assert_eq!(s.counts(now()),(0,0));
+        }).unwrap();
+    }
+    #[test]
+    fn disk_reopen_keeps_mute_and_same_account_history_only(){
+        let root=tempfile::tempdir().unwrap();
+        let path=Some(root.path().into());
+        let first=Center::new(path.clone());
+        first.change(ME,true,|s|{s.game_muted=true;s.quiet_until=now()+60_000;s.quiet_targets.insert(OTHER.into());s.record(friend(now()));}).unwrap();
+        let second=Center::new(path);
+        assert!(second.change(ME,false,|s|s.game_muted&&s.quiet_until>now()&&s.quiet_targets.contains(OTHER)).unwrap());
+        assert_eq!(second.change(ME,false,|s|s.counts(now())).unwrap(),(1,1));
+        assert!(second.change(OTHER,false,|s|!s.game_muted&&s.quiet_until==0&&s.quiet_targets.is_empty()&&s.items.is_empty()).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod release_notice_tests{
+    use super::*;
+    #[test]
+    fn same_release_stays_deferred_even_when_full_a_new_release_only_adds_one_and_never_contains_sources(){
+        let mut s=Saved::default();let now=now();
+        assert!(s.release_checked("0.2.27",Some("0.2.28"),now));assert_eq!(s.counts(now),(1,1));
+        assert!(s.later_update("update/0.2.28"));assert_eq!(s.counts(now),(0,0));
+        for i in 0..MAX+2{s.record(Item::new(format!("fixture/{i}"),"messages","测试".into(),"".into(),now,Value::Null));}
+        assert_eq!(s.items.len(),MAX);assert!(!s.release_checked("0.2.27",Some("0.2.28"),now+1));
+        let old=s.items.iter().find(|i|i.category=="updates").unwrap();assert!(old.read&&old.status=="later");
+        assert!(!s.release_checked("0.2.27",Some("https://example.invalid/file?secret=s"),now));
+        assert!(s.release_checked("0.2.27",Some("0.2.29"),now+2));
+        let updates=s.items.iter().filter(|i|i.category=="updates").collect::<Vec<_>>();assert_eq!(updates.len(),1);
+        assert_eq!(updates[0].key,"update/0.2.29");assert!(updates[0].target.is_null()&&!updates[0].read);
+        assert!(!serde_json::to_string(&updates[0]).unwrap().contains("http"));
+        assert!(s.release_checked("0.2.27",None,now));assert!(s.items.iter().all(|i|i.category!="updates"));
+    }
+    #[test]
+    fn installed_versions_clean_offline_newer_survives_and_two_accounts_do_not_share_rows(){
+        let tmp=tempfile::tempdir().unwrap();
+        let a="a".repeat(24);let b="b".repeat(24);let t=now();let store=Center::new(Some(tmp.path().into()));
+        store.change(&a,true,|s|s.release_checked("0.2.27",Some("9.0.0"),t)).unwrap();
+        store.change(&a,true,|s|s.later_update("update/9.0.0")).unwrap();drop(store);
+        let store=Center::new(Some(tmp.path().into()));
+        assert!(store.change(&b,false,|s|s.items.is_empty()).unwrap());
+        store.change(&a,false,|s|{s.prune_installed("8.9.9");assert_eq!(s.items[0].status,"later");s.prune_installed("9.0.0");assert!(s.items.is_empty());}).unwrap();
+    }
+}

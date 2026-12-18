@@ -74,7 +74,9 @@
     onMotion(callback) {
       motion = callback
       subscribe('prototype-motion', callback)
-      subscribe('prototype-reminder-motion', name => callback(name,true))
+      subscribe('prototype-bubble-motion',payload=>{
+        if(payload?.motion&&['reminder','friend'].includes(payload.source))callback(payload.motion,payload.source)
+      })
     },
     onDragMotion: callback => subscribe('prototype-drag-motion', payload => {
       if (payload?.gestureId !== gestureId) return
@@ -108,7 +110,17 @@
     onChatUnread: callback => subscribe('prototype-chat-unread', callback, false),
     onActionPreview: callback => subscribe('prototype-preview-action', callback),
     actionPreviewResult: (ticket,started) => invoke('action_preview_result',{ticket,started}).catch(console.error),
-    onLocalAction: callback => subscribe('prototype-play-action', callback),
+    onLocalAction: callback=>{
+      subscribe('prototype-play-action',callback)
+      subscribe('prototype-bubble-motion',payload=>{
+        if(payload?.action&&['reminder','friend'].includes(payload.source))callback(payload.action,payload.source)
+      })
+    },
+    onEffectsClear:callback=>subscribe('prototype-effects-clear',()=>{
+      press=undefined
+      gestureId=gestureId===0xffffffff?1:gestureId+1
+      callback()
+    }),
     checkRole(callback) {
       let revision = 0
       const render = payload => {
@@ -160,6 +172,7 @@
     onFootballLanded: callback => subscribe('prototype-football-landed',callback),
     onFootballBump: callback => subscribe('prototype-football-bump',callback),
     onFootballReplied: callback => subscribe('prototype-football-replied',callback),
+    footballQuick: () => invoke('social_request',{op:'footballQuick',input:{}}),
     replyFootball: (conversationId, id, clientId) => invoke('chat_request', {
       op: 'footballReply', payload: { kind: 'football', conversationId, footballReplyTo: id, clientId },
     }),
@@ -179,7 +192,13 @@
       retry = setTimeout(tryEffect,started ? 1600 : 250)
     },
     sendChat(draft) { return invoke("send_desktop_heart", {client:draft?.clientId}) },
-    openChat() { return invoke('open_pet_chat').catch(console.error) },
+    openDeskPanel() {return invoke('desk_panel',{action:'open'}).catch(console.error)},
+    onDeskCount(callback) {
+      let active=false
+      listen('prototype-desk-count',({payload})=>{active=true;callback(payload)})
+        .then(()=>invoke('desk_panel',{action:'counts'})).then(v=>{if(!active&&v?.ok)callback(v)}).catch(console.error)
+    },
+    openChat(unread = false) { return invoke('open_pet_chat',{unread}).catch(console.error) },
     openGames(target) { return invoke('game_room',{action:'open',target}).catch(console.error) },
     onGameNotices(callback) {
       let delivered=false

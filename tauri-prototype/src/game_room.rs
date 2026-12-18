@@ -5,8 +5,27 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindo
 
 #[derive(Default)]
 pub struct Room {
-    target: Mutex<Value>,
-    pub muted: std::sync::atomic::AtomicBool,
+    state: Mutex<View>,
+}
+
+#[derive(Default)]
+struct View {
+    target: Value, visible: Value, revision: u64,
+}
+impl View {
+    fn route(&mut self, target: Value) {
+        self.target=target; self.visible=Value::Null; self.revision=0;
+    }
+    fn report(&mut self, report: &Value) {
+        let Some(id)=report["viewId"].as_u64() else {return};
+        let Some(rev)=report["revision"].as_u64() else {return};
+        let Some(kind)=report["kind"].as_str().filter(|k|matches!(*k,"gomoku"|"draw")) else {return};
+        if self.target["viewId"].as_u64()!=Some(id)||self.target["kind"]!=kind||rev<=self.revision{return;}
+        self.revision=rev;
+        self.visible=match report["gameId"].as_str().filter(|v|crate::games::game_id(v)){
+            Some(g)=>json!({"kind":kind,"gameId":g}), None=>Value::Null,
+        };
+    }
 }
 
 pub fn targets(directory: &Value) -> Vec<Value> {
@@ -39,18 +58,21 @@ pub fn same(a: &Value, b: &Value) -> bool {
     a["peerId"] == b["peerId"] && a["groupId"] == b["groupId"]
 }
 
+pub(crate) fn viewing(front:&Value,kind:&Value,id:&str)->bool {
+    !id.is_empty() && kind.as_str().is_some() && front["kind"]==*kind && front["gameId"].as_str()==Some(id)
+}
 pub fn foreground(app: &AppHandle) -> Value {
     if app
         .get_webview_window("games")
         .is_some_and(|w| w.is_focused().unwrap_or(false))
     {
-        return app.state::<Room>().target.lock().unwrap().clone();
+        return app.state::<Room>().state.lock().unwrap().visible.clone();
     }
     Value::Null
 }
 
 pub fn open(app: &AppHandle, target: Value) -> tauri::Result<()> {
-    *app.state::<Room>().target.lock().unwrap() = target;
+    app.state::<Room>().state.lock().unwrap().route(target);
     if let Some(w) = app.get_webview_window("games") {
         w.unminimize()?;
         w.show()?;
@@ -77,10 +99,7 @@ pub fn open(app: &AppHandle, target: Value) -> tauri::Result<()> {
 }
 
 pub fn reset(app: &AppHandle) {
-    *app.state::<Room>().target.lock().unwrap() = Value::Null;
-    app.state::<Room>()
-        .muted
-        .store(false, std::sync::atomic::Ordering::Relaxed);
+    app.state::<Room>().state.lock().unwrap().route(Value::Null);
     if let Some(w) = app.get_webview_window("games") {
         let _ = w.destroy();
     }
@@ -111,17 +130,36 @@ pub async fn game_room(
                 .cached_directory(&token)
                 .unwrap_or_default();
             return Ok(
-                json!({"target":room.target.lock().unwrap().clone(),"players":targets(&data),
+                json!({"target":room.state.lock().unwrap().target.clone(),"players":targets(&data),
                 "canInvite":data["gameInviteVersion"]==1,"owner":owner,
-                "muted":room.muted.load(std::sync::atomic::Ordering::Relaxed)}),
+                "muted":crate::notifications::game_setting(app,&owner)}),
             );
         }
-        "playing" => *room.target.lock().unwrap() = target.unwrap_or_default(),
-        "mute" => room.muted.store(
-            target == Some(json!(true)),
-            std::sync::atomic::Ordering::Relaxed,
-        ),
+        "playing" => room.state.lock().unwrap().route(target.unwrap_or_default()),
+        "viewed" => room.state.lock().unwrap().report(&target.unwrap_or_default()),
+        "mute" => crate::notifications::save_game_mute(app,&owner,target==Some(json!(true)))?,
         _ => return Err("未知操作".into()),
     }
     Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    #[test]
+    fn deep_link_is_not_reported_until_loaded_and_stale_views_cannot_restore_it() {
+        let mut room=View::default();
+        let a="a".repeat(24);let b="b".repeat(24);
+        let route=|n:u64|json!({"kind":"draw","peerId":"friend","gameId":a,"viewId":n});
+        let seen=|n:u64,r:u64,g:&str|json!({"kind":"draw","gameId":g,"viewId":n,"revision":r});
+        room.route(route(1));
+        assert!(room.visible.is_null());
+        room.report(&seen(1,1,&a));
+        room.report(&seen(1,3,&b));
+        room.report(&seen(1,2,&a));
+        assert_eq!(room.visible["gameId"],b);
+        room.route(route(2));room.report(&seen(1,4,&a));assert!(room.visible.is_null());
+        room.report(&seen(2,1,&b));assert_eq!(room.visible["gameId"],b);
+        room.route(Value::Null);room.report(&seen(2,2,&b));assert!(room.visible.is_null());
+    }
 }

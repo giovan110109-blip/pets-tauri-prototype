@@ -9,18 +9,30 @@ const EARLY_MS:i64=6_000;
 #[derive(Default)]
 pub struct Effects{
     recovery:bool,
+    game_disconnected:bool,
+    game_floor:Option<i64>,
     floor:Option<i64>,
     seen:HashSet<(&'static str,String)>,
     order:VecDeque<(&'static str,String)>,
 }
 impl Effects{
     pub fn floor(&self)->Option<i64>{self.floor}
+    pub fn game_disconnected(&mut self){self.game_disconnected=true;}
+    pub fn game_floor(&self)->Option<i64>{self.floor.max(self.game_floor)}
     pub fn recover(&mut self){self.recovery=true;}
+    #[cfg(test)]
     pub fn collect(&mut self,data:&Value,rows:&[Value],visible:bool)->Vec<Value>{
+        self.collect_view(data,rows,visible,&Value::Null)
+    }
+    pub fn collect_view(&mut self,data:&Value,rows:&[Value],visible:bool,front:&Value)->Vec<Value>{
         let Some(server)=data["serverTime"].as_i64()else{return Vec::new();};
         if self.recovery||data["sync"]["reset"]==true {
             self.floor=Some(self.floor.unwrap_or(0).max(server));
             self.recovery=false;
+        }
+        if self.game_disconnected{
+            self.game_floor=Some(self.game_floor.unwrap_or(0).max(server));
+            self.game_disconnected=false;
         }
         let mut effects=Vec::new();
         let every=rows.iter().chain(["recentHearts","recentKnocks","recentConfirmations"].into_iter()
@@ -50,6 +62,8 @@ impl Effects{
             if self.order.len()>1024{
                 if let Some(old)=self.order.pop_front(){self.seen.remove(&old);}
             }
+            if row["gameNotice"]==true && (self.game_floor().is_some_and(|floor|at<=floor) ||
+                row["gameId"].as_str().is_some_and(|id|crate::game_room::viewing(front,&row["gameKind"],id))) {continue;}
             if visible{
                 let mut effect=json!({"kind":kind,"id":id,"ttlMs":(WINDOW_MS-age.max(0)).min(ttl)});
                 if kind=="football"{
@@ -70,6 +84,22 @@ mod tests{
     const NOW:i64=1_767_225_602_000;
     fn row(id:u32,kind:&str,at:&str)->Value{
         json!({"id":format!("{id:024x}"),"kind":kind,"sender":"admin","createdAt":at})
+    }
+    #[test]
+    fn catchup_silences_old_game_alerts_only_and_another_round_with_same_peer_is_live() {
+        let mut fx=Effects::default();
+        let event=|n:u32,id:&str,time:&str|{
+            let mut v=row(n,"reminder",time); v["gameNotice"]=json!(true);v["gameKind"]=json!("draw");v["gameId"]=json!(id);v};
+        let a="a".repeat(24);let b="b".repeat(24);let front=json!({"kind":"draw","gameId":a});
+        let old=event(1,&a,"2026-01-01T00:00:01Z");
+        let ordinary=row(2,"heart","2026-01-01T00:00:01Z");
+        fx.game_disconnected();
+        let got=fx.collect_view(&json!({"serverTime":NOW}),&[old,ordinary],true,&Value::Null);
+        assert_eq!(got.len(),1);assert_eq!(got[0]["kind"],"heart");assert_eq!(fx.game_floor(),Some(NOW));assert_eq!(fx.floor(),None);
+        let same=event(3,&a,"2026-01-01T00:00:03Z");let another=event(4,&b,"2026-01-01T00:00:03Z");
+        let got=fx.collect_view(&json!({"serverTime":NOW+1000}),&[same.clone(),another],true,&front);
+        assert_eq!(got.len(),1);assert_eq!(got[0]["id"],format!("{:024x}",4));
+        assert!(fx.collect_view(&json!({"serverTime":NOW+1000}),&[same],true,&Value::Null).is_empty());
     }
     #[test]
     fn recovery_and_reset_keep_old_animations_quiet_without_consuming_future_rows(){

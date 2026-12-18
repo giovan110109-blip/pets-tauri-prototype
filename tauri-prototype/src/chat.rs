@@ -50,6 +50,7 @@ fn body(draft:&Value,owner:&str)->Option<Value>{
     let kind=draft["kind"].as_str()?;
     if group && kind!="text"{return None;}
     if kind!="football"&&draft.get("footballReplyTo").is_some(){return None;}
+    if kind!="text"&&draft.get("replyTo").is_some(){return None;}
     let mention_all=draft.get("mentionAll");
     if mention_all.is_some_and(|flag| !group || kind!="text" || flag.as_bool()!=Some(true)
         || draft.get("mentionIds").is_some()){return None;}
@@ -61,6 +62,7 @@ fn body(draft:&Value,owner:&str)->Option<Value>{
         "text" if !any_reminder=>{
             let text=text.filter(|value|!value.trim().is_empty()&&value.encode_utf16().count()<=500)?;
             out["text"]=json!(text);
+            if let Some(id)=optional(draft,"replyTo",asset_id)?{out["replyTo"]=json!(id);}
             if mention_all.is_some(){out["mentionAll"]=json!(true);}
             if let Some(mentions)=draft.get("mentionIds"){
                 if !group{return None;}
@@ -101,6 +103,20 @@ fn plan(op:&str,value:&Value,owner:&str)->Option<Plan>{
     let code=||value["code"].as_str().filter(|value|value.len()==16&&value.bytes().all(|byte|byte.is_ascii_hexdigit()));
     Some(match op{
         "directory"=>get(format!("{FRIENDS}?groups=1")),
+        "messageSearch"=>get(query(&format!("{CHAT}/message-search"),&[
+            ("q",Some(value["q"].as_str().filter(|q|plain(q,40))?)),("conversationId",conv()?)
+        ])),
+        "messageAround"=>get(query(&format!("{CHAT}/message-around"),&[
+            ("id",Some(identifier()?)),("conversationId",conv()?)
+        ])),
+        "messageRecall"=> {
+            let mut payload=json!({"id":identifier()?});
+            if let Some(id)=conv()?{payload["conversationId"]=json!(id);}
+            post(format!("{CHAT}/message-recall"),payload)
+        },
+        "sendStatus"=>get(query(&format!("{CHAT}/message-status"),&[
+            ("clientId",Some(value["clientId"].as_str().filter(|id|client_id(id))?)),("conversationId",conv()?)
+        ])),
         "history"=>get(query(&format!("{CHAT}/messages"),&[
             ("before",optional(value,"before",asset_id)?),("conversationId",conv()?)
         ])),
@@ -186,6 +202,13 @@ pub(crate) async fn wire(accounts:&Accounts,token:&str,owner:&str,op:&str,payloa
                 "history"=>data["more"].is_boolean()&&data["messages"].as_array().is_some_and(|rows|
                     rows.len()<=150 && rows.iter().all(|row|row["id"].as_str().is_some_and(asset_id))),
                 "send"=>data["id"].as_str().is_some_and(asset_id),
+                "messageSearch"|"messageAround"=>data["messages"].as_array().is_some_and(|rows|rows.len()<=40&&rows.iter().all(|row|
+                    row["id"].as_str().is_some_and(asset_id)&&(payload["conversationId"].is_null()||row["conversationId"]==payload["conversationId"]))),
+                "messageRecall"=>data["id"]==payload["id"]&&data["sender"]=="pet"&&data["recalledAt"].is_string()&&
+                    (payload["conversationId"].is_null()||data["conversationId"]==payload["conversationId"]),
+                "sendStatus"=>data.get("message").is_some_and(|m|m.is_null() || (
+                    m["id"].as_str().is_some_and(asset_id)&&m["sender"]=="pet"&&m["clientId"]==payload["clientId"]&&
+                    (payload["conversationId"].is_null()||m["conversationId"]==payload["conversationId"]))),
                 "read"=>data["unread"].is_boolean() &&
                     data.get("unreadCount").is_none_or(|count| count.as_u64().is_some_and(|value| (value > 0) == (data["unread"] == true))) &&
                     data.get("mentionedUnread").is_none_or(Value::is_boolean),
@@ -227,10 +250,10 @@ fn authorization(window:&WebviewWindow)->Result<(String,String),String>{
 }
 
 #[derive(Default)]
-pub struct View(std::sync::Mutex<Option<&'static str>>);
-pub fn open(app:&AppHandle)->tauri::Result<()>{open_view(app,"directory")}
-fn open_view(app:&AppHandle,view:&'static str)->tauri::Result<()>{
-    *app.state::<View>().0.lock().unwrap()=Some(view);
+pub struct View(std::sync::Mutex<Option<String>>);
+pub fn open(app:&AppHandle)->tauri::Result<()>{open_view(app,"resume")}
+pub(crate) fn open_view(app:&AppHandle,view:&str)->tauri::Result<()>{
+    *app.state::<View>().0.lock().unwrap()=Some(view.to_owned());
     if !app.state::<Accounts>().signed_in(){return crate::account_windows::open_account(app,None);}
     if let Some(window)=app.get_webview_window("chat"){
         crate::placement::show(app,&window)?;
@@ -248,7 +271,9 @@ fn open_view(app:&AppHandle,view:&'static str)->tauri::Result<()>{
 }
 
 pub fn reset(app:&AppHandle){
+    *app.state::<View>().0.lock().unwrap()=None;
     crate::games::clear(app);
+    crate::notifications::close(app);
     app.state::<cache::Cache>().clear_memory();
     crate::mcp_local::clear(app);
     app.state::<crate::chat_sync::Snapshot>().retain_directory(None);
@@ -259,7 +284,7 @@ pub fn reset(app:&AppHandle){
 #[tauri::command]
 pub fn initial_chat_mode(window:WebviewWindow)->Option<String>{
     if window.label()!="chat"{return None;}
-    Some(window.state::<View>().0.lock().unwrap().unwrap_or("directory").into())
+    Some(window.state::<View>().0.lock().unwrap().clone().unwrap_or_else(||"resume".into()))
 }
 enum HeartRoute<'a>{Legacy,Single(&'a str),Contacts,Picker}
 fn heart_route(directory:&Value)->HeartRoute<'_>{
@@ -309,14 +334,24 @@ pub async fn send_desktop_heart(window:WebviewWindow,client:String)->Value{
 }
 
 #[tauri::command]
-pub async fn open_pet_chat(window:WebviewWindow)->Result<(),String>{
+pub async fn open_pet_chat(window:WebviewWindow,unread:Option<bool>)->Result<(),String>{
     if window.label()!="pet"{return Err("请从桌宠打开聊天。".into());}
+    if unread==Some(true){
+        let accounts=window.state::<Accounts>();
+        let target=accounts.role_identity().and_then(|(owner,_)|accounts.role_token(&owner))
+            .and_then(|token|window.state::<crate::chat_sync::Snapshot>().unread_target(&token));
+        return open_view(window.app_handle(),target.as_deref().unwrap_or("directory")).map_err(|_|"无法打开聊天窗口。".into());
+    }
     open(window.app_handle()).map_err(|_|"无法打开聊天窗口。".into())
 }
 #[tauri::command]
 pub async fn chat_window(window:WebviewWindow,action:String)->Result<(),String>{
     let (owner,_)=authorization(&window)?;
     match action.as_str() {
+        "wide"|"compact"=>{
+            let (w,h)=if action=="wide"{(820.,510.)}else{(350.,450.)};
+            crate::desktop_appearance::desktop_resize(window,w,h,true,None).await
+        },
         "close"=>window.close().map_err(|_|"无法关闭聊天窗口。".into()),
         "drag"=>window.start_dragging().map_err(|_|"无法拖动聊天窗口。".into()),
         "replay-knock"=>{
@@ -360,6 +395,13 @@ async fn desktop_football_reply(window:&WebviewWindow,payload:Value)->Value{
 pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
     if op=="footballReply"{return desktop_football_reply(&window,payload).await;}
     let Ok((owner,token))=authorization(&window) else {return json!({"ok":false,"message":"请先登录桌宠。"});};
+    if op=="workspaceOwner" {return json!({"ok":true,"owner":owner});}
+    if op=="friendMute"{
+        let Some(id)=payload["id"].as_str().filter(|id|asset_id(id))else{return json!({"ok":false,"message":"好友标识无效。"});};
+        return match crate::notifications::friend_mute(window.app_handle(),&owner,id,payload["mute"].as_bool()){
+            Ok(muted)=>json!({"ok":true,"muted":muted}),Err(message)=>json!({"ok":false,"message":message}),
+        }
+    }
     let snapshot=window.state::<crate::chat_sync::Snapshot>();
     let cache=window.state::<cache::Cache>();
     if op=="directoryCached" {
@@ -388,6 +430,9 @@ pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
     let read_id=if op=="read"{payload["conversationId"].as_str().map(str::to_owned)}else{None};
     if op=="presence" && !window.is_visible().unwrap_or(false) {return json!({"ok":false});}
     let accounts=window.state::<Accounts>();
+    let response_key=match op.as_str(){"friendRespond"=>Some("friend"),"groupInviteRespond"=>Some("group"),_=>None}
+        .and_then(|kind|payload["id"].as_str().filter(|id|asset_id(id)).map(|id|format!("{kind}/{id}")));
+    let decision=payload["action"].as_str().unwrap_or_default().to_owned();
     let mut result=wire(&accounts,&token,&owner,&op,payload).await;
     if !authorization(&window).is_ok_and(|record|record.0==owner&&record.1==token) {
         return json!({"ok":false,"message":"账号已切换。"});
@@ -396,12 +441,14 @@ pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
         if op=="directory" {
             cache.remember_directory(&owner,&result["data"]);
             snapshot.remember_directory(&token,&result["data"]);
+            crate::notifications::directory(window.app_handle(),&owner,&token,&result["data"]);
             snapshot.apply(&token,&mut result["data"]);
             cache.apply_previews(&owner,&mut result["data"]);
         }
+        if let Some(key)=response_key{crate::notifications::handled(window.app_handle(),&owner,&token,&key,&decision);}
         if op=="read" {snapshot.note_read(window.app_handle(), &token, read_id.as_deref(), &result["data"]);}
         if is_initial_history {cache.remember_history(&owner,history_id.as_deref(),&result["data"]);}
-        if matches!(op.as_str(),"send"|"confirm") {cache.remember_live(&owner,std::slice::from_ref(&result["data"]));}
+        if matches!(op.as_str(),"send"|"confirm"|"messageRecall") {cache.remember_live(&owner,std::slice::from_ref(&result["data"]));}
         if op=="send"{football_sent(&window,&result["data"]);}
     } else if matches!(op.as_str(),"directory"|"history") && matches!(result["status"].as_u64(),Some(401|403|404)) {
         cache.forbid(&owner, if matches!(result["status"].as_u64(),Some(401)) {None} else {history_id.as_deref()});
@@ -411,8 +458,9 @@ pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
 }
 #[tauri::command]
 pub async fn chat_avatar(window:WebviewWindow,url:String)->Option<String>{
-    let auth=authorization(&window).ok()?;
     let accounts=window.state::<Accounts>();
+    let auth=if window.label()=="desk-panel"{let (owner,_)=accounts.role_identity()?;let token=accounts.role_token(&owner)?;(owner,token)}
+        else{authorization(&window).ok()?};
     let url=accounts.avatar_url(&url)?;
     let cache=window.state::<cache::Cache>();
     if let Some(image)=cache.avatar(&auth.0,&url) {
