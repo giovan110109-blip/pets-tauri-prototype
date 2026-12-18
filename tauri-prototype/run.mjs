@@ -52,6 +52,7 @@ if (!plan) {
 if (packaging && !plan && mode === 'mac' && process.platform !== 'darwin') throw Error('Mac DMG 请在 macOS 上打包。')
 const crossRoot = join(root, '.toolchain', 'windows-gnu')
 const crossWin = mode === 'win' && process.platform === 'darwin'
+const crossWinTarget = 'x86_64-pc-windows-gnullvm'
 const winCompiler = 'x86_64-w64-mingw32'
 if (crossWin) {
   const tools = join(crossRoot, 'tool', 'bin')
@@ -64,10 +65,10 @@ if (crossWin) {
     NSIS_PATH: nsis,
     NSISDIR: join(crossRoot, 'nsis', 'share', 'nsis'),
     CARGO_TARGET_DIR: join(root, 'target'),
-    CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: winCompiler + '-clang',
-    CC_x86_64_pc_windows_gnu: winCompiler + '-clang',
-    AR_x86_64_pc_windows_gnu: winCompiler + '-ar',
-    RC_x86_64_pc_windows_gnu: winCompiler + '-windres',
+    CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER: winCompiler + '-clang',
+    CC_x86_64_pc_windows_gnullvm: winCompiler + '-clang',
+    AR_x86_64_pc_windows_gnullvm: winCompiler + '-ar',
+    RC_x86_64_pc_windows_gnullvm: winCompiler + '-windres',
     CARGO_BUILD_JOBS: env.CARGO_BUILD_JOBS ?? '6',
   })
 } else if (packaging && !plan && mode === 'win' && process.platform !== 'win32') {
@@ -80,11 +81,32 @@ if (!packaging) {
 } else {
   const cli = plan ? '@tauri-apps/cli/tauri.js' : require.resolve('@tauri-apps/cli/tauri.js')
   const arch = process.arch === 'arm64' ? 'aarch64' : 'x86_64'
-  const target = mode === 'mac' ? arch + '-apple-darwin' : crossWin ? 'x86_64-pc-windows-gnu' : 'x86_64-pc-windows-msvc'
+  const target = mode === 'mac' ? arch + '-apple-darwin' : crossWin ? crossWinTarget : 'x86_64-pc-windows-msvc'
   const override = {}
   if (crossWin || signedUpdater) override.bundle = {
     ...(crossWin ? {useLocalToolsDir:true} : {}),
     ...(signedUpdater ? {createUpdaterArtifacts:true} : {}),
+  }
+  if (crossWin && !plan) {
+    // The GNU/LLVM build imports the WebView2 loader dynamically. Bundle the
+    // x64 loader from the exact Cargo-locked crate used by this build.
+    const metadata = spawnSync(cargo,
+      ['metadata', '--format-version', '1', '--filter-platform', target, ...flags],
+      { cwd: root, env, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, stdio: ['ignore', 'pipe', 'inherit'] })
+    if (metadata.error) throw metadata.error
+    if (metadata.status !== 0) throw Error('无法定位锁定版本的 WebView2 加载器依赖。')
+    const loaders = JSON.parse(metadata.stdout).packages.filter(pkg => pkg.name === 'webview2-com-sys')
+    if (loaders.length !== 1) throw Error('无法唯一确定 WebView2 加载器依赖。')
+    const loader = join(loaders[0].manifest_path, '..', 'x64', 'WebView2Loader.dll')
+    if (!existsSync(loader)) throw Error('缺少 x64 WebView2Loader.dll，停止 Windows 打包。')
+    const unwind = join(crossRoot, 'tool', winCompiler, 'bin', 'libunwind.dll')
+    const unwindLicense = join(crossRoot, 'tool', 'LICENSE.TXT')
+    if (!existsSync(unwind) || !existsSync(unwindLicense)) throw Error('缺少 x64 LLVM 运行库或其许可证，停止 Windows 打包。')
+    override.bundle.resources = {
+      [loader]: 'WebView2Loader.dll',
+      [unwind]: 'libunwind.dll',
+      [unwindLicense]: 'licenses/LLVM-MinGW.txt',
+    }
   }
   const options = override.bundle ? ['--config', JSON.stringify(override)] : []
   run(process.execPath, [cli, 'build', '--target', target, '--bundles',
