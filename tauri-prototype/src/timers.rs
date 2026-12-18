@@ -504,12 +504,11 @@ fn open_at(app:&AppHandle,key:Option<&str>)->tauri::Result<()>{
     }
     *timers.panel_scope.lock().unwrap()=Some(scope);
     let uri=key.map_or_else(||"ui/personal-reminders.html".to_owned(),|k|format!("ui/personal-reminders.html#{k}"));
-    let window=WebviewWindowBuilder::new(app,"timers",WebviewUrl::App(uri.into()))
+    let window=crate::placement::build_business_window(WebviewWindowBuilder::new(app,"timers",WebviewUrl::App(uri.into()))
         .title("醒酒器 · 定时提醒").inner_size(398.,500.).visible(false).focused(false).resizable(false).decorations(false).transparent(true)
         .shadow(false).skip_taskbar(true).on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
-            url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/personal-reminders.html")
-        .build()?;
+            url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/personal-reminders.html"), "timers")?;
     crate::placement::show(app,&window)
 }
 #[tauri::command]

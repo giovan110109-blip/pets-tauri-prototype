@@ -404,12 +404,12 @@ fn desk_dimensions(page:&str, height:f64, usable:(f64,f64))->Option<(f64,f64)>{
     Some((DESK_WIDTH.min(usable.0),height.ceil().clamp(136.,desk_max_height(page)?).min(usable.1)))
 }
 fn fit_desk(window:&WebviewWindow,page:&str,height:f64)->tauri::Result<bool>{
-    let scale=window.scale_factor()?;
-    let monitor=window.current_monitor()?.or(window.primary_monitor()?);
-    let area=monitor.as_ref().map(|m|m.work_area());
-    let usable=area.map(|a|(f64::from(a.size.width)/scale,f64::from(a.size.height)/scale)).unwrap_or((DESK_WIDTH,480.));
-    let Some((w,h))=desk_dimensions(page,height,usable)else{return Ok(false);};
+    if desk_max_height(page).is_none()||!height.is_finite(){return Ok(false);}
     let compact=matches!(page,"quick"|"attention");
+    if window.is_fullscreen()?{
+        if compact{window.set_fullscreen(false)?;return Ok(false);}
+        return Ok(true);
+    }
     if window.is_maximized()?{
         if compact{
             // Let the native restore animation finish before applying the compact measurement.
@@ -418,15 +418,26 @@ fn fit_desk(window:&WebviewWindow,page:&str,height:f64)->tauri::Result<bool>{
         }
         return Ok(true);
     }
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    crate::placement::desk_titlebar(window,page)?;
+    #[cfg(not(any(target_os="macos",target_os="windows")))]
     if compact&&window.is_resizable()?{window.set_resizable(false)?;}
+    let scale=window.scale_factor()?;
+    let monitor=window.current_monitor()?.or(window.primary_monitor()?);
+    let area=monitor.as_ref().map(|m|m.work_area());
     let measured=window.inner_size()?;
+    let outer=window.outer_size()?;
+    let frame=(outer.width.saturating_sub(measured.width),outer.height.saturating_sub(measured.height));
+    let usable=area.map(|a|(f64::from(a.size.width.saturating_sub(frame.0))/scale,
+        f64::from(a.size.height.saturating_sub(frame.1))/scale)).unwrap_or((DESK_WIDTH,480.));
+    let Some((w,h))=desk_dimensions(page,height,usable)else{return Ok(false);};
     let (pw,ph)=((w*scale).round() as u32,(h*scale).round() as u32);
     if measured.width!=pw||measured.height!=ph{window.set_size(LogicalSize::new(w,h))?;}
     if let Some(work)=area{
         // Keep the user's dragged top/left edge unless expansion needs to fit the work area.
         let pos=window.outer_position()?;
-        let x=pos.x.clamp(work.position.x,work.position.x+work.size.width.saturating_sub(pw) as i32);
-        let y=pos.y.clamp(work.position.y,work.position.y+work.size.height.saturating_sub(ph) as i32);
+        let x=pos.x.clamp(work.position.x,work.position.x+work.size.width.saturating_sub(pw.saturating_add(frame.0)) as i32);
+        let y=pos.y.clamp(work.position.y,work.position.y+work.size.height.saturating_sub(ph.saturating_add(frame.1)) as i32);
         if pos.x!=x||pos.y!=y{window.set_position(PhysicalPosition::new(x,y))?;}
     }
     Ok(true)
@@ -441,12 +452,14 @@ fn open_page(app:&AppHandle,page:&'static str)->tauri::Result<()>{
 fn show_page(app:&AppHandle,center:&Center,page:&'static str,rev:u64)->tauri::Result<()>{
     if let Ok(mut pending)=center.open_page.lock(){if pending.as_ref().is_none_or(|(old,_)|rev>=*old){*pending=Some((rev,page));}}
     let w=if let Some(w)=app.get_webview_window("desk-panel"){w}else{
-        WebviewWindowBuilder::new(app,"desk-panel",WebviewUrl::App("ui/desk-panel.html".into()))
+        crate::placement::build_business_window(WebviewWindowBuilder::new(app,"desk-panel",WebviewUrl::App("ui/desk-panel.html".into()))
             .title("醒酒器 · 桌面快捷").inner_size(DESK_WIDTH,if page=="quick"{148.}else{264.}).resizable(false)
             .decorations(false).transparent(true).background_color(tauri::window::Color(0,0,0,0)).shadow(false).visible(false)
             .on_navigation(|u|matches!((u.scheme(),u.host_str()),("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))
-                &&u.port().is_none()&&u.username().is_empty()&&u.password().is_none()&&u.path()=="/ui/desk-panel.html").build()?
+                &&u.port().is_none()&&u.username().is_empty()&&u.password().is_none()&&u.path()=="/ui/desk-panel.html"), "desk-panel")?
     };
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    crate::placement::desk_titlebar(&w,page)?;
     let _=w.emit("desk-center-changed",());
     crate::placement::show(app,&w)
 }
@@ -552,7 +565,7 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
         "fit"=>{
             if let Some((page,height))=input["view"].as_str().zip(input["height"].as_f64()){
                 match fit_desk(&window,page,height){
-                    Ok(true)=>return json!({"ok":true}),
+                    Ok(true)=>return json!({"ok":true,"nativeFrame":cfg!(any(target_os="macos",target_os="windows"))&&matches!(page,"center"|"prefs")}),
                     Ok(false) if matches!(page,"quick"|"attention")&&height.is_finite()=>return json!({"ok":false,"retry":true}),
                     _=>{}
                 }

@@ -36,7 +36,7 @@ strip = true
 keyring = { version = "3.6.3", features = ["apple-native", "windows-native"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWindow", "NSApplication"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["NSWindow", "NSApplication", "NSButton", "NSView"] }
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["NSProcessInfo"] }
 
 [target.'cfg(unix)'.dependencies]

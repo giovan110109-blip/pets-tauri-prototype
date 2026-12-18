@@ -57,7 +57,7 @@ fn save(path: &Path, value: &Preferences) -> std::io::Result<()> {
 }
 
 // Interactive native popups only, never fullscreen effects or short toasts.
-fn popup_min(label: &str) -> Option<(f64,f64)> {
+pub(crate) fn popup_min(label: &str) -> Option<(f64,f64)> {
     Some(match label {
         "chat" => CHAT_MIN,
         "account" => (320.,280.),
@@ -192,6 +192,7 @@ fn panel_chrome(label:&str,view:Option<&str>)->bool{
 }
 #[tauri::command]
 pub async fn desktop_window_chrome(window:WebviewWindow,action:&str,view:Option<&str>)->Result<bool,String>{
+    if cfg!(any(target_os="macos",target_os="windows")){return Err("此窗口使用系统标题栏。".into());}
     if !panel_chrome(window.label(),view){return Err("此浮层不支持最小化或放大。".into());}
     let maximized=window.is_maximized().map_err(|e|e.to_string())?;
     match action{

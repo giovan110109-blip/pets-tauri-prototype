@@ -106,3 +106,50 @@ button:is([data-pet-close],[data-pet-back]):disabled { opacity: .48; cursor: def
 body:not([data-desk-view="center"],[data-desk-view="prefs"]) .desk-shell .pet-window-controls,
 body[data-window-maximized] > [data-desktop-resize] { display: none; }
 .pet-window-chrome-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* Ordinary windows have a system caption above the page, not alongside its buttons.
+   Keep the header grid track at zero when all it contained was duplicate chrome. */
+html[data-native-window-titlebar] body:has(> .window-card > [data-window-controls]) { padding: 0; }
+html[data-native-window-titlebar] :is(body, body > :not(.desk-shell)):has(> [data-window-controls]) {
+  height: 100dvh; margin-block: 0; border: 0; border-radius: 0; box-shadow: none;
+}
+html[data-native-window-titlebar] body > :is(.chat-shell, .role-shell, .profile-shell, main.pet-window):has(> [data-window-controls]) {
+  margin-inline: 0;
+}
+html[data-native-window-titlebar] :not(.desk-shell) > [data-window-controls],
+html[data-native-window-titlebar] body:is([data-desk-view="center"],[data-desk-view="prefs"]) .desk-shell > [data-window-controls] {
+  min-height: 38px; height: 38px; flex: 0 0 38px; padding: 1.5px var(--pet-space-3,12px);
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+html[data-native-window-titlebar] [data-window-controls] > .pet-window-controls,
+html[data-native-window-titlebar] [data-window-controls] > [data-pet-close] { display: none !important; }
+html[data-native-window-titlebar] [data-window-controls][data-brand-moved]:not(:has(> button:not([hidden], [data-pet-close]))) {
+  height: 0; min-height: 0; flex: 0 0 0; padding: 0; margin: 0; border: 0; overflow: hidden;
+}
+html[data-native-window-titlebar] [data-window-controls][data-brand-moved] > .pet-window-title,
+html[data-native-window-titlebar] .chat-shell [data-window-controls] > .pet-window-title,
+html[data-native-window-titlebar] [data-window-controls]:has(> #back-login) > .pet-window-title,
+html[data-native-window-titlebar] body:is([data-desk-view="center"],[data-desk-view="prefs"]) .desk-shell [data-window-controls] > .pet-window-title {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+}
+html[data-native-window-titlebar] .chat-shell [data-window-controls] > #chat-layout { flex: none; margin-inline-start: auto; }
+html[data-native-window-titlebar] [data-native-brand-slot] { padding-block: 7px; }
+html[data-native-window-titlebar] [data-native-brand-slot] > .pet-titlebar-icon {
+  display: block; inline-size: var(--pet-titlebar-icon-size,26px); block-size: var(--pet-titlebar-icon-size,26px);
+  flex: none; object-fit: contain; border-radius: 8px; pointer-events: none;
+}
+@media(max-width:390px){
+  html[data-native-window-titlebar] .chat-shell > [data-window-controls] { gap: 4px; }
+}
+
+/* Compact desk surfaces retain their existing separate sizing, anchoring and close control. */
+html[data-native-window-titlebar="macos"] body:not([data-desk-view="center"],[data-desk-view="prefs"])
+.desk-shell > [data-window-controls] { padding-inline-start: max(78px, var(--pet-space-3,12px)); }
+html[data-native-window-titlebar] body[data-native-desk-frame="native"]:is([data-desk-view="center"],[data-desk-view="prefs"])
+.desk-shell.pet-window { border: 0; border-radius: 0; }
+html[data-native-window-titlebar] body:is([data-desk-view="center"],[data-desk-view="prefs"]) #desk-main {
+  padding-block-start: var(--pet-space-2,8px);
+}
+/* Don't flash a duplicate X when the compact Windows desk panel has just returned from its caption. */
+html[data-native-window-titlebar="windows"] body[data-native-desk-frame="compact"]:is([data-desk-view="quick"],[data-desk-view="attention"])
+.desk-shell [data-window-controls] > [data-pet-close] { display: inline-grid !important; }

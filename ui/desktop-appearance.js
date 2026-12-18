@@ -66,7 +66,11 @@
     invoke('desktop_popup_resize_info').then(info=>{
       if (info?.[0]!==true) return
       document.body.dataset.popupDragEnabled=''
-      document.querySelectorAll('[data-window-titlebar]').forEach(heading=>{ heading.dataset.popupDrag='' })
+      const hasNativeCaption=document.documentElement?.hasAttribute('data-native-window-titlebar')
+      document.querySelectorAll('[data-window-titlebar]').forEach(heading=>{
+        if(hasNativeCaption&&heading.hasAttribute('data-window-controls'))return
+        heading.dataset.popupDrag=''
+      })
       const controls='button, a, input, textarea, select, label, [contenteditable], [role="button"], wa-button'
       document.addEventListener('pointerdown',event=>{
         if (!event.isPrimary || event.button!==0 || event.defaultPrevented) return

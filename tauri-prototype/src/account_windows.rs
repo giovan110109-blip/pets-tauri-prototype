@@ -55,7 +55,7 @@ pub fn open_profile(app: &AppHandle) -> tauri::Result<()> {
 fn build(app: &AppHandle, label: &str, path: &str, title: &str, width: f64, height: f64,
     transparent: bool) -> tauri::Result<WebviewWindow> {
     let path_guard = path.split('?').next().unwrap_or_default().to_owned();
-    WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
+    crate::placement::build_business_window(WebviewWindowBuilder::new(app, label, WebviewUrl::App(path.into()))
         .title(title).inner_size(width, height).visible(false).focused(false).decorations(false)
         .resizable(false).transparent(transparent).shadow(false).skip_taskbar(true)
         .on_navigation(move |url| {
@@ -63,7 +63,7 @@ fn build(app: &AppHandle, label: &str, path: &str, title: &str, width: f64, heig
                 ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))) &&
                 url.port().is_none() && url.username().is_empty() && url.password().is_none() &&
                 url.path().trim_start_matches('/') == path_guard
-        }).build()
+        }), label)
 }
 
 #[tauri::command]
@@ -71,7 +71,7 @@ pub fn account_window(window: WebviewWindow, action: &str) -> Result<(), String>
     let label = window.label();
     let err = || "当前窗口无法执行此操作。".to_owned();
     let mode_size = |h| {
-        if window.is_maximized().unwrap_or(false){return Ok(());}
+        if window.is_maximized().unwrap_or(false)||window.is_fullscreen().unwrap_or(false){return Ok(());}
         if let Some((width,height)) = crate::desktop_appearance::preferred_popup_size(&window) {
             window.set_size(LogicalSize::new(width,height))
         } else { window.set_size(LogicalSize::new(382.,h)) }

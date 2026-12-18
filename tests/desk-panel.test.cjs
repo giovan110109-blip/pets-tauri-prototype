@@ -281,6 +281,6 @@ test('quick panel paints only one shared rounded shell, not the root canvas',()=
   assert.match(shared,/border: 1px solid var\(--pet-outline\)/)
   assert.match(shared,/border-radius: var\(--pet-radius-window\)/)
   assert.match(shared,/overflow: hidden/)
-  const build=read('tauri-prototype/src/notifications.rs').match(/WebviewWindowBuilder::new\(app,"desk-panel"[\s\S]+?\.build\(\)\?/)[0]
+  const build=read('tauri-prototype/src/notifications.rs').match(/build_business_window\(WebviewWindowBuilder::new\(app,"desk-panel"[\s\S]+?\), "desk-panel"\)\?/)[0]
   assert.match(build,/\.transparent\(true\)\.background_color\(tauri::window::Color\(0,0,0,0\)\)\.shadow\(false\)/)
 })

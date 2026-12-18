@@ -77,7 +77,10 @@
       fitBusy=true
       const currentView=view
       Promise.resolve(api.command('fit',{height,view:currentView})).then(res=>{
-        if(res?.ok){appliedFit=key;restoreAttempts=0}
+        if(res?.ok){
+          appliedFit=key;restoreAttempts=0
+          if(view===currentView&&typeof res.nativeFrame==='boolean'&&document.body)document.body.dataset.nativeDeskFrame=res.nativeFrame?'native':'compact'
+        }
         else if(res?.retry&&view===currentView&&restoreAttempts++<8)setTimeout(scheduleFit,80)
       }).catch(()=>{}).finally(()=>{
         fitBusy=false
@@ -380,7 +383,7 @@
     }else if(view==='center')setPage(centerFrom)
     else void dismiss()
   })
-  heading.onmousedown=e=>{if(e.button===0&&!e.target.closest('button'))void api.command('drag-window')}
+  heading.onmousedown=e=>{if(e.button===0&&!e.target.closest('button')&&!(document.documentElement?.hasAttribute('data-native-window-titlebar')&&['center','prefs'].includes(view)))void api.command('drag-window')}
   retry.onclick=()=>void read(true)
   if(window.ResizeObserver){
     const fitObserver=new window.ResizeObserver(scheduleFit)

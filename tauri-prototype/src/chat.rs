@@ -260,13 +260,12 @@ pub(crate) fn open_view(app:&AppHandle,view:&str)->tauri::Result<()>{
         return window.emit("prototype-chat-mode",view);
     }
     let (width,height)=app.state::<crate::desktop_appearance::Appearance>().chat_size();
-    let window=WebviewWindowBuilder::new(app,"chat",WebviewUrl::App("ui/chat.html".into()))
+    let window=crate::placement::build_business_window(WebviewWindowBuilder::new(app,"chat",WebviewUrl::App("ui/chat.html".into()))
         .title("醒酒器 · 桌宠聊天").inner_size(width,height).resizable(false).visible(false).focused(false).decorations(false)
         .transparent(true).shadow(false).skip_taskbar(true)
         .on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost"))) &&
-            url.port().is_none() && url.username().is_empty() && url.password().is_none() && url.path()=="/ui/chat.html")
-        .build()?;
+            url.port().is_none() && url.username().is_empty() && url.password().is_none() && url.path()=="/ui/chat.html"), "chat")?;
     crate::placement::show(app,&window)
 }
 

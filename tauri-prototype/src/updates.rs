@@ -325,7 +325,7 @@ fn payload(app:&AppHandle)->Value{
 fn present_window(app:&AppHandle,window:&WebviewWindow,focus:bool)->tauri::Result<()>{
     if focus{return crate::placement::show(app,window);}
     if !window.is_minimized().unwrap_or(false){
-        if !window.is_maximized().unwrap_or(false){
+        if !window.is_maximized().unwrap_or(false)&&!window.is_fullscreen().unwrap_or(false){
             crate::desktop_appearance::restore_popup(window);
             let _=crate::placement::position(app,window);
         }
@@ -335,12 +335,11 @@ fn present_window(app:&AppHandle,window:&WebviewWindow,focus:bool)->tauri::Resul
 }
 fn window(app:&AppHandle,focus:bool)->tauri::Result<WebviewWindow>{
     if let Some(window)=app.get_webview_window("update-prompt"){present_window(app,&window,focus)?;return Ok(window);}
-    let window=WebviewWindowBuilder::new(app,"update-prompt",WebviewUrl::App("ui/update-prompt.html".into()))
+    let window=crate::placement::build_business_window(WebviewWindowBuilder::new(app,"update-prompt",WebviewUrl::App("ui/update-prompt.html".into()))
         .title("醒酒器桌宠更新").inner_size(382.,326.).visible(false).focused(false).decorations(false).transparent(true).shadow(false).resizable(false)
         .on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
-            url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/update-prompt.html")
-        .build()?;
+            url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/update-prompt.html"), "update-prompt")?;
     let handle=app.clone();
     window.on_window_event(move|event|{
         match event {

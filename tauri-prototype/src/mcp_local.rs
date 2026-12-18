@@ -427,12 +427,11 @@ pub fn clear(app:&AppHandle){
 pub fn open(app:&AppHandle)->tauri::Result<()>{
     if current(app).is_none(){return crate::account_windows::open_account(app,None);}
     if let Some(window)=app.get_webview_window("mcp-settings"){return crate::placement::show(app,&window);}
-    let window=WebviewWindowBuilder::new(app,"mcp-settings",WebviewUrl::App("ui/mcp-settings.html".into()))
+    let window=crate::placement::build_business_window(WebviewWindowBuilder::new(app,"mcp-settings",WebviewUrl::App("ui/mcp-settings.html".into()))
         .title("本机 MCP · 醒酒器桌宠").inner_size(398.,350.).decorations(false).transparent(true).visible(false).focused(false).shadow(false).resizable(false)
         .skip_taskbar(true).on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
-            url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/mcp-settings.html")
-        .build()?;
+            url.port().is_none()&&url.username().is_empty()&&url.password().is_none()&&url.path()=="/ui/mcp-settings.html"), "mcp-settings")?;
     let result=crate::placement::show(app,&window);
     app.state::<Mcp>().wake.notify_one();
     result

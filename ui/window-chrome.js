@@ -1,5 +1,6 @@
 // Shared controls for the top-level frameless business windows; nested dialogs keep their own close.
 ;(() => {
+  if(window.__PET_NATIVE_TITLEBAR__===true || window.__PET_NATIVE_TITLEBAR__==='windows')return
   const header=document.querySelector('[data-window-controls]')
   const close=header?.querySelector(':scope > [data-pet-close]')
   const invoke=window.__TAURI__?.core?.invoke
