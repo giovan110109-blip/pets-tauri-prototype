@@ -15,17 +15,9 @@
   let view='quick',prefsFrom='quick',centerFrom='quick',filter='all',activeFriend,latest,pending=false,serial=0
   let attentionFromQuick=false
   let lastOpen=0,fitFrame,fitBusy=false,fitAgain=false,appliedFit
-  let draft, scheduleDraft,lastCompose=0, scheduleExpanded=false
-  const drafts=new Map(), expanded=new Set()
+  let scheduleDraft, scheduleExpanded=false
+  const expanded=new Set()
   let signature, error=false
-  function replyDraft(item){
-    const thread=item.target.mode?.split('/')[1] || item.key
-    const saved=drafts.get(thread)
-    if(saved?.clientId && saved.key!==item.key && latest?.data.items?.some(i=>i.key===saved.key&&i.target?.canReply))return saved
-    const next={...saved,key:item.key,thread,value:saved?.value||''}
-    drafts.set(thread,next)
-    return next
-  }
   const initialFor=name=>Array.from(String(name??'').trim())[0]||'友'
   const avatarCache=new Map()
   const inlineAvatar=src=>typeof src==='string'&&/^data:image\/(?:png|jpeg|webp|gif);base64,[\w+/]/.test(src)
@@ -108,7 +100,7 @@
         centerFrom=prev==='attention'?'attention':'quick'
         filter='all'
       }
-      view=next;main.scrollTop=0;draft=undefined;scheduleDraft=undefined;scheduleExpanded=false
+      view=next;main.scrollTop=0;scheduleDraft=undefined;scheduleExpanded=false
     }
     render()
     if(next!==prev)document.querySelector('#desk-page-title')?.focus?.()
@@ -116,35 +108,23 @@
   function apply(res){
     if(res?.ok && res.data){
       if(latest?.owner!==res.owner){
-        drafts.clear();expanded.clear();avatarCache.clear()
-        draft=undefined;scheduleDraft=undefined;retryHeart=undefined;lastOpen=0;lastCompose=0
+        expanded.clear();avatarCache.clear()
+        scheduleDraft=undefined;retryHeart=undefined;lastOpen=0
       }
       latest=res
-      if(draft&&!res.data.items?.some(i=>i.key===draft.key&&i.target?.canReply)){
-        drafts.delete(draft.thread);draft=undefined
-      }
       const entry=res.open
       if(Number.isSafeInteger(entry?.serial)&&entry.serial>lastOpen&&['quick','attention','center','prefs'].includes(entry.page)){
         lastOpen=entry.serial
         attentionFromQuick=false
         view=entry.page;centerFrom='quick';prefsFrom='quick';filter='all'
-        draft=undefined;scheduleDraft=undefined;scheduleExpanded=false;activeFriend=undefined
+        scheduleDraft=undefined;scheduleExpanded=false;activeFriend=undefined
         main.scrollTop=0
         render()
-      }
-      const intent=res.compose
-      if(intent?.serial && intent.serial>=lastOpen && intent.serial!==lastCompose && res.data.items?.some(i=>i.key===intent.key&&i.target?.canReply)){
-        lastCompose=intent.serial;view='center';filter='all'
-        draft=replyDraft(res.data.items.find(i=>i.key===intent.key));render()
-        const field=document.querySelector('.inline-reply input')
-        field?.scrollIntoView?.({block:'nearest'});field?.focus?.()
-        void api.command('compose-seen',{serial:intent.serial}).catch(()=>{})
-        return
       }
       if(activeFriend&&!res.friends?.some(f=>f.id===activeFriend))activeFriend=undefined
       // A background snapshot must not interrupt the IME, cursor or time picker.
       const next=JSON.stringify([res,Math.floor(Date.now()/60000)])
-      if(signature!==next && (!document.activeElement?.dataset?.deskEditing || pending || !draft && document.activeElement?.dataset?.deskEditing==='reply')){
+      if(signature!==next && (!document.activeElement?.dataset?.deskEditing || pending)){
         signature=next
         render()
       }
@@ -169,7 +149,6 @@
     try{
       const res=await api.command(type,input)
       if(!res?.ok){feedback(res?.message||'操作未成功，请重试。',true);return}
-      if(type==='reply'){drafts.delete(draft?.thread);draft=undefined}
       if(type==='settings'&&input?.setting==='schedule')scheduleDraft=undefined
       if(success)feedback(success)
       if(success==='爱心已送出')retryHeart=undefined
@@ -208,6 +187,8 @@
     }else if(item.status==='pending'&&item.category==='pending'){
       controls.append(button('拒绝',()=>action('respond',{key:item.key,decision:'reject'})),
         button(item.key.startsWith('group/')?'加入':'同意',()=>action('respond',{key:item.key,decision:'accept'}),'primary'))
+    }else if(item.category==='reminders'&&item.key.startsWith('message/')){
+      if(!item.read)controls.append(button('收到了',()=>action('confirm-friend-reminder',{key:item.key}),'primary'))
     }else if(item.status==='pending'&&item.category==='reminders'){
       controls.append(button('查看',()=>action('activate',{key:item.key})))
     }else if(item.status==='pending'&&item.category==='games'){
@@ -220,31 +201,10 @@
       const label=item.status==='pending'&&item.target.interaction==='football'?'去回踢':
         item.status==='pending'&&item.target.interaction==='photo'?'查看邀请':'查看'
       controls.append(button(label,()=>unreadThread?quick('unread',conv):action('activate',{key:item.key})))
-      if(item.target.canReply){
-        const replyButton=button('回复',()=>{
-          if(draft?.key!==item.key)draft=replyDraft(item)
-          render();document.querySelector('.inline-reply input')?.focus?.()
-        })
-        replyButton.dataset.deskReply='';controls.append(replyButton)
-      }
     }else{
       controls.append(el('span','caption',new Date(item.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})))
     }
     row.append(controls)
-    if(item.target?.canReply && item.key===draft?.key){
-      const owner=draft,form=el('div','inline-reply'),field=el('input','pet-field')
-      field.type='text';field.maxLength=500;field.value=owner.value;field.placeholder='快速回复';field.setAttribute('aria-label','回复'+item.title)
-      field.dataset.deskEditing='reply';field.disabled=pending
-      field.oninput=()=>{if(owner.value!==field.value){owner.value=field.value;owner.clientId=undefined}}
-      const send=()=>{
-        const text=owner.value.trim();if(!text||pending||owner!==draft)return
-        const retry=!!owner.clientId;owner.clientId??=crypto.randomUUID()
-        return action('reply',{key:item.key,text,clientId:owner.clientId,retry},'回复已发送')
-      }
-      field.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&e.keyCode!==229){e.preventDefault();send()}}
-      form.append(field,button('取消',()=>{drafts.delete(owner.thread);draft=undefined;render()}),button('发送',send,'primary'))
-      row.className+=' composing';row.append(form)
-    }
     return row
   }
   function quickView(friends){
@@ -300,7 +260,7 @@
         threads.set(key,row);rows.push(row)
       }else{
         const read=group.read!==false&&item.read!==false
-        if(item.key===draft?.key || (group.read&&!item.read&&group.key!==draft?.key))Object.assign(group,item)
+        if(group.read&&!item.read)Object.assign(group,item)
         group.read=read
         group.total++
         group.title=latest?.unreadConversations?.find(c=>c.conversation===conv)?.title || (conv.startsWith('pet-group:')?'群消息':group.title)
@@ -386,8 +346,6 @@
     interval.append(fields)
     section.append(interval,head('允许桌面提示'))
     for(const [key,label,caption] of [
-      ['private','私聊消息','隐藏正文，仅显示来源'],
-      ['group','群聊消息','仅提醒有人 @ 我'],
       ['gameTurn','游戏邀请与回合','不重复提醒正在玩的对局'],
       ['gameResult','游戏结果','关闭后仍在聊天中显示'],
     ])section.append(prefBlock(label,caption,p.desktop?.[key]!==false,'desktop',key))
@@ -456,11 +414,7 @@
     if(view==='prefs'&&scheduleExpanded){
       scheduleExpanded=false;scheduleDraft=undefined;render();main.querySelector?.('.schedule-note')?.focus?.()
     }else if(view==='prefs')setPage(prefsFrom)
-    else if(view==='center'&&draft){
-      const key=draft.key;draft=undefined;render()
-      Array.from(main.querySelectorAll?.('[data-notice-key]')??[]).find(row=>row.dataset.noticeKey===key)
-        ?.querySelector?.('[data-desk-reply]')?.focus?.()
-    }else if(view==='center')setPage(centerFrom)
+    else if(view==='center')setPage(centerFrom)
     else if(view==='attention'&&attentionFromQuick)setPage('quick')
     else void dismiss()
   })

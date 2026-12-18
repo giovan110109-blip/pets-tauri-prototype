@@ -76,6 +76,52 @@
     let disposed = false, decision
     let pending = false
     let game = null
+    let directMulti = false, selectedId = !scope.groupId && target?.gameId || ''
+    let drawings = [], nextCursor = '', paged = false
+    const readPath = (id = selectedId) => query + (id ? '&gameId=' + encodeURIComponent(id) : '')
+    function mergePage(data, append = false) {
+      if (scope.groupId || data?.directMulti !== true || !Array.isArray(data.games)) return
+      directMulti = true
+      const rows = data.games.filter(row => typeof row?.id === 'string')
+      const merged = new Map()
+      for (const row of append ? [...drawings,...rows] : [...rows,...drawings]) {
+        if (!merged.has(row.id)) merged.set(row.id,row)
+      }
+      drawings = [...merged.values()]
+      if (append || !paged) nextCursor = data.nextCursor || ''
+      if (append) paged = true
+    }
+    function selectDrawing(id) {
+      if (pending || id === game?.id) return
+      return transact(() => api(readPath(id)), data => {
+        if (data?.game?.id !== id) throw Error('这张画暂时无法打开。')
+        applyGame(data); render(true)
+      })
+    }
+    function directActions(body) {
+      const section = $('div','pet-draw-row pet-draw-direct-actions')
+      if (drawings.length > 1 || nextCursor) {
+        const picker = $('select','pet-field pet-select')
+        picker.setAttribute('aria-label','选择画作')
+        drawings.forEach((row,index) => {
+          const status = row.status === 'active'
+            ? (row.isDrawer ? '等好友猜' : row.myResult === 'wrong' ? '猜错，可再猜' : '待猜')
+            : row.status === 'revealed' ? (row.correctCount ? '已猜对' : '已揭晓') : '已结束'
+          const text = (index+1) + ' · ' + (row.isDrawer?'我画的':'好友画的') + ' · ' + status + (row.hint ? ' · '+row.hint : '')
+          const option = $('option','',text)
+          option.value = row.id; picker.append(option)
+        })
+        picker.value = game?.id || ''
+        picker.onchange = () => { const id=picker.value; picker.value=game?.id || ''; void selectDrawing(id) }
+        section.append(picker)
+      }
+      if (nextCursor) section.append(button('更早的画', () => {
+        const cursor = nextCursor
+        return transact(() => api(query+'&cursor='+encodeURIComponent(cursor)), data => { mergePage(data,true);render() })
+      }))
+      section.append(button('画一张',loadingTerms,'primary'))
+      body.prepend(section)
+    }
     let deadline = null
     let lastSync = 0
     let syncing = false, refreshQueued = false
@@ -83,9 +129,18 @@
     const expiredLocally = () => deadline !== null && performance.now() >= deadline
     function applyGame(data) {
       const next=data?.game ?? null
-      if(next && game && Number.isSafeInteger(next.version) && Number.isSafeInteger(game.version) && next.version<game.version) return false
+      mergePage(data)
+      if(next && game && (!directMulti || next.id===game.id) && Number.isSafeInteger(next.version) && Number.isSafeInteger(game.version) && next.version<game.version) return false
       if (decision && (game?.id !== next?.id || game?.version !== next?.version || game?.status !== next?.status)) decision.abort()
       game = next
+      if (directMulti && game) {
+        selectedId = game.id
+        const index = drawings.findIndex(row=>row.id===game.id)
+        const {id,isDrawer,status,myResult,correctCount,hint} = game
+        const summary = {id,isDrawer,status,myResult,correctCount,hint}
+        if (index < 0) drawings.unshift(summary)
+        else drawings[index] = {...drawings[index],...summary}
+      }
       onRoundVisible?.(game?.id || null)
       if(typeof data?.groupOrganizer==='boolean')groupOrganizer=data.groupOrganizer
       deadline = Number.isFinite(game?.invite?.remainingMs) ? performance.now()+game.invite.remainingMs : null
@@ -198,7 +253,8 @@
     function load({ replay = false } = {}) {
       const first = !wrapper.childElementCount
       if (first) base('你画我猜', '正在加载…').header.append(button('重试', () => load({ replay: true })))
-      return transact(() => api(query), data => {
+      return transact(() => api(readPath()), data => {
+        if (selectedId && data?.game?.id !== selectedId) throw Error('这张画暂时无法打开。')
         const before = game
         applyGame(data)
         const sameRound = before?.id && before.id === game?.id
@@ -340,7 +396,8 @@
       displaySeries(body,null,true)
     }
     function compose() {
-      const { body } = base('画给' + label)
+      const { body, header } = base('画给' + label)
+      if (directMulti && game) header.append(button('看画作',()=>{writing=false;render();void sync(true)}))
       const term = draft.termId==='custom' ? {label:draft.customTerm||'自定义'} : terms.find(t => t.id === draft.termId)
       const row = $('div', 'pet-draw-row pet-draw-between')
       row.append($('strong', 'pet-draw-term', '题目：' + (term?.label || '')))
@@ -469,7 +526,20 @@
         if (!pixels.some((v, i) => i % 4 === 3 && v > 0)) { note('画板还是空的。', true); return }
         const request = { ...scope, termId: draft.termId, strokes: draft.strokes,
           ...(draft.termId==='custom'?{customTerm:draft.customTerm?.trim()}:{}),...(draft.hint?.trim()?{hint:draft.hint.trim()}:{}) }
-        transact(() => api('draw/start', request), data => {
+        transact(async () => {
+          if (directMulti) {
+            // Reuse the UUID only for an identical draft; a lost response must not send two drawings.
+            const bytes = new TextEncoder().encode(JSON.stringify(request))
+            const digest = await crypto.subtle.digest('SHA-256',bytes)
+            const fingerprint = Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('')
+            if (draft.delivery?.fingerprint !== fingerprint) {
+              draft.delivery = {fingerprint,clientId:crypto.randomUUID()}
+              saveDraft()
+            }
+            request.clientId = draft.delivery.clientId
+          }
+          return api('draw/start', request)
+        }, data => {
           applyGame(data)
           writing = false
           draft = blank()
@@ -546,6 +616,7 @@
       if (['cancelled','expired','lobby'].includes(round.status)) {
         const { header, body } = base(round.competition?'群赛':round.status==='cancelled'?'邀请已取消':'邀请已超时')
         header.append(button('刷新', () => load()))
+        if (directMulti) { directActions(body); return }
         displaySeries(body,round,true)
         if(!round.competition||round.competition.phase==='finished')body.append(button('再发一张画',loadingTerms,'primary'))
         return
@@ -553,6 +624,7 @@
       const { header, body } = base(ended ? '答案揭晓' : mine ? (scope.groupId ? '等大家来猜' : '等' + label + '来猜') : (standalone ? label + ' · 猜画' : '收到一张画'),
         mine && ended ? '' : ended ? '' : mine ? '只有你看得到题目。' : '可以边看重播边猜。')
       header.append(button('刷新', () => load()))
+      if (directMulti) directActions(body)
       const status = $('div', 'pet-draw-row pet-draw-between')
       if ((mine || ended) && round.term) status.append($('strong', 'pet-draw-term', (ended ? '答案：' : '题目：') + round.term))
       else status.append($('strong', 'pet-draw-term', '你画我猜'))
@@ -646,7 +718,7 @@
         if (round.myResult === 'wrong' && attempts === 0) {
           body.append($('p', 'pet-draw-muted', '三次机会已用完，本局未猜中。'))
         }
-        if(!scope.groupId){
+        if(!scope.groupId && !directMulti){
           const n=round.nextTurn
           const action=decision=>transact(()=>api('draw/next-turn',{...scope,gameId:round.id,version:round.version,decision,offerId:n?.id}),data=>{applyGame(data);render()},true)
           if(!n&&!mine)body.append(button('换我画',()=>action('request'),'primary'))
@@ -655,7 +727,7 @@
           else if(n.state==='accepted')body.append($('p','pet-draw-muted','已同意换画，等对方出题。'))
           else if(n.mine)body.append($('p','pet-draw-muted','等对方同意后再画。'),button('撤回邀请',()=>action('cancel')))
           else body.append($('p','pet-draw-muted','对方想接力出题。'),button('拒绝',()=>action('reject')),button('同意换画',()=>action('accept'),'primary'))
-        }else if(!round.competition||round.competition.phase==='finished') body.append(button('画下一题',loadingTerms,'primary'))
+        }else if(scope.groupId && (!round.competition||round.competition.phase==='finished')) body.append(button('画下一题',loadingTerms,'primary'))
       } else if (mine) {
         if (round.invite?.canCancel) {
           const cancel = button('取消邀请', () => {
@@ -743,7 +815,7 @@
       updateClock()
       if (writing) return
       if (pending || syncing) {if(force)refreshQueued=true;return}
-      if (!force && game?.status !== 'active' && !(game?.status==='revealed'&&!scope.groupId) && !scope.groupId) return
+      if (!force && !directMulti && game?.status !== 'active' && !(game?.status==='revealed'&&!scope.groupId) && !scope.groupId) return
       refreshQueued=false
       const now = performance.now()
       if (!force && now-lastSync < (standalone ? 4000 : 10000)) return
@@ -751,15 +823,16 @@
       syncing = true
       const before = game
       try {
-        const data = await api(query)
-        if (!alive() || pending || game !== before) return
+        const data = await api(readPath())
+        if (!alive() || writing || pending || game !== before || (selectedId && data?.game?.id !== selectedId)) return
+        const priorList = directMulti ? JSON.stringify(drawings) : ''
         const oldInput = wrapper.querySelector('.pet-draw-footer input')
         const focused = oldInput && document.activeElement === oldInput
         if(!applyGame(data))return
-        if (before?.version !== game?.version || before?.status !== game?.status || before?.id !== game?.id || before?.nextTurn?.id!==game?.nextTurn?.id || before?.competition?.drawer!==game?.competition?.drawer || before?.competition?.readyCount!==game?.competition?.readyCount) {
+        if ((directMulti && priorList !== JSON.stringify(drawings)) || before?.version !== game?.version || before?.status !== game?.status || before?.id !== game?.id || before?.nextTurn?.id!==game?.nextTurn?.id || before?.competition?.drawer!==game?.competition?.drawer || before?.competition?.readyCount!==game?.competition?.readyCount) {
           render()
           const next = wrapper.querySelector('.pet-draw-footer input')
-          if (oldInput && next && before.id === game?.id) {
+          if (oldInput && next && before?.id === game?.id) {
             next.value = oldInput.value
             if (focused) next.focus({preventScroll:true})
           }

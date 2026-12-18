@@ -419,7 +419,7 @@ test('unread badge remains during an occupied animation until the conversation i
   assert.equal(f.messageNotice.hidden,false)
   assert.equal(f.read('currentMotion'),'water')
   await f.advance(2400)
-  assert.equal(f.messageNotice.textContent,'提醒 1')
+  assert.doesNotMatch(f.messageNotice.textContent||'',/提醒|1/)
   f.callbacks.deskCount({unreadChats:0,unreadChatsExact:true})
   assert.equal(f.messageNotice.hidden,true)
 })

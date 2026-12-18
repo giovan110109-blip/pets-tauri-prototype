@@ -80,3 +80,6 @@
 .pet-draw .pet-draw-series .pet-button,.pet-draw-series-limit{min-height:var(--pet-control-height)}
 .pet-draw-series-limit{width:auto;max-width:100%}
 .pet-draw-category{margin-inline-start:0;min-width:0;max-width:100%;flex:1 1 96px}
+
+.pet-draw-direct-actions { flex-wrap: wrap; }
+.pet-draw-direct-actions select { flex: 1 1 130px; width: 0; min-width: 0; }

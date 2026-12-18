@@ -3,28 +3,11 @@ const body = document.querySelector('#body')
 const time = document.querySelector('#time')
 const category = document.querySelector('#reminder-category')
 const categories = new Map([
-  ['daily', '日常提醒'], ['scheduled', '定时提醒'], ['friend', '好友提醒'], ['game', '游戏提醒'], ['friend-invite','好友申请'], ['group-invite','群聊邀请'], ['message','新消息'], ['summary','免打扰'],
+  ['daily', '日常提醒'], ['scheduled', '定时提醒'], ['friend', '好友提醒'], ['game', '游戏提醒'], ['friend-invite','好友申请'], ['group-invite','群聊邀请'], ['summary','免打扰'],
 ])
 const bubble = document.querySelector('.bubble')
 const confirm = document.querySelector('#confirm-reminder')
 const decline = document.querySelector('#decline')
-const quickReply=document.querySelector('#quick-reply')
-quickReply?.addEventListener('click',async()=>{
-  if(quickReply.disabled)return
-  const serial=noticeSerial;quickReply.disabled=true
-  try{const r=await window.pet.openQuickReply();if(r?.ok||serial!==noticeSerial)return;throw Error()}
-  catch{if(serial===noticeSerial){status.textContent='暂时无法打开回复。';status.hidden=false;size()}}
-  finally{if(serial===noticeSerial)quickReply.disabled=false}
-})
-const openChat = document.querySelector('#open-chat')
-openChat?.addEventListener('click', async () => {
-  if (openChat.disabled) return
-  openChat.disabled = true
-  try {
-    const result = await window.pet.openChatMessage()
-    if (!result?.ok) {status.textContent='暂时无法打开原消息。';status.hidden=false;size()}
-  } finally {openChat.disabled=false}
-})
 const snooze = document.querySelector('#snooze')
 const snoozePanel=document.querySelector('#timer-snooze-options')
 const defaultSnooze=document.querySelector('#snooze-default')
@@ -84,8 +67,6 @@ window.pet.onReminder((reminder, id) => {
   ++noticeSerial
   inviteKind=['group-invite','friend-invite'].includes(kind)?kind:null
   bubble.dataset.kind = kind
-  if(quickReply){quickReply.hidden=kind!=='message'||!id||!window.pet.openQuickReply;quickReply.disabled=false}
-  if(openChat) openChat.hidden = !['friend','message'].includes(kind) || !id || !window.pet.openChatMessage
   kindOfNotice=kind;timerNotice++;timerBusy=timerSettled=false
   syncTimerControls()
   snooze.hidden = kind !== 'scheduled'
@@ -104,10 +85,10 @@ window.pet.onReminder((reminder, id) => {
   game = reminder.game
   decline.hidden = kind==='scheduled' || !inviteKind && (game?.kind !== 'gomoku' || game.version !== 1)
   decline.disabled = false
-  confirm.hidden = ['message','scheduled'].includes(kind) || (!inviteKind && !id && !game)
-  confirm.textContent = inviteKind ? (kind==='group-invite'?'加入':'同意') : !game ? '收到啦' : game.kind === 'draw' ? '去猜画' : game.event === 'invite' || game.version === 1 ? '查看邀请' : '继续下棋'
+  confirm.hidden = kind==='scheduled' || (!inviteKind && !id && !game)
+  confirm.textContent = inviteKind ? (kind==='group-invite'?'加入':'同意') : !game ? (kind==='friend'?'收到了':'收到啦') : game.kind === 'draw' ? '去猜画' : game.event === 'invite' || game.version === 1 ? '查看邀请' : '继续下棋'
   confirm.disabled = false
-  const dismissAtTitle=kind==='scheduled'||kind==='message'||Boolean(inviteKind||id||game)
+  const dismissAtTitle=kind==='scheduled'||Boolean(inviteKind||id||game)
   if(timerClose){
     const label=kind==='scheduled'?'关闭定时提醒':inviteKind||game?'稍后处理':'关闭提醒'
     timerClose.hidden=!dismissAtTitle

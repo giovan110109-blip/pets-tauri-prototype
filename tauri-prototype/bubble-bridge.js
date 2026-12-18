@@ -23,8 +23,6 @@
     resizeBubble:height=>request('resize',height),
     respondInvite:decision=>request(decision==='accept'?'invite-accept':'invite-reject'),
     decline:()=>request('decline'),
-    openChatMessage:()=>request('open-chat'),
-    openQuickReply:()=>request('quick-reply'),
     snooze:minutes=>request(minutes==null?'snooze':'snooze:'+minutes),
     finishTimer:()=>request('timer-done'),
     skipTimer:()=>request('timer-skip'),

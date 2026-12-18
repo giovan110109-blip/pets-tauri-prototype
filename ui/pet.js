@@ -851,8 +851,7 @@ const footballTurns = new Map()
 const footballAnimated = new Set()
 const footballQueue = []
 const reduceFootballMotion = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true
-let footballConfirmId, footballConfirmUntil=0
-let footballBusy, footballAnimation, footballTimer, footballAskTimer, footballTransit, footballTransitTimer, footballFlightRevision = 0
+let footballBusy, footballAnimation, footballTimer, footballTransit, footballTransitTimer, footballFlightRevision = 0
 function paintFootball() {
   if (!football) return
   clearTimeout(footballTimer)
@@ -861,9 +860,7 @@ function paintFootball() {
   const turn = footballTurns.values().next().value
   football.hidden = !turn || !isVisible || Boolean(footballTransit)
   if (turn) {
-    const asking=footballConfirmId===turn.id && footballConfirmUntil>now
-    footballReply.classList.toggle('ask-return',asking)
-    footballReply.setAttribute('aria-label',asking?'确认回踢足球':turn.failed?'回踢失败，点球重试':'回踢足球')
+    footballReply.setAttribute('aria-label',turn.failed?'回踢失败，点球重试':'回踢足球')
     footballReply.disabled = Boolean(footballBusy)
     footballTimer = setTimeout(paintFootball, Math.max(0, turn.until - now + 5))
   }
@@ -873,8 +870,6 @@ function clearFootball() {
   footballAnimated.clear()
   footballQueue.length = 0
   clearTimeout(footballTransitTimer)
-  clearTimeout(footballAskTimer)
-  footballConfirmId=undefined;footballConfirmUntil=0
   footballTransit = undefined
   footballFlightRevision++
   footballBusy = undefined
@@ -1028,13 +1023,7 @@ footballReply?.addEventListener('click', async () => {
   paintFootball()
   let reply
   try {
-    const quick=await window.pet.footballQuick?.().catch(()=>null)
-    if(footballBusy!==turn || footballTurns.get(turn.id)!==turn || turn.until<=Date.now()){if(footballBusy===turn){footballBusy=undefined;paintFootball()}return}
-    if(!(quick?.ok && quick.enabled===true) && !(footballConfirmId===turn.id && footballConfirmUntil>Date.now())){
-      footballConfirmId=turn.id;footballConfirmUntil=Date.now()+4000;footballBusy=undefined;paintFootball()
-      clearTimeout(footballAskTimer);footballAskTimer=setTimeout(paintFootball,4010);return
-    }
-    footballConfirmId=undefined;reply=await window.pet.replyFootball(turn.conversationId,turn.id,turn.clientId)
+    if(footballTurns.get(turn.id)===turn && turn.until>Date.now())reply=await window.pet.replyFootball(turn.conversationId,turn.id,turn.clientId)
   } catch {}
   if (footballBusy !== turn) return
   footballBusy = undefined
@@ -1248,7 +1237,6 @@ function paintReminderBadge(){
   const other=reminderCounts?.reminderCount ?? reminderCounts?.pending ?? legacyGameCount
   const count=conversations+other
   reminderBadge.hidden=!count
-  reminderBadge.textContent=count?'提醒 '+count:''
   reminderBadge.setAttribute('aria-label','打开提醒，共 '+count+' 项')
 }
 window.pet.onChatUnread(unread=>{
@@ -1263,9 +1251,9 @@ window.pet.onGameNotices?.(items=>{
 })
 reminderBadge?.addEventListener('click',event=>{
   if(event.detail>1 || reminderBadge.hidden)return
-  const unread=unreadChatCount(), other=reminderCounts?.reminderCount??reminderCounts?.pending??legacyGameCount
-  if(unread===1&&!other)void window.pet.openChat(true)
-  else if(window.pet.openDesktopReminder)void window.pet.openDesktopReminder()
+  const unread=unreadChatCount()
+  if(window.pet.openDesktopReminder)void window.pet.openDesktopReminder()
+  else if(unread)void window.pet.openChat(true)
   else void window.pet.openDeskPanel?.()
 })
 messageButton.addEventListener('click', () => window.pet.openChat())

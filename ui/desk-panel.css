@@ -53,9 +53,8 @@ h1,h2,p{margin:0}h1{font-size:19px}h2{font-size:14px}
 .pref-check{display:flex;align-items:center;justify-content:space-between;gap:9px}
 .center-tools{display:flex;justify-content:space-between;gap:5px}
 
-.row.composing{flex-wrap:wrap}.inline-reply,.schedule-row,.schedule-enable{display:flex;gap:5px;align-items:center}
-.inline-reply{flex-basis:100%}.inline-reply input{flex:1;min-width:45px}
-.inline-reply input,.schedule-row input[type=time]{min-height:var(--pet-control-height);padding:4px 8px}.schedule-row input[type=time]{width:auto}
+.schedule-row,.schedule-enable{display:flex;gap:5px;align-items:center}
+.schedule-row input[type=time]{min-height:var(--pet-control-height);padding:4px 8px}.schedule-row input[type=time]{width:auto}
 .schedule-row{flex-wrap:wrap}.schedule-enable{width:100%;font-weight:650}.schedule-enable input{accent-color:#9d432b}
 
 /* 产品界面使用原稿 01 / 02 的单窗口层次；不把画板背景或示例用户当成产品内容。 */

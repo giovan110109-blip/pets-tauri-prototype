@@ -906,14 +906,6 @@
       if (pending) grid.lastElementChild.append(el('span', 'chat-social-tile-dot'))
     }
     drawer.replaceChildren(row, grid)
-    if (!group && state.footballEnabled && pet.footballQuick) {
-      const label=el('label','pet-quick-return'), box=el('input')
-      box.type='checkbox'; box.disabled=true; label.append(box,document.createTextNode('快捷回踢')); drawer.append(label)
-      pet.footballQuick().then(r=>{if(r?.ok){box.checked=r.enabled===true;box.disabled=false}}).catch(()=>{})
-      box.onchange=async()=>{const next=box.checked;box.disabled=true
-        try { const r=await pet.footballQuick(next); if(!r?.ok)throw Error();box.checked=r.enabled===true }
-        catch {box.checked=!next;window.petFeedback?.toast('设置未保存')} finally {box.disabled=false}}
-    }
     drawer.hidden = false
     drawerTrigger.setAttribute('aria-expanded', 'true')
     anchor()

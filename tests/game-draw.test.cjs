@@ -189,6 +189,97 @@ async function testRunner() {
     delayed({ game: null })
     await wait()
     check(!root.childNodes.length, 'late response ignored')
+    // Real mount and pointer/submit flows through the new negotiated private API.
+    const pieces = [], peerWrites = [], delivered = new Map()
+    let dropAck = false
+    let player='a', initialTarget='', incomingNotice
+    const people = {a:'b', b:'a'}
+    const gameView = row => row && {
+      id:row.id, status:row.status, version:row.version, isDrawer:row.author===player,
+      strokes:row.strokes, myGuesses:row.guesses, myCanGuess:row.author!==player && row.status==='active',
+      myAttemptsLeft:3-row.guesses.length, myResult:row.guesses.at(-1)?.correct?'correct':row.guesses.length?'wrong':undefined,
+      correctCount:Number(row.guesses.some(g=>g.correct)), hint:row.hint,
+      ...(row.author===player || row.status==='revealed'?{term:'猫砂盆'}:{}),
+      ...(row.status==='revealed'?{guesses:row.guesses}:{}),
+    }
+    let delayedRead
+    const manyApi=async(path,body)=>{
+      if(path==='draw/terms')return {terms:[{id:'sandbox',label:'猫砂盆'}]}
+      const params=new URLSearchParams(path.split('?')[1]), id=body?.gameId || params.get('gameId')
+      let item=id?pieces.find(p=>p.id===id):pieces[0]
+      if(id && !item)throw Error('这幅画不存在')
+      if(body){
+        check(body.peerId===people[player],'new endpoint must be peer scoped');peerWrites.push([path,body.gameId])
+        if(path==='draw/start'){
+          check(/^[a-f0-9-]{36}$/.test(body.clientId),'stable client UUID')
+          if(delivered.has(body.clientId))return {game:gameView(delivered.get(body.clientId))}
+          item={id:String(pieces.length+1).padStart(24,'0'),author:player,version:1,status:'active',hint:body.hint,strokes:body.strokes,guesses:[]}
+          pieces.unshift(item);delivered.set(body.clientId,item)
+          if(dropAck){dropAck=false;throw Error('发送回执丢失')}
+        }else if(path==='draw/guess'){
+          check(item.author!==player&&item.status==='active','must select an actionable drawing')
+          const correct=body.answer==='猫砂盆'
+          item.guesses.push({answer:body.answer,correct,userId:player});item.version++
+          if(correct||item.guesses.length===3)item.status='revealed'
+        }else throw Error('unexpected invitation or approval request')
+        return {game:gameView(item)}
+      }
+      const cursor=params.get('cursor'), offset=cursor?pieces.findIndex(p=>p.id===cursor)+1:0, page=pieces.slice(offset,offset+2)
+      const response={directMulti:true,game:gameView(item)||null,games:page.map(gameView),
+        nextCursor:pieces.length>offset+2?page.at(-1).id:null}
+      if(delayedRead?.waiting){const held=delayedRead;held.waiting=false;await new Promise(resolve=>{held.finish=resolve})}
+      return response
+    }
+    const enter=async(user,targetId='')=>{
+      cleanup?.();player=user;initialTarget=targetId
+      cleanup=window.PetDrawGame.mount({root,api:manyApi,target:{peerId:people[user],userId:user,label:'好友',gameId:initialTarget},
+        onNotice:fn=>{incomingNotice=fn}});await wait()
+    }
+    const choose=async id=>{
+      const picker=root.querySelector('[aria-label="选择画作"]')
+      check(picker&&[...picker.options].some(o=>o.value===id),'select reachable drawing '+id)
+      picker.value=id;picker.dispatchEvent(new Event('change'));await wait()
+    }
+    const send=async text=>{
+      click(pieces.length?'画一张':'画一张给好友');await wait()
+      const current=root.querySelector('canvas.is-editable');check(current,'always writable')
+      drawAt(current,'pointerdown',.2,.3);drawAt(current,'pointerup',.2,.3)
+      click('添加提示');const hint=root.querySelector('.pet-draw-hint');hint.value=text;hint.dispatchEvent(new Event('input'))
+      click('发送')
+      for(let i=0;i<30&&root.getAttribute('aria-busy')!=='false'&&root.querySelector('[aria-busy="true"]');i++)await wait()
+      await wait()
+    }
+    const submit=async text=>{
+      const input=root.querySelector('[aria-label="输入答案"]');check(input,'guess input')
+      input.value=text;click('猜一下');await wait()
+    }
+    await enter('a');dropAck=true;await send('第一幅')
+    check(root.textContent.includes('发送回执丢失') && pieces.length===1,'lost ack leaves draft open')
+    click('发送');for(let i=0;i<30&&root.querySelector('[aria-busy="true"]');i++)await wait()
+    check(pieces.length===1&&root.textContent.includes('已发送'),'same draft retried without duplicate')
+    const firstId=pieces[0].id
+    await send('第二幅');const secondId=pieces[0].id
+    await send('第三幅');const thirdId=pieces[0].id
+    check(pieces.length===3 && pieces.every(p=>p.status==='active'),'three sent without replies')
+    await enter('b',secondId)
+    check(root.querySelector('[aria-label="选择画作"]').value===secondId && root.textContent.includes('提示：第二幅'),'deep link selects actual drawing, not latest')
+    await submit('错误');check(root.textContent.includes('猜错')&&root.textContent.includes('还可猜 2 次'),'marked wrong on second')
+    click('更早的画');await wait();await choose(firstId)
+    check(root.textContent.includes('提示：第一幅')&&root.textContent.includes('还可猜 3 次'),'older independent game version and guesses')
+    await submit('猫砂盆')
+    check(root.textContent.includes('你赢了') && !root.textContent.includes('同意换画'),'correct without handshake')
+    await choose(secondId)
+    check(root.textContent.includes('错误')&&root.textContent.includes('还可猜 2 次'),'saved wrong result only on selected drawing')
+    await send('回画')
+    check(pieces[0].author==='b'&&pieces.find(p=>p.id===thirdId).guesses.length===0,'other player may send whilst their other guesses pending')
+    await choose(thirdId);await submit('另一个错误')
+    check(peerWrites.filter(w=>w[0]==='draw/guess').map(w=>w[1]).join() === [secondId,firstId,thirdId].join(),'mutations target exact ID')
+    // Out-of-order background response from a previous selection must be ignored.
+    delayedRead={waiting:true};incomingNotice({gameId:firstId,version:20});await wait()
+    await choose(secondId);delayedRead.finish?.();await wait()
+    check(root.querySelector('[aria-label="选择画作"]').value===secondId&&root.textContent.includes('提示：第二幅'),'late refresh cannot replace selection')
+    check(!root.textContent.includes('同意换画')&&!root.textContent.includes('撤回邀请') && root.scrollWidth<=root.clientWidth,'no approval or 300px overflow')
+    cleanup?.()
     result.textContent = 'PASS'
   } catch (error) {
     result.textContent = 'FAIL: ' + error.message

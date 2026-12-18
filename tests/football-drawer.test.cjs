@@ -119,7 +119,7 @@ test('desktop football works on an idle-only pet, sends only on click, and stays
   const ball = {hidden:true, animate(frames,opts) {this.frames=frames; this.opts=opts; return this.animation={cancel(){}}}}
   const reply = {classList:{toggle(){}},addEventListener(_,fn){this.click=fn},setAttribute(key,value){this[key]=value}}
   const wrapper = {hidden:true}
-  const player = {footballQuick:async()=>({ok:true,enabled:true}),onFootballArrival:fn=>events.arrival=fn,onFootballKick:fn=>events.kick=fn,onFootballClear:fn=>events.clear=fn,
+  const player = {footballQuick:async()=>{throw Error("No quick-return setting should be consulted")},onFootballArrival:fn=>events.arrival=fn,onFootballKick:fn=>events.kick=fn,onFootballClear:fn=>events.clear=fn,
     onFootballReplied:fn=>events.replied=fn,
     replyFootball(...args){pending.push(args); return Promise.resolve(pending.length===1 ? {ok:false,status:503} : {ok:true,data:{id:'kick'}})}}
   const context = {lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,window:{pet:player},document:{querySelector:sel=>({
@@ -134,7 +134,8 @@ test('desktop football works on an idle-only pet, sends only on click, and stays
   assert.doesNotMatch(fs.readFileSync(join(__dirname,'../ui/pet.html'),'utf8'),/pet-football-label|点球回踢/)
   assert.equal(pending.length,0)
   assert.ok(ball.frames.some(frame=>frame.transform.includes('rotate(')))
-  await reply.click()
+  await Promise.all([reply.click(),reply.click()])
+  assert.equal(pending.length,1,'double click must not send twice')
   assert.equal(reply['aria-label'],'回踢失败，点球重试')
   assert.equal(wrapper.hidden,false)
   await reply.click()
@@ -374,4 +375,18 @@ test('returned ball enters off-screen and visibly rolls on the ground before lan
   assert.equal(done,false)
   next(1194)
   assert.equal(done,true)
+})
+
+test('the selected friend gets the ball on first click, with no confirmation and no in-flight or stale send',()=>{
+  const vm=require('node:vm')
+  const source=fs.readFileSync(join(__dirname,'../ui/chat.js'),'utf8')
+  const start=source.indexOf('function beginFootball(')
+  const end=source.indexOf('function refreshFootballCards',start)
+  const calls=[]
+  const state={selected:{conversationId:'friend-A'},friends:{footballVersion:1},canSend:()=>true,sending:false,isGroup:()=>false,sendCurrent:value=>{calls.push([state.selected.conversationId,value.kind]);state.sending=true}}
+  vm.runInNewContext(source.slice(start,end),state)
+  state.beginFootball({conversationId:'friend-B'})
+  state.beginFootball({conversationId:'friend-A'})
+  state.beginFootball({conversationId:'friend-A'})
+  assert.deepEqual(calls,[['friend-A','football']])
 })

@@ -68,12 +68,9 @@ async function openSocialRecord(id,quick) {
 function isFootball(message) {
   return message?.kind === 'text' && message.interaction === 'football'
 }
-async function beginFootball(entry) {
-  if (selected?.conversationId !== entry.conversationId || friends?.footballVersion !== 1 || !canSend() || sending) return
-  const accepted = await petFeedback.confirm({ title: '踢足球', message: '传给「' + conversationName(entry) + '」？', confirmLabel: '传球' })
-  if (accepted && selected?.conversationId === entry.conversationId && friends?.footballVersion === 1 && !isGroup(selected)) {
-    void sendCurrent({ kind: 'football' })
-  }
+function beginFootball(entry) {
+  if (selected?.conversationId !== entry.conversationId || friends?.footballVersion !== 1 || !canSend() || sending || isGroup(selected)) return
+  void sendCurrent({ kind: 'football' })
 }
 function refreshFootballCards() {
   let latest
@@ -731,9 +728,7 @@ function addMessages(items, position, animateReactions = false) {
         if(deciding || !valid())return
         deciding=true
         try {
-          const quick=await pet.footballQuick?.().catch(()=>null)
           if(!valid())return
-          if(!(quick?.ok && quick.enabled===true) && !await petFeedback.confirm({title:'回踢足球',message:'把这颗球踢回去？',confirmLabel:'回踢'}))return
           if(valid())await sendCurrent({kind:'football',footballReplyTo:message.id})
         } finally {deciding=false}
       }
@@ -1814,7 +1809,11 @@ async function refreshFriends(fresh = false) {
   } else if (friends.legacy && mode === 'directory') mode = undefined
   else if (!mode && !next && !friends.legacy) mode = isGroup(selected) ? 'groups' : 'directory'
   switchConversation(next, !wasKnown)
-  if(quick){restoreSocial=undefined;if(next)void openSocialRecord(undefined,quick);}
+  if(quick){
+    restoreSocial=undefined
+    if(quick==='compose'){if(!mode&&!field.disabled)field.focus({preventScroll:true})}
+    else if(next)void openSocialRecord(undefined,quick)
+  }
   if ((mode === 'contacts' || mode === 'heart') && friends.legacy) contactStatus.textContent = '当前服务器还不支持联系人管理'
 }
 
@@ -2525,7 +2524,7 @@ window.pet.onChatMode?.((view,anchor,quick) => {
     const key=view.endsWith(':jingjing') ? 'legacy' : view
     firstUnreadOnOpen=!!anchor?.firstUnread
     legacyJump=false
-    const target=firstUnreadOnOpen?undefined:anchor ?? window.pet.chatPosition?.(key)
+    const target=firstUnreadOnOpen||quick==='compose'?undefined:anchor ?? window.pet.chatPosition?.(key)
     if (target && (!exactRead || selected?.conversationId!==view)) legacyJump=true
     pendingAnchor=target?{...target,key}:undefined
     restoreConversation = view

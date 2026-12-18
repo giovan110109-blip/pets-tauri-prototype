@@ -17,7 +17,7 @@ test('guess misses never gain the answer and early reveal is not a win',()=>{
 
 test('a delayed older draw response cannot replace the winning state or its version',()=>{
   const source=fs.readFileSync(path.join(__dirname,'../ui/game-draw.js'),'utf8')
-  const context=vm.createContext({game:{id:'round',version:4,status:'revealed'},deadline:null,lastSync:0,performance,decision:null,onRoundVisible:undefined})
+  const context=vm.createContext({game:{id:'round',version:4,status:'revealed'},deadline:null,lastSync:0,performance,decision:null,onRoundVisible:undefined,mergePage:()=>{},directMulti:false})
   vm.runInContext(source.slice(source.indexOf('function applyGame('),source.indexOf('function updateClock(')),context)
   assert.equal(context.applyGame({game:{id:'round',version:3,status:'active'}}),false)
   assert.equal(context.game.status,'revealed')

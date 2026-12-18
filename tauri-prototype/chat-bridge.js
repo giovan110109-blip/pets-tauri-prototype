@@ -144,6 +144,9 @@
         else if(raw.startsWith('unread/')){
           const target=raw.slice(7)
           if(conv.test(target)) callback(target,{firstUnread:true})
+        } else if(raw.startsWith('compose/')){
+          const target=raw.slice(8)
+          if(conv.test(target)) callback(target,undefined,'compose')
         } else if(raw.startsWith('friend/')||raw.startsWith('group/')){
           const [kind,request]=raw.split('/')
           if(id.test(request)) callback(kind==='friend'?'contacts':'groups',{request})

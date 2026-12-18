@@ -39,7 +39,7 @@ impl Saved{
     fn record_with_popup(&mut self,item:Item,popup:Option<bool>){
         if self.items.iter().any(|x|x.key==item.key){return;}
         let t=now();
-        if self.silent(t) && item.at>=t-120_000 && !item.key.starts_with("summary/") &&
+        if item.category!="messages" && self.silent(t) && item.at>=t-120_000 && !item.key.starts_with("summary/") &&
             !popup.unwrap_or(item.category=="reminders" && if item.key.starts_with("reminder/"){self.policy.local}else{self.policy.important}) {
             self.suppressed_keys.insert(item.key.clone());
             self.suppressed=self.suppressed_keys.len() as u32;
@@ -95,18 +95,13 @@ impl Saved{
         if self.suppressed==0 || self.silent(t){return None;}
         self.suppressed=0;
         let keys=std::mem::take(&mut self.suppressed_keys);
-        let mut chats=BTreeSet::new();
         let mut actions=0;
         let mut other=0;
-        for item in self.items.iter().filter(|i|keys.contains(&i.key)){
+        for item in self.items.iter().filter(|i|i.category!="messages" && keys.contains(&i.key)){
             if item.current(t){actions+=1;}
-            else if item.unread(t){
-                if let Some(conv)=item.conversation().filter(|_|item.category=="messages"){chats.insert(conv);}
-                else{other+=1;}
-            }
+            else if item.unread(t){other+=1;}
         }
         let mut parts=Vec::new();
-        if !chats.is_empty(){parts.push(format!("{} 个未读会话",chats.len()));}
         if actions>0{parts.push(format!("{actions} 个待办"));}
         if other>0{parts.push(format!("{other} 条通知"));}
         if parts.is_empty(){return None;}
@@ -185,9 +180,13 @@ impl Saved{
         }
         rows
     }
+    fn envelope_rows(&self,t:i64)->BTreeMap<String,&Item>{
+        // Local timer occurrences still belong in the reminder window and notification center.
+        self.desktop_rows(t).into_iter().filter(|(_,row)|!row.key.starts_with("reminder/")).collect()
+    }
     fn desktop_counts(&self,t:i64)->Value{
         let (other,games)=self.pending_actions(t);
-        let rows=self.desktop_rows(t);
+        let rows=self.envelope_rows(t);
         json!({"ok":true,"unread":self.items.iter().filter(|x|x.unread(t)).count(),
             "pending":other+games.len(),"pendingOther":other,"pendingGameKeys":games,
             "reminderCount":rows.len(),"soleReminder":(rows.len()==1).then(||rows.values().next().unwrap().key.as_str())})
@@ -200,15 +199,14 @@ pub struct Center{
     respond:tokio::sync::Mutex<()>,
     refresh:tokio::sync::Mutex<()>,
     // Ephemeral navigation only: no private message text or session credentials on disk.
-    compose:Mutex<Option<(String,String,u64)>>,
     open_page:Mutex<Option<(u64,&'static str)>>,
-    compose_serial:std::sync::atomic::AtomicU64,
+    open_serial:std::sync::atomic::AtomicU64,
     photo_refresh:tokio::sync::Mutex<()>,
     last_counts:Mutex<Option<Value>>,
     revision:std::sync::atomic::AtomicU64,
 }
 impl Center{
-    pub fn new(root:Option<PathBuf>)->Self{Self{root,revision:Default::default(),last_counts:Default::default(),photo_refresh:Default::default(),memory:Mutex::default(),respond:tokio::sync::Mutex::new(()),refresh:tokio::sync::Mutex::new(()),compose:Mutex::default(),open_page:Mutex::default(),compose_serial:Default::default()}}
+    pub fn new(root:Option<PathBuf>)->Self{Self{root,revision:Default::default(),last_counts:Default::default(),photo_refresh:Default::default(),memory:Mutex::default(),respond:tokio::sync::Mutex::new(()),refresh:tokio::sync::Mutex::new(()),open_page:Mutex::default(),open_serial:Default::default()}}
     fn path(&self,owner:&str)->Option<PathBuf>{if !asset_id(owner){return None;}Some(self.root.as_ref()?.join(format!("{owner}.json")))}
     fn change<T>(&self,owner:&str,save:bool,run:impl FnOnce(&mut Saved)->T)->Result<T,String>{
         let mut memory=self.memory.lock().map_err(|_|"通知记录暂不可用")?;
@@ -299,7 +297,6 @@ pub fn changed(app:&AppHandle){
 pub fn close(app:&AppHandle){
     let center=app.state::<Center>();
     *center.last_counts.lock().unwrap()=None;
-    if let Ok(mut intent)=center.compose.lock(){*intent=None;}
     if let Ok(mut intent)=center.open_page.lock(){*intent=None;}
     if let Some(w)=app.get_webview_window("desk-panel"){let _=w.destroy();}
 }
@@ -371,6 +368,24 @@ pub fn read_chat(app:&AppHandle,owner:&str,token:&str,conv:&str,id:&str,seq:Opti
         } else {s.read_through(conv,id,seq,all)}
     }).unwrap_or_default();
     crate::bubble::prune(app,token,|kind,c,mid,_|kind=="message" && c==Some(conv) && ((batch.is_none() && (all||mid==id))||ids.contains(mid)));
+}
+/// Receipt and read state are distinct. Retry is safe because the receipt is idempotent.
+pub(crate) async fn confirm_received(app:&AppHandle,owner:&str,token:&str,conv:&str,id:&str)->Value{
+    let accounts=app.state::<Accounts>();
+    let snapshot=app.state::<crate::chat_sync::Snapshot>();
+    let _gate=snapshot.unread_gate.lock().await;
+    if !current(app,owner,token){return fail("账号已切换。");}
+    let receipt=chat::wire(&accounts,token,owner,"confirm",json!({"id":id,"conversationId":conv})).await;
+    if !current(app,owner,token){return fail("账号已切换。");}
+    if receipt["ok"]!=true{return receipt;}
+    let ids=[json!(id)];
+    let read=chat::wire(&accounts,token,owner,"read",json!({"readIds":ids,"conversationId":conv})).await;
+    if !current(app,owner,token){return fail("账号已切换。");}
+    if read["ok"]!=true{return fail("已发送回执，但未能标为已读，请重试。");}
+    read_chat(app,owner,token,conv,id,None,Some(&ids),&read["data"]);
+    snapshot.note_read(app,token,Some(conv),&read["data"]);
+    if let Some(window)=app.get_webview_window("chat"){let _=window.emit("prototype-chat-confirmations",json!([receipt["data"]]));}
+    receipt
 }
 pub fn football_sent(app:&AppHandle,owner:&str,row:&Value){
     if row["interaction"]!="football"{return;}
@@ -470,7 +485,6 @@ pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value],s
                 if let Some(i)=state.items.iter_mut().find(|i|i.key==format!("message/{id}")&&i.conversation()==Some(conv)){
                     i.finish("recalled");
                     i.detail="对方撤回了一条消息".into();
-                    i.target["canReply"]=json!(false);
                 }
             }else if row["interaction"]=="football"{state.retire_ball(conv,id);}
         }
@@ -500,7 +514,7 @@ pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value],s
             // General private/group message bodies are deliberately never stored here.
             let detail=if row["gameResult"]==true{text(&row["text"],detail)}else{detail.into()};
             let mut item=Item::new(format!("message/{id}"),category,title,
-                detail,stamp(&row["createdAt"]).unwrap_or(t),json!({"seq":row["seq"].as_u64(),"interaction":row["interaction"].as_str().or_else(||row["social"].as_str()),"mode":format!("message/{conv}/{id}"),"canReply":category=="messages"&&row["kind"]=="text"&&row["interaction"].is_null()&&(chat::group_id(conv).is_none()||row["mentionIds"].as_array().is_some_and(|a|a.iter().any(|v|v==owner)))}));
+                detail,stamp(&row["createdAt"]).unwrap_or(t),json!({"seq":row["seq"].as_u64(),"interaction":row["interaction"].as_str().or_else(||row["social"].as_str()),"mode":format!("message/{conv}/{id}")}));
             if row["interaction"]=="football"{
                 let latest=!state.items.iter().any(|i|i.target["interaction"]=="football"&&i.conversation()==Some(conv)
                     && i.key.strip_prefix("message/").is_some_and(|known|known>id))
@@ -686,7 +700,7 @@ pub fn open(app:&AppHandle)->tauri::Result<()>{open_page(app,"quick")}
 pub(crate) fn open_page(app:&AppHandle,page:&'static str)->tauri::Result<()>{
     if auth(app).is_none(){return crate::account_windows::open_account(app,None);}
     let center=app.state::<Center>();
-    let rev=center.compose_serial.fetch_add(1,std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+    let rev=center.open_serial.fetch_add(1,std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
     show_page(app,center.inner(),page,rev)
 }
 fn show_page(app:&AppHandle,center:&Center,page:&'static str,rev:u64)->tauri::Result<()>{
@@ -702,15 +716,6 @@ fn show_page(app:&AppHandle,center:&Center,page:&'static str,rev:u64)->tauri::Re
     crate::placement::desk_titlebar(&w,page)?;
     let _=w.emit("desk-center-changed",());
     crate::placement::show(app,&w)
-}
-pub fn open_reply(app:&AppHandle,owner:&str,token:&str,id:&str)->bool{
-    if !current(app,owner,token){return false;}
-    let c=app.state::<Center>();let key=format!("message/{id}");
-    if !c.change(owner,false,|s|s.items.iter().any(|i|i.key==key&&i.target["canReply"]==true)).unwrap_or(false){return false;}
-    let serial=c.compose_serial.fetch_add(1,std::sync::atomic::Ordering::Relaxed).wrapping_add(1);
-    if let Ok(mut it)=c.compose.lock(){*it=Some((owner.into(),key,serial));}else{return false;}
-    if show_page(app,c.inner(),"center",serial).is_err(){if let Ok(mut it)=c.compose.lock(){if it.as_ref().is_some_and(|x|x.2==serial){*it=None;}}return false;}
-    changed(app);true
 }
 fn display(app:&AppHandle,owner:&str,token:&str)->Value{
     let t=now();
@@ -733,7 +738,6 @@ fn display(app:&AppHandle,owner:&str,token:&str)->Value{
         Some((latest,json!({"name":peer(&r["peer"]),"conversation":conv,"id":id,"avatar":r["peer"]["avatar"]})))
     }).collect::<Vec<_>>();
     peers.sort_by_key(|i|std::cmp::Reverse(i.0));
-    let compose=app.state::<Center>().compose.lock().ok().and_then(|it|it.as_ref().filter(|(o,_,_)|o==owner).map(|(_,k,n)|json!({"key":k,"serial":n})));
     let open=app.state::<Center>().open_page.lock().ok().and_then(|it|it.as_ref().map(|(serial,page)|json!({"serial":serial,"page":page})));
     let unread=chats.into_iter().map(|mut chat|{
         let conv=&chat["conversation"];
@@ -742,7 +746,7 @@ fn display(app:&AppHandle,owner:&str,token:&str)->Value{
             .find(|r|&r["conversationId"]==conv).map(|r|peer(&r["peer"]))).unwrap_or_else(||"未读会话".into());
         chat["title"]=json!(title);chat
     }).collect::<Vec<_>>();
-    json!({"ok":true,"owner":owner,"data":data,"compose":compose,"open":open,"unreadConversations":unread,"friends":peers.into_iter().take(12).map(|(_,p)|p).collect::<Vec<_>>(),
+    json!({"ok":true,"owner":owner,"data":data,"open":open,"unreadConversations":unread,"friends":peers.into_iter().take(12).map(|(_,p)|p).collect::<Vec<_>>(),
         "targets":crate::game_room::targets(&dir)})
 }
 fn authorize_item(item:&Item)->bool{item.current(now())}
@@ -780,23 +784,22 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
         return match action.as_str(){
             "counts"=>desktop_payload(app,&owner,&token),
             "open-reminder"=>{
-                let chats=desktop_chats(app,&owner,&token).len();
-                let (count,only)=state.change(&owner,false,|s|{
-                    let rows=s.desktop_rows(now());
-                    (rows.len(),(rows.len()==1).then(||(*rows.values().next().unwrap()).clone()))
-                }).unwrap_or_default();
-                let result=match (chats,count,only){
-                    (1,0,_)=>open_unread_chat(app,&token),
-                    (0,1,Some(i)) if i.key.starts_with("game/")=>crate::game_room::open(app,i.target),
-                    (0,1,Some(i)) if i.key.starts_with("friend/")=>chat::open_view(app,&i.key),
-                    (0,1,Some(i)) if i.key.starts_with("group/")=>chat::open_view(app,&i.key),
-                    (0,1,Some(i)) if i.category=="interactions"&&i.target["mode"].is_string()=>chat::open_view(app,i.target["mode"].as_str().unwrap()),
-                    (0,1,Some(i)) if i.category=="reminders"=>i.key.strip_prefix("reminder/").map_or_else(||crate::timers::open(app),|key|crate::timers::open_occurrence(app,key)),
-                    (0,1,Some(i)) if i.category=="updates"=>crate::settings_hub::open_updates(app),
-                    (0,1,Some(i)) if i.category=="summary"=>open_page(app,"center"),
-                    (0,0,_)=>open(app),
-                    _=>open_page(app,"attention"),
-                };
+                let chats=desktop_chats(app,&owner,&token);
+                let item=state.change(&owner,false,|s|s.envelope_rows(now()).values()
+                    .copied().max_by_key(|i|i.at).cloned()).ok().flatten();
+                let result=if let Some(conv)=chats.first().and_then(|r|r["conversation"].as_str()).filter(|id|chat::conversation(id)){
+                    // Use the same de-duplicated order as the badge: mentions, then latest unread.
+                    chat::open_view(app,&format!("unread/{conv}"))
+                }else{match item{
+                    Some(i) if i.key.starts_with("game/")=>crate::game_room::open(app,i.target),
+                    Some(i) if i.key.starts_with("friend/")||i.key.starts_with("group/")=>chat::open_view(app,&i.key),
+                    Some(i) if i.category=="interactions"&&i.target["mode"].is_string()=>chat::open_view(app,i.target["mode"].as_str().unwrap()),
+                    Some(i) if i.category=="reminders"=>i.key.strip_prefix("reminder/").map_or_else(||crate::timers::open(app),|key|crate::timers::open_occurrence(app,key)),
+                    Some(i) if i.category=="updates"=>crate::settings_hub::open_updates(app),
+                    Some(i) if i.category=="summary"=>open_page(app,"center"),
+                    Some(_)=>open_page(app,"attention"),
+                    None=>open(app),
+                }};
                 json!({"ok":result.is_ok()})
             }
             _=>fail("请从桌面快捷面板操作。"),
@@ -828,10 +831,6 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
             }
             return json!({"ok":false});
         },
-        "compose-seen"=>{
-            if let Ok(mut it)=state.compose.lock(){if it.as_ref().is_some_and(|(o,_,n)|o==&owner&&Some(*n)==input["serial"].as_u64()){*it=None;}}
-            return json!({"ok":true});
-        }
         "refresh"=>{
             let Ok(_guard)=state.refresh.try_lock()else{return display(app,&owner,&token);};
             let result=chat::wire(&accounts,&token,&owner,"directory",Value::Null).await;
@@ -882,22 +881,12 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
             let r=respond(app,&owner,&token,id,input["decision"].as_str().unwrap_or("")).await;
             if r["ok"]!=true{return r;}
         }
-        "reply"=>{
-            let conv=state.change(&owner,false,|s|s.items.iter().find(|i|i.key==id && i.target["canReply"]==true)
-                .and_then(|i|i.target["mode"].as_str()?.strip_prefix("message/")?.rsplit_once('/').map(|x|x.0.to_string()))).ok().flatten();
-            let Some(conv)=conv.filter(|v|chat::conversation(v)) else{return fail("该通知不可回复。");};
-            let mut delivered=false;
-            if input["retry"]==true{
-                let status=chat::wire(&accounts,&token,&owner,"sendStatus",json!({"clientId":input["clientId"],"conversationId":conv})).await;
-                if !current(app,&owner,&token){return fail("账号已切换。");}
-                if status["ok"]!=true{return fail("暂时无法确认上次发送结果，未重复发送。");}
-                delivered=status["data"]["message"].is_object();
-            }
-            let result=if delivered{json!({"ok":true})}else{chat::wire(&accounts,&token,&owner,"send",json!({"kind":"text","conversationId":conv,
-                "clientId":input["clientId"],"text":input["text"]})).await};
-            if !current(app,&owner,&token){return fail("账号已切换。");}
+        "confirm-friend-reminder"=>{
+            let target=state.change(&owner,false,|s|s.items.iter().find(|i|i.key==id&&i.category=="reminders")
+                .and_then(|i|Some((i.key.strip_prefix("message/")?.to_owned(),i.conversation()?.to_owned())))).ok().flatten();
+            let Some((msg,conv))=target.filter(|(msg,conv)|asset_id(msg)&&chat::conversation(conv)) else{return fail("该提醒已不可用。");};
+            let result=confirm_received(app,&owner,&token,&conv,&msg).await;
             if result["ok"]!=true{return result;}
-            let _=state.change(&owner,true,|s|if let Some(i)=s.items.iter_mut().find(|i|i.key==id){i.read=true;});
         }
         "update-later"=>{
             if !state.change(&owner,true,|s|s.later_update(id)).unwrap_or(false){return fail("没有待处理的此版本更新。");}
@@ -1078,10 +1067,10 @@ mod tests{
         s.record(new_item("message/1","messages"));s.record(new_item("message/1","messages"));
         s.record(new_item("reminder/local","reminders"));s.record(new_item("message/2","reminders"));
         s.policy.important=true;s.record(new_item("message/3","reminders"));
-        assert_eq!(s.suppressed,2);assert!(s.finish_summary(t).is_none());
+        assert_eq!(s.suppressed,1);assert!(s.finish_summary(t).is_none());
         let mut restored:Saved=serde_json::from_slice(&serde_json::to_vec(&s).unwrap()).unwrap();
         restored.policy.meeting=false;
-        assert!(restored.finish_summary(t).unwrap().contains("2 条"));assert!(restored.finish_summary(t+1).is_none());
+        assert!(restored.finish_summary(t).unwrap().contains("1 条"));assert!(restored.finish_summary(t+1).is_none());
         assert_eq!(restored.items.iter().filter(|i|i.category=="summary").count(),1);
     }
     #[test]
@@ -1197,7 +1186,7 @@ fn desktop_pending_keys_merge_game_versions_without_merging_friends_or_expired_i
     s.record(Item::new("reminder/today".into(),"reminders",String::new(),String::new(),t,Value::Null));
     s.record(Item::new("message/chat".into(),"messages",String::new(),String::new(),t,Value::Null));
     let counts=s.desktop_counts(t);
-    assert_eq!(counts["reminderCount"],5);
+    assert_eq!(counts["reminderCount"],4);
     assert_eq!(counts["pending"],4);
     assert_eq!(counts["pendingOther"],2);
     assert_eq!(counts["pendingGameKeys"],json!(["draw/abc","gomoku/abc"]));
@@ -1235,4 +1224,25 @@ fn local_desktop_reminders_retire_only_occurrences_no_longer_actionable(){
     assert_eq!(s.desktop_rows(t).len(),2);
     assert!(s.reconcile_local(&BTreeSet::new()));
     assert_eq!(s.desktop_rows(t).len(),1);
+}
+
+#[cfg(test)]
+#[test]
+fn local_timer_occurrences_stay_in_history_but_never_count_for_the_pet_envelope(){
+    let mut s=Saved::default(); let t=now();
+    s.record(Item::new("reminder/fixed/water/1".into(),"reminders","喝水".into(),String::new(),t,Value::Null).pending(None));
+    s.record(Item::new("reminder/custom/walk/1".into(),"reminders","走路".into(),String::new(),t,Value::Null).pending(None));
+    assert_eq!(s.desktop_counts(t)["reminderCount"],0);
+    assert_eq!(s.desktop_rows(t).len(),2);
+    s.record(Item::new("message/one".into(),"messages","好友".into(),String::new(),t,Value::Null));
+    let mut counts=s.desktop_counts(t);
+    counts["unreadChats"]=json!(1);
+    assert_eq!(counts["reminderCount"],0);
+    assert_eq!(counts["unreadChats"],1);
+    assert!(counts["soleReminder"].is_null());
+    s.record(Item::new("game/draw/one/1".into(),"games","来猜画".into(),String::new(),t,Value::Null).pending(None));
+    assert_eq!(s.desktop_counts(t)["reminderCount"],1);
+    assert_eq!(s.desktop_counts(t)["soleReminder"],"game/draw/one/1");
+    s.record(Item::new("friend/alice".into(),"pending","好友请求".into(),String::new(),t,Value::Null).pending(None));
+    assert_eq!(s.desktop_counts(t)["reminderCount"],2);
 }

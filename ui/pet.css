@@ -427,10 +427,14 @@ canvas:active {
 #pet-desk-pending {
   position: absolute; z-index: 6; top: var(--pet-corner-inset); right: 8px;
   appearance: none; display: grid; place-items: center; box-sizing: border-box;
-  height: var(--pet-pending-height); padding: 0 8px; white-space: nowrap;
-  border: 1px solid #e4a884; color: #793220; background: #fff0e2;
-  border-radius: 99px; font: 600 10px/1 system-ui; cursor: pointer;
+  width: var(--pet-pending-height); height: var(--pet-pending-height); padding: 0;
+  border: 1px solid #d8c8bd; color: #644735; background: #fff8ef;
+  border-radius: 8px; cursor: pointer;
+}
+#pet-desk-pending::after {
+  content: ""; position: absolute; top: -2px; right: -2px;
+  width: 8px; height: 8px; border-radius: 50%; background: #db243b;
+  box-shadow: 0 0 0 1.5px #fff8ef; pointer-events: none;
 }
 #pet-desk-pending:focus-visible { outline: 2px solid #a84029; outline-offset: -2px; }
 #pet-desk-pending[hidden]{display:none}
-#pet-football-reply.ask-return::after{content:'回踢？';position:absolute;inset:0;display:grid;place-items:center;color:white;background:#28392fe3;border-radius:50%;font:bold 10px system-ui}

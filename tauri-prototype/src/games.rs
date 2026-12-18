@@ -46,7 +46,11 @@ fn route(input:&str,body:Option<&Value>)->Option<(Method,String)>{
             let (k,id)=parts.next()?;
             let extra=parts.next();
             if parts.next().is_some()||!valid_target(&k,&id)||name.starts_with("gomoku")&&k!="peerId"{return None;}
-            if extra.as_ref().is_some_and(|(k,v)|!name.ends_with("/history")||k!="gameId"||!game_id(v)){return None;}
+            if let Some((param,value)) = &extra {
+                let allowed = (name.ends_with("/history") && param=="gameId") ||
+                    (name=="draw" && k=="peerId" && matches!(param.as_ref(),"gameId"|"cursor"));
+                if !allowed || !game_id(value){return None;}
+            }
             let mut encoded=Url::parse(&format!("http://localhost{ROOT}/{name}")).ok()?;
             encoded.query_pairs_mut().append_pair(&k,&id);
             if let Some((k,v))=extra{encoded.query_pairs_mut().append_pair(&k,&v);}
@@ -187,6 +191,11 @@ mod tests{
         for path in ["draw/overview","gomoku/overview"]{assert!(route(path,None).is_some());}
         assert!(route(&format!("draw/history?groupId=pet-group:{id}&gameId={id}"),None).is_some());
         assert!(route(&format!("gomoku/history?peerId={id}&gameId={id}"),None).is_some());
+        assert!(route(&format!("draw?peerId={id}&gameId={id}"),None).is_some());
+        assert!(route(&format!("draw?peerId={id}&cursor={id}"),None).is_some());
+        assert!(route(&format!("draw?groupId={id}&gameId={id}"),None).is_none());
+        assert!(route(&format!("draw?peerId={id}&cursor=bad"),None).is_none());
+        assert!(route(&format!("draw?peerId={id}&gameId={id}&cursor={id}"),None).is_none());
         assert!(route(&format!("gomoku?peerId={id}&gameId={id}"),None).is_none());
         assert!(route(&format!("draw/history?peerId={id}&gameId=123"),None).is_none());
         assert!(route("draw/competition",Some(&json!({"groupId":id,"command":"ready"}))).is_some());

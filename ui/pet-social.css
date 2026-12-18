@@ -162,7 +162,6 @@
 .album-star[aria-pressed=true],.album-tile[aria-pressed=true] .album-check{background:#644b2c;color:#fff3cd}
 .album-tile[aria-pressed=true] .album-frame{outline:2px solid #84673f;outline-offset:-2px}
 .album-month{margin:.3em 0;font-size:13px}.album-footer{position:sticky;bottom:0;padding:8px 4px;background:var(--pet-surface,#fff8ea);border-top:1px solid #a98c6538;font-size:12px}
-.pet-quick-return{display:flex;align-items:center;gap:5px;font-size:12px;margin:4px 8px}
 .pet-album-dialog .pet-social-header h2{display:flex;align-items:center;gap:7px}
 .pet-album-dialog .pet-social-header h2::before{content:'';width:24px;height:24px;background:center/contain no-repeat url('../assets/brand/homepage-logo-compact.png')}
 

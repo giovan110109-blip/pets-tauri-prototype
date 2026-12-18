@@ -127,15 +127,14 @@ test('a selected friend is retained when choosing a quick action and heart inclu
   assert.equal(calls[2].input.clientId,'idempotent-id')
 })
 
-test('bubble reply opens the real item; IME enter does not submit; one keyboard action submits once',async()=>{
+test('ordinary messages offer viewing, never a quick-reply panel even with a stale compose intent',async()=>{
   const m={...invited,key:'message/one',category:'messages',status:'notice',target:{mode:'message/direct/one',canReply:true}}
   const f=fixture({ok:true,open:{serial:4,page:'center'},compose:{key:m.key,serial:4},data:{items:[m],unread:1},friends:[],targets:[]})
-  await flush();const field=f.nodes().find(n=>n.dataset.deskEditing==='reply');assert.ok(field)
-  field.value='知道啦';field.oninput();field.onkeydown({key:'Enter',isComposing:true})
-  assert.equal(f.calls.filter(x=>x.action==='reply').length,0)
-  field.onkeydown({key:'Enter',isComposing:false,preventDefault(){}});await flush()
-  assert.deepEqual(f.calls.filter(x=>x.action==='reply').map(x=>[x.input.key,x.input.text,x.input.clientId,x.input.retry]),[[m.key,'知道啦','idempotent-id',false]])
-  assert.equal(f.calls.filter(x=>x.action==='compose-seen').length,1)
+  await flush()
+  assert.equal(f.nodes().some(n=>n.tag==='input'),false)
+  assert.ok(!f.nodes().some(n=>n.textContent==='回复'))
+  await f.click('查看')
+  assert.equal(f.calls.find(x=>x.action==='activate')?.input.key,m.key)
 })
 test('a delayed reply intent cannot replace a newer explicit opening',async()=>{
   const m={...invited,key:'message/one',category:'messages',status:'notice',target:{canReply:true}}
@@ -158,18 +157,18 @@ test('scheduled quiet accepts midnight crossing and rejects zero length without 
 test('per-category desktop switches have independent defaults and do not touch unread or pending',async()=>{
   const f=fixture({ok:true,data:{items:[invited],unread:1,pending:1,policy:{desktop:{gameResult:false}}},friends:[],targets:[]})
   await flush();f.nav[2].onclick()
-  const labels=['私聊消息','群聊消息','游戏邀请与回合','游戏结果']
-  const ids=['private','group','gameTurn','gameResult']
+  assert.doesNotMatch(f.text(),/私聊消息|群聊消息/);const labels=['游戏邀请与回合','游戏结果']
+  const ids=['gameTurn','gameResult']
   for(const [i,label] of labels.entries()){
     const row=f.nodes().find(n=>n.className==='row pref-check'&&n.children[0].children[0].textContent===label)
     assert.ok(row,label)
     const input=row.children[1]
-    assert.equal(input.checked,i<3)
+    assert.equal(input.checked,i<1)
     input.checked=!input.checked
     await input.onchange()
   }
   assert.deepEqual(f.calls.filter(x=>x.action==='settings').map(x=>[x.input.setting,x.input.category,x.input.value]),
-    ids.map((id,i)=>['desktop',id,i===3]))
+    ids.map((id,i)=>['desktop',id,i===1]))
   f.nav[1].onclick()
   assert.match(f.text(),/周末画室.*加入/)
   assert.equal(f.dom.get('#desk-unread').textContent,1)
@@ -287,19 +286,6 @@ test('quick panel paints only one shared rounded shell, not the root canvas',()=
   assert.match(build,/\.transparent\(true\)\.background_color\(tauri::window::Color\(0,0,0,0\)\)\.shadow\(false\)/)
 })
 
-test('reopening the center preserves an unsent reply only within its account and thread',async()=>{
-  const message={...invited,key:'message/a',category:'messages',status:'notice',target:{mode:'message/direct/a',canReply:true}}
-  const snapshot=(owner,serial)=>({ok:true,owner,open:{serial,page:'center'},data:{items:[message],unread:1}})
-  const f=fixture(snapshot('first',1))
-  const field=()=>f.nodes().find(n=>n.dataset.deskEditing==='reply')
-  await flush()
-  f.click('回复')
-  field().value='还没发';field().oninput()
-  f.setLatest(snapshot('first',2));f.emit();await flush()
-  f.click('回复');assert.equal(field().value,'还没发')
-  f.setLatest(snapshot('other',3));f.emit();await flush()
-  f.click('回复');assert.equal(field().value,'')
-})
 test('quick attention, merged history and filtered read use the right conversation and scope',async()=>{
   const messages=['new','old'].map(id=>({...invited,key:'message/'+id,category:'messages',status:'notice',
     target:{mode:'message/direct/'+id,canReply:true}}))
@@ -334,4 +320,25 @@ test('direct preferences preserve expansion across changes and the switch saves 
   time.value='21:15';time.oninput()
   await f.nodes().find(n=>n.className==='row pref-check schedule-switch').children[1].onchange({target:{checked:true}})
   assert.equal(f.calls.find(c=>c.action==='settings').input.start,'21:15')
+})
+
+test('friend reminders offer only acknowledgment and never open the original message',async()=>{
+  const m={...invited,key:'message/friend-reminder',category:'reminders',status:'notice',read:false,target:{mode:'message/direct/one'}}
+  const f=fixture({ok:true,open:{serial:4,page:'center'},data:{items:[m],unread:1},friends:[],targets:[]})
+  await flush()
+  assert.ok(!f.nodes().some(n=>n.textContent==='查看'||n.textContent==='看原消息'))
+  await f.click('收到了')
+  assert.equal(f.calls.find(x=>x.action==='confirm-friend-reminder')?.input.key,m.key)
+})
+
+test('both friend acknowledgment buttons use a single exact read, gated on verified receipt and read success',()=>{
+  const rust=fs.readFileSync(path.join(__dirname,'../tauri-prototype/src/notifications.rs'),'utf8')
+  const bubble=fs.readFileSync(path.join(__dirname,'../tauri-prototype/src/bubble.rs'),'utf8')
+  const helper=rust.split('pub(crate) async fn confirm_received')[1].split('pub fn football_sent')[0]
+  assert.match(rust,/"confirm-friend-reminder"=>\{[\s\S]*?confirm_received\(app,/)
+  assert.match(bubble,/notifications::confirm_received\([\s\S]*?if result\["ok"\]==true\{state.active=None;\}/)
+  assert.match(helper,/if receipt\["ok"\]!=true\{return receipt;\}/)
+  assert.match(helper,/let ids=\[json!\(id\)\];[\s\S]*?"readIds":ids/)
+  assert.doesNotMatch(helper,/readThrough/)
+  assert.match(helper,/if read\["ok"\]!=true\{return fail[\s\S]*?Some\(&ids\)[\s\S]*?snapshot\.note_read/)
 })

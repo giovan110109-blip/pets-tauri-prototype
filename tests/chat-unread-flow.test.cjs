@@ -7,6 +7,13 @@ const { pathToFileURL } = require('node:url')
 const { spawnSync } = require('node:child_process')
 const chrome = process.env.PET_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
+test('message target marker has no red outline, while invitation targets retain theirs', () => {
+  const css = fs.readFileSync(join(__dirname,'../ui/chat.css'),'utf8')
+  const rules = css.match(/[^{}]*\.notification-target[^{}]*\{[^{}]*outline:[^{}]*\}/g) || []
+  assert.equal(rules.length, 1)
+  assert.match(rules[0], /^\s*\[data-request-id\]\.notification-target\s*\{/)
+})
+
 test('unread entry reads only visible messages, then an exact notification jumps within the same chat', {skip: !fs.existsSync(chrome)}, () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'pets-unread-'))
   try {
