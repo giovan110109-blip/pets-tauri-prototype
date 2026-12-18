@@ -102,6 +102,20 @@ fn chat_unread(row:&Value)->bool{
     row["ordinaryUnreadCount"].as_u64().map(|n|n>0)
         .unwrap_or_else(||row["unread"]==true||row["unreadCount"].as_u64().unwrap_or(0)>0)
 }
+// Older servers count game announcements as unread chat. Do not turn that number
+// into a native badge unless the server actually distinguishes ordinary messages.
+fn tray_chat_state(rows:&[Value])->Option<bool>{
+    let mut known=true;
+    for row in rows.iter().filter(|row|row["conversationId"].as_str().is_some_and(conversation)){
+        match row["ordinaryUnreadCount"].as_u64(){
+            Some(n) if n>0=>return Some(true),
+            Some(_)=>{},
+            None if !chat_unread(row)=>{},
+            None=>known=false,
+        }
+    }
+    known.then_some(false)
+}
 impl Snapshot{
     fn replace(&self,data:Option<(String,Value,Value)>){
         if let Ok(mut snapshot)=self.data.lock(){*snapshot=data;}
@@ -115,6 +129,10 @@ impl Snapshot{
                     .collect::<std::collections::BTreeSet<_>>().len();
                 (count,exact)
             })).unwrap_or_default()
+    }
+    fn tray_unread(&self,token:&str)->Option<bool>{
+        self.data.lock().ok()?.as_ref().filter(|row|row.0==token)
+            .and_then(|(_,summaries,_)|summaries.as_array()).and_then(|rows|tray_chat_state(rows))
     }
     pub(crate) fn desk_unread(&self,token:&str)->Vec<String>{
         self.data.lock().ok().and_then(|lock|lock.as_ref().filter(|saved|saved.0==token)
@@ -157,6 +175,11 @@ impl Snapshot{
             }
         } else if let Some(unread_state) = read["unread"].as_bool() {
             unread(app, unread_state);
+        }
+        match self.tray_unread(token){
+            Some(value)=>crate::desktop_menu::set_chat_tray_unread(app,value,Some(token)),
+            None if id.is_none()&&read["unread"]==false=>crate::desktop_menu::set_chat_tray_unread(app,false,None),
+            _=>{},
         }
         crate::notifications::changed(app);
         // Reconcile promptly even when push is disconnected and there is no cached summary.
@@ -268,7 +291,7 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
         Ok(data)=>data,
         Err(error)=>{
             if error.is_transport(){effects.game_disconnected();}
-            if current(accounts,owner,token)&&matches!(error.status(),401|403){unread(app,false);*dir=None;}
+            if current(accounts,owner,token)&&matches!(error.status(),401|403){unread(app,false);crate::desktop_menu::set_chat_tray_unread(app,false,None);*dir=None;}
             return Err(())
         }
     };
@@ -313,7 +336,11 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
         store.replace(Some((token.into(),json!(summaries),json!(previews.into_values().collect::<Vec<_>>()))));
         let (count,exact)=store.unread_summary(token);
         unread(app,if exact{count>0}else{data["unread"]==true||count>0});
-    }else{unread(app,data["unread"]==true);}
+        if let Some(value)=store.tray_unread(token){crate::desktop_menu::set_chat_tray_unread(app,value,Some(token));}
+    }else{
+        unread(app,data["unread"]==true);
+        if data["unread"]==false{crate::desktop_menu::set_chat_tray_unread(app,false,None);}
+    }
     crate::notifications::incoming(app,owner,token,&data,&rows);
     if let Some(window)=app.get_webview_window("chat"){
         if page.reset{let _=window.emit("prototype-chat-reset",());}
@@ -400,6 +427,7 @@ pub async fn run(app:AppHandle){
             if let Some((job,_))=push.take(){job.abort();}
             observed=Signal::default();
             unread(&app,false);
+            crate::desktop_menu::set_chat_tray_unread(&app,false,None);
             crate::settings_hub::account_changed(&app);
             if prior.is_some(){crate::notifications::close(&app);}
             crate::notifications::changed(&app);
@@ -502,6 +530,22 @@ mod tests{
         assert_eq!(resume_poll(future,now,true,true),future);
         assert_eq!(resume_poll(future,now,true,false),future);
         assert_eq!(resume_poll(future,now,false,false),future);
+    }
+    #[test]
+    fn tray_only_accepts_ordinary_unread_and_legacy_uncertainty_preserves_state(){
+        let group="pet-group:aaaaaaaaaaaaaaaaaaaaaaaa";
+        let direct="pet-friends:aaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let ordinary=|id,n|json!({"conversationId":id,"unread":true,"unreadCount":3,"ordinaryUnreadCount":n});
+        let legacy=json!({"conversationId":direct,"unread":true,"unreadCount":1});
+        assert_eq!(tray_chat_state(&[ordinary(group,0),ordinary(direct,0)]),Some(false));
+        assert_eq!(tray_chat_state(&[ordinary(group,1),ordinary(direct,0)]),Some(true));
+        assert_eq!(tray_chat_state(&[ordinary(group,0),ordinary(direct,1)]),Some(true));
+        assert_eq!(tray_chat_state(&[ordinary(group,0),legacy.clone()]),None);
+        assert_eq!(tray_chat_state(&[ordinary(group,1),legacy]),Some(true));
+        let store=Snapshot::default();
+        store.replace(Some(("session".into(),json!([ordinary(group,1)]),json!([]))));
+        assert_eq!(store.tray_unread("another-session"),None);
+        assert_eq!(store.tray_unread("session"),Some(true));
     }
     #[test]
     fn unread_target_is_current_account_only_and_prefers_latest_unread_peer_message(){

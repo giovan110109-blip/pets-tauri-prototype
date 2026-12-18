@@ -65,7 +65,7 @@ function confirm({ title, message, detail, confirmLabel, cancelLabel = '取消',
   accept.textContent = confirmLabel || '知道了'
   accept.toggleAttribute('data-danger', destructive)
   return new Promise(resolve => {
-    let approved = false, closing = false, finished = false
+    let approved = false, closing = false, finished = false, imeEscape = false
     const listeners = new AbortController()
     const options = { signal: listeners.signal }
     const finish = () => {
@@ -97,16 +97,25 @@ function confirm({ title, message, detail, confirmLabel, cancelLabel = '取消',
     document.addEventListener('keydown', event => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       // Intercept before Web Awesome's document shortcut or any underlying window.
-      event.preventDefault()
       event.stopImmediatePropagation()
-      if (!event.isComposing && event.keyCode !== 229 && !event.repeat) dismiss()
+      if(event.isComposing||event.keyCode===229){
+        imeEscape=true
+        setTimeout(()=>{imeEscape=false},0)
+        return
+      }
+      event.preventDefault()
+      if (!event.repeat) dismiss()
     }, { ...options, capture: true })
     dialog.addEventListener('wa-hide', () => { closing = true }, options)
     dialog.addEventListener('wa-after-hide', finish, options)
     signal?.addEventListener('abort', dismiss, { once: true })
     void dialog.updateComplete.then(() => {
       if (closing) return
-      dialog.shadowRoot.querySelector('dialog').addEventListener('beforetoggle', trackModal, options)
+      const native=dialog.shadowRoot.querySelector('dialog')
+      native.addEventListener('beforetoggle', trackModal, options)
+      native.addEventListener('cancel',event=>{
+        if(imeEscape){event.preventDefault();event.stopImmediatePropagation()}
+      },{...options,capture:true})
       dialog.open = true
     }, finish)
   })

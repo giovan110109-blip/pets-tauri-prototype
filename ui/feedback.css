@@ -82,3 +82,27 @@ button:is([data-pet-close],[data-pet-back]):disabled { opacity: .48; cursor: def
 @media (forced-colors: active) {
   button[data-pet-close]::before { color: ButtonText; }
 }
+
+/* Same 34 px title-bar targets as Close, without adding a second title bar. */
+.pet-window-controls { display: inline-flex; align-items: center; flex: 0 0 auto; gap: 0; }
+[data-window-controls] button[data-pet-window-action] {
+  all: unset; box-sizing: border-box; display: inline-grid; place-items: center;
+  width: var(--pet-titlebar-close-size,34px); height: var(--pet-titlebar-close-size,34px);
+  border-radius: var(--pet-radius-control,9px); color: var(--pet-muted,#76665d); cursor: pointer;
+  -webkit-app-region: no-drag; app-region: no-drag;
+}
+[data-window-controls] button[data-pet-window-action]::before {
+  content: ''; box-sizing: border-box; pointer-events: none; width: 12px;
+}
+[data-pet-window-action="minimize"]::before { border-block-end: 1.6px solid currentColor; }
+[data-pet-window-action="toggle-maximize"]::before { height: 11px; border: 1.6px solid currentColor; border-radius: 2px; }
+[data-pet-window-action="toggle-maximize"][data-state="maximized"]::before {
+  width: 10px; height: 9px; transform: translate(-1px,1px);
+  box-shadow: 2px -2px 0 -1px var(--pet-surface,#fffcf8), 2px -2px 0 0 currentColor;
+}
+[data-window-controls] button[data-pet-window-action]:hover:not(:disabled) { color: var(--pet-text); background: var(--pet-canvas); }
+[data-window-controls] button[data-pet-window-action]:focus-visible { outline: 2px solid var(--pet-focus,#a84029); outline-offset: -1px; }
+[data-window-controls] button[data-pet-window-action]:disabled { opacity: .48; cursor: default; }
+body:not([data-desk-view="center"],[data-desk-view="prefs"]) .desk-shell .pet-window-controls,
+body[data-window-maximized] > [data-desktop-resize] { display: none; }
+.pet-window-chrome-status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

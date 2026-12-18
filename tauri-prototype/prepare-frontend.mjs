@@ -10,7 +10,7 @@ const presets = JSON.parse(readFileSync(here('../ui/quick-reminder-defaults.json
 // dist is exclusively generated for this Tauri app; don't carry stale files into a bundle.
 rmSync(here('dist'), { recursive: true, force: true })
 for (const dir of ['dist/ui', 'dist/assets/brand', 'dist/build']) mkdirSync(here(dir), { recursive: true })
-for (const file of ['glass-heart.css', 'pet.css', 'pet.js', 'typing-bricks.js', 'desktop-appearance.js', 'desktop-popup-resize.css', 'pet-motion-data.js', 'football-ball.svg', 'theme.css', 'feedback.css',
+for (const file of ['glass-heart.css', 'pet.css', 'pet.js', 'typing-bricks.js', 'desktop-appearance.js', 'desktop-popup-resize.css', 'pet-motion-data.js', 'football-ball.svg', 'theme.css', 'feedback.css', 'window-chrome.js',
   'settings-hub.css', 'settings-controls.css', 'settings-hub.js', 'bubble.css', 'bubble.js', 'desk-panel.css', 'desk-panel.js', 'personal-reminders.css', 'personal-reminders.js','mcp-settings.css','mcp-settings.js','feedback-window.js','update-prompt.js','update-prompt.css', 'account.css', 'account.js', 'profile.css', 'profile.js', 'role-picker.js', 'role-picker.css', 'local-actions.js', 'local-actions.css',
   'local-actions-private.js', 'local-actions-preview.js', 'local-actions-receiving.js', 'local-actions-community.js', 'local-actions-reminders.js', 'pet-select.css', 'pet-select-chevron.svg', 'chat.css', 'chat.js', 'chat-presence.css', 'chat-presence.js',
   'chat-mentions.js', 'pet-social.css', 'pet-social.js', 'pet-social-art.js', 'social-album.js', 'games.js', 'games.css', 'game-gomoku.js', 'game-gomoku.css', 'game-draw.js', 'game-draw.css', 'pet-visitor.css','pet-visitor.js']) {
@@ -42,6 +42,9 @@ for (const [name, bridge] of Object.entries({ pet: 'pet-prototype-bridge.js', ac
     .replace(marker, '<script src="' + bridge + '" defer></script>\n  ' + marker)
   if (name !== 'pet' && name !== 'pet-visitor' && name !== 'games') {
     page = page.replace('</head>', '  <link rel="stylesheet" href="desktop-popup-resize.css">\n  <script src="desktop-appearance.js" defer></script>\n</head>')
+  }
+  if (page.includes('data-window-controls')) {
+    page = page.replace('</head>', '  <script src="window-chrome.js" defer></script>\n</head>')
   }
   assert.ok(!page.includes('Content-Security-Policy'))
   writeFileSync(here('dist/ui/' + name + '.html'), page)

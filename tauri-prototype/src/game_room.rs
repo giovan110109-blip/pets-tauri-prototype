@@ -111,6 +111,10 @@ pub async fn game_room(
     action: String,
     target: Option<Value>,
 ) -> Result<Value, String> {
+    if action=="close"&&window.label()=="games"{
+        window.close().map_err(|e|e.to_string())?;
+        return Ok(Value::Null);
+    }
     let app = window.app_handle();
     let room = app.state::<Room>();
     let accounts = app.state::<Accounts>();

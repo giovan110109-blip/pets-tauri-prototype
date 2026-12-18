@@ -334,8 +334,9 @@
     finally{control.disabled=false}
   }
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented || globalThis.petFeedback?.confirming() || !current) return
+    if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented || globalThis.petFeedback?.confirming()) return
     event.preventDefault?.()
+    if(!current){void room.control('close').catch(fail);return}
     const keep=$('round').querySelector?.('.pet-gomoku-keep-playing')
     if(keep&&!keep.disabled)keep.click()
     else play(null)

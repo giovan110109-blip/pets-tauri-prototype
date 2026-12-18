@@ -30,6 +30,7 @@ struct Settings {
     lifecycle: Option<Plan>,
     extras: bool,
     passthrough: AtomicBool,
+    tray_unread: AtomicBool,
     update_items: Mutex<UpdateItems>,
 }
 fn active(app: &AppHandle) -> (Option<String>, String) {
@@ -290,6 +291,7 @@ pub(crate) async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
             }
             chat::reset(&app);
             app.state::<Accounts>().logout().await;
+            set_chat_tray_unread(&app,false,None);
             updates::account_changed(&app);
             roles::refresh(&app);
         }
@@ -356,12 +358,73 @@ pub(crate) async fn dispatch(app: AppHandle, id: String) -> tauri::Result<()> {
     Ok(())
 }
 
+const TRAY_PNG:&[u8]=include_bytes!("../icons/tray.png");
+fn unread_tray_pixels(base:&Image<'_>)->Image<'static>{
+    // Rasterize at 2x. Supersampled edges stay clean when macOS/Explorer scale the icon.
+    use image::{Rgba,RgbaImage,imageops::FilterType};
+    let source=RgbaImage::from_raw(base.width(),base.height(),base.rgba().to_vec()).expect("embedded tray RGBA");
+    let (w,h)=(base.width()*2,base.height()*2);
+    let base=image::imageops::resize(&source,w*2,h*2,FilterType::Lanczos3);
+    let mut badge=base;
+    let (cx,cy)=(w as f64*1.63,h as f64*0.39);
+    let outer=w.min(h) as f64*0.32;
+    let inner=outer*0.68;
+    for (x,y,pixel) in badge.enumerate_pixels_mut(){
+        let distance=((x as f64+0.5-cx).powi(2)+(y as f64+0.5-cy).powi(2)).sqrt();
+        if distance<=inner{*pixel=Rgba([225,22,43,255]);}
+        else if distance<=outer{*pixel=Rgba([255,251,247,255]);}
+    }
+    Image::new_owned(image::imageops::resize(&badge,w,h,FilterType::Lanczos3).into_raw(),w,h)
+}
+pub(crate) fn set_chat_tray_unread(app:&AppHandle,unread:bool,token:Option<&str>){
+    #[cfg(any(target_os="macos",target_os="windows"))]
+    {
+        let handle=app.clone();
+        let token=token.map(str::to_owned);
+        let _=app.run_on_main_thread(move||{
+            if unread {
+                let accounts=handle.state::<Accounts>();
+                let current=accounts.role_identity().and_then(|(owner,_)|accounts.role_token(&owner));
+                if token.is_none()||current!=token{return;}
+            }
+            let Some(state)=handle.try_state::<Settings>() else{return;};
+            if state.tray_unread.load(Ordering::Relaxed)==unread{return;}
+            let Some(tray)=handle.tray_by_id(TRAY) else{return;};
+            let Ok(icon)=Image::from_bytes(TRAY_PNG)else{return;};
+            let icon=if unread{unread_tray_pixels(&icon)}else{icon};
+            // Existing branded icon is full-color, not a macOS template. Keep the badge red.
+            if tray.set_icon(Some(icon)).is_ok(){state.tray_unread.store(unread,Ordering::Relaxed);}
+        });
+    }
+    #[cfg(not(any(target_os="macos",target_os="windows")))]
+    let _=(app,unread,token);
+}
+
+#[cfg(test)]
+#[test]
+fn tray_unread_dot_is_red_at_top_right_and_leaves_brand_intact(){
+    let base=Image::from_bytes(TRAY_PNG).unwrap();
+    let icon=unread_tray_pixels(&base);
+    assert_eq!((icon.width(),icon.height()),(base.width()*2,base.height()*2));
+    let pixel=|x:u32,y:u32|&icon.rgba()[((y*icon.width()+x)*4) as usize..][..4];
+    let (x,y)=((icon.width() as f64*0.815) as u32,(icon.height() as f64*0.195) as u32);
+    let red=pixel(x,y);
+    assert!(red[0]>200&&red[1]<38&&red[2]<65&&red[3]>250);
+    let border=pixel(x,y+6);
+    assert!(border[0]>210&&border[1]>180&&border[2]>170);
+    let source=image::RgbaImage::from_raw(base.width(),base.height(),base.rgba().to_vec()).unwrap();
+    let clean=image::imageops::resize(&source,icon.width(),icon.height(),image::imageops::FilterType::Lanczos3);
+    for (x,y) in [(5,22),(22,30),(35,31)]{
+        assert!(pixel(x,y).iter().zip(clean.get_pixel(x,y).0).all(|(patched,original)|patched.abs_diff(original)<=10));
+    }
+}
 pub fn setup(app: &App, window: &WebviewWindow, lifecycle: Option<Plan>) -> tauri::Result<()> {
     let extras = cfg!(debug_assertions) && std::env::var("PETS_TAURI_EXPERIMENT_TOOLS").ok().as_deref() == Some("1");
     app.manage(Settings {
         lifecycle,
         extras,
         passthrough: AtomicBool::new(false),
+        tray_unread: AtomicBool::new(false),
         update_items: Mutex::new(UpdateItems::default()),
     });
     #[cfg(target_os = "macos")]
@@ -378,7 +441,7 @@ pub fn setup(app: &App, window: &WebviewWindow, lifecycle: Option<Plan>) -> taur
     let (tray_menu, update_item) = menu(app.handle())?;
     app.state::<Settings>().update_items.lock().unwrap().tray = update_item;
     TrayIconBuilder::with_id(TRAY)
-        .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .icon(Image::from_bytes(TRAY_PNG)?)
         .tooltip("醒酒器桌宠")
         .menu(&tray_menu)
         .show_menu_on_left_click(true)

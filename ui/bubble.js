@@ -90,7 +90,6 @@ window.pet.onReminder((reminder, id) => {
   syncTimerControls()
   snooze.hidden = kind !== 'scheduled'
   if(timerDone)timerDone.hidden=snooze.hidden
-  if(timerClose)timerClose.hidden=snooze.hidden
   if(snoozePanel)snoozePanel.hidden=true
   snooze.setAttribute('aria-expanded','false')
   const minutes=reminder.snoozeMinutes
@@ -108,7 +107,14 @@ window.pet.onReminder((reminder, id) => {
   confirm.hidden = ['message','scheduled'].includes(kind) || (!inviteKind && !id && !game)
   confirm.textContent = inviteKind ? (kind==='group-invite'?'加入':'同意') : !game ? '收到啦' : game.kind === 'draw' ? '去猜画' : game.event === 'invite' || game.version === 1 ? '查看邀请' : '继续下棋'
   confirm.disabled = false
-  dismiss.hidden = kind==='scheduled'
+  const dismissAtTitle=kind==='scheduled'||kind==='message'||Boolean(inviteKind||id||game)
+  if(timerClose){
+    const label=kind==='scheduled'?'关闭定时提醒':inviteKind||game?'稍后处理':'关闭提醒'
+    timerClose.hidden=!dismissAtTitle
+    timerClose.title=label
+    timerClose.setAttribute('aria-label',label)
+  }
+  dismiss.hidden = dismissAtTitle
   dismiss.toggleAttribute('data-secondary', Boolean(id || game))
   dismiss.textContent = inviteKind ? '稍后' : game ? '稍后' : id ? '关闭' : '知道了'
   dismiss.setAttribute('aria-label', game ? '稍后处理' : id ? '关闭提醒' : '知道了')

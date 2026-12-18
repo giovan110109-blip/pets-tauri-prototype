@@ -2438,11 +2438,6 @@ document.querySelector('#chat-find-message')?.addEventListener('click',()=>{
 })
 document.querySelector('#close-message-search')?.addEventListener('click',()=>findMessage?.close())
 findMessage?.addEventListener('close',()=>{searchRevision++;scheduleMarkRead()})
-for(const panel of [findMessage,groupDialog,quickDialog,profileDialog]){
-  panel?.addEventListener('keydown',event=>{
-    if(event.key==='Escape'&&(event.isComposing||event.keyCode===229||event.repeat))event.preventDefault()
-  })
-}
 
 document.querySelector('#message-search-form')?.addEventListener('submit',async event=>{
   event.preventDefault()
@@ -2531,6 +2526,7 @@ field.addEventListener('keydown', (event) => {
 })
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || event.isComposing || event.keyCode===229 || event.repeat || composingMessage || event.defaultPrevented || findMessage?.open || petFeedback.confirming() || quickDialog.open || groupDialog.open || profileDialog.open || document.querySelector('.pet-social-dialog[open]')) return
+  if (menuState) { event.preventDefault(); closeMessageMenu(true); return }
   const keepPlaying = document.querySelector('.pet-gomoku-keep-playing')
   if (keepPlaying && !keepPlaying.disabled) { event.preventDefault(); keepPlaying.click(); return }
   if (mentions?.isOpen()) { mentions.close(); event.preventDefault(); return }

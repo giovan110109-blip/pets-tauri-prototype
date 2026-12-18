@@ -59,10 +59,11 @@ pub fn position(app: &AppHandle, popup: &WebviewWindow) -> tauri::Result<()> {
 }
 
 pub fn show(app: &AppHandle, popup: &WebviewWindow) -> tauri::Result<()> {
-    crate::desktop_appearance::restore_popup(popup);
-    // A disappearing monitor should not prevent an otherwise usable window from opening.
-    if let Err(error) = position(app, popup) {
-        eprintln!("prototype popup position: {error}");
+    if popup.is_minimized().unwrap_or(false) { let _=popup.unminimize(); }
+    if !popup.is_maximized().unwrap_or(false) && !popup.is_fullscreen().unwrap_or(false) {
+        crate::desktop_appearance::restore_popup(popup);
+        // A disappearing monitor should not prevent an otherwise usable window from opening.
+        if let Err(error) = position(app, popup) { eprintln!("prototype popup position: {error}"); }
     }
     popup.show()?;
     popup.set_focus()

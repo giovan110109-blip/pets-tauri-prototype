@@ -131,7 +131,6 @@
     dialog.oncancel=e=>{if(busy)e.preventDefault();e.stopPropagation()}
     dialog.onkeydown=e=>{
       if(e.key!=='Escape')return
-      if(e.isComposing||e.keyCode===229||e.repeat)e.preventDefault()
       e.stopPropagation()
     }
     dialog.onclose=()=>{serial++;resetPreview();items=[];opening=false;picker.value='';list.replaceChildren();if(trigger?.isConnected&&!trigger.disabled)trigger.focus({preventScroll:true})}
@@ -208,7 +207,6 @@
       dialog.oncancel=e=>{if(busy)e.preventDefault();e.stopPropagation()}
       dialog.onkeydown=e=>{
         if(e.key!=='Escape')return
-        if(e.isComposing||e.keyCode===229||e.repeat)e.preventDefault()
         e.stopPropagation()
       }
       dialog.onclose=()=>{rev++;cancelAnimationFrame(raf);save.onclick=reset.onclick=replay.onclick=null;for(const b of cancelButtons)b.onclick=null;opening=false;if(trigger?.isConnected&&!trigger.disabled)trigger.focus({preventScroll:true})}

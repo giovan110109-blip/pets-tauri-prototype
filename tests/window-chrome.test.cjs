@@ -1,0 +1,100 @@
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const read = p => fs.readFileSync(require.resolve('../'+p),'utf8')
+const tick = () => new Promise(setImmediate)
+function fixture(view='center',desk=false){
+  const calls=[],timers=new Map(),attributes={},events={}
+  let isModal=false,zoom=false,id=0,failAction,observer
+  class Control {
+    constructor(){this.attrs={};this.handlers={};this.dataset={};this.children=[]}
+    append(node){this.children.push(node)}
+    setAttribute(key,value){this.attrs[key]=value}
+    addEventListener(key,fn){this.handlers[key]=fn}
+    click(){this.handlers.click()}
+    before(node){this.previous=node}
+  }
+  const close=new Control(),header={querySelector:()=>close,closest:()=>desk?{}:null}
+  const body={dataset:{deskView:view},toggleAttribute:(k,v)=>attributes[k]=v}
+  const document={body,createElement:()=>new Control(),querySelector:selector=>selector==='[data-window-controls]'?header:isModal?{}:null}
+  const ctx=vm.createContext({
+    window:{__TAURI__:{core:{invoke:async(endpoint,payload)=>{
+      calls.push([endpoint,payload.action,payload.view])
+      if(payload.action===failAction)throw Error('native failure')
+      if(payload.action==='toggle-maximize')zoom=!zoom
+      return zoom
+    }}},addEventListener:(k,fn)=>{events[k]=fn},MutationObserver:class{
+      constructor(fn){observer=fn} observe(){}
+    }},
+    document, setTimeout(fn){timers.set(++id,fn);return id},clearTimeout(key){timers.delete(key)},
+  })
+  vm.runInContext(read('ui/window-chrome.js'),ctx)
+  const [min,max,status]=close.previous.children
+  return {min,max,status,calls,attributes,events,body,modal:v=>isModal=v,fail:v=>failAction=v,observe:()=>observer?.(),
+    async sync(){const run=[...timers.values()];timers.clear();run.forEach(fn=>fn());await tick()}}
+}
+test('real native bridge actions keep minimize and maximize/restore separate and leave the existing close alone',async()=>{
+  const f=fixture()
+  await f.sync()
+  assert.equal(f.max.attrs['aria-label'],'放大窗口')
+  assert.deepEqual(f.calls,[['desktop_window_chrome','state','center']])
+  f.max.click();f.max.click();await tick()
+  assert.equal(f.max.attrs['aria-label'],'还原窗口')
+  assert.equal(f.attributes['data-window-maximized'],true)
+  assert.equal(f.calls.filter(c=>c[1]==='toggle-maximize').length,1)
+  f.max.click();await tick()
+  assert.equal(f.max.title,'放大窗口')
+  assert.equal(f.attributes['data-window-maximized'],false)
+  f.min.click();await tick()
+  assert.equal(f.calls.at(-1)[1],'minimize')
+  f.fail('toggle-maximize')
+  f.max.click();await tick()
+  assert.match(f.status.textContent,/未能调整/)
+  assert.equal(f.max.disabled,false)
+})
+test('compact views and active confirmation do not issue window operations',async()=>{
+  const f=fixture('quick',true)
+  f.max.click();f.min.click()
+  await f.sync()
+  assert.equal(f.calls.length,0)
+  f.body.dataset.deskView='attention';f.max.click()
+  assert.equal(f.calls.length,0)
+  f.body.dataset.deskView='center';f.observe()
+  await f.sync()
+  f.modal(true);f.max.click();assert.equal(f.calls.at(-1)[1],'state')
+  f.modal(false);f.max.click();await tick()
+  assert.equal(f.calls.at(-1)[1],'toggle-maximize')
+})
+test('all independent frameless windows opt in once and native/system surfaces do not',()=>{
+  const current=['account','profile','role-picker','local-actions','chat','personal-reminders','settings-hub','mcp-settings','update-prompt','desk-panel']
+  for(const page of current){
+    const html=read('ui/'+page+'.html')
+    assert.equal((html.match(/data-window-controls/g)||[]).length,1,page)
+    assert.match(html,/data-window-titlebar data-window-controls/,page)
+    assert.match(html,/href="feedback.css"/,page)
+  }
+  for(const page of ['games','bubble','pet','pet-visitor','feedback-window']){
+    assert.doesNotMatch(read('ui/'+page+'.html'),/data-window-controls/,page)
+  }
+  assert.match(read('tauri-prototype/src/desktop_appearance.rs'),/window\.unmaximize\(\)[\s\S]+window\.maximize\(\)/)
+  assert.match(read('tauri-prototype/src/placement.rs'),/is_minimized\(\)[\s\S]+unminimize\(\)/)
+  assert.match(read('tauri-prototype/src/notifications.rs'),/window\.is_maximized\(\)\?[\s\S]+window\.unmaximize\(\)/)
+})
+test('games Escape cancels a top decision, backs out of a round, or closes only the game lobby',()=>{
+  const code=read('ui/games.js')
+  const snippet=code.slice(code.lastIndexOf("  document.addEventListener('keydown'"),code.indexOf('  room.subscribe(route'))
+  const calls=[];let escape,choice=null
+  const ctx=vm.createContext({document:{addEventListener:(_,f)=>escape=f},petFeedback:{confirming:()=>false},
+    current:null,$:()=>({querySelector:()=>choice}),room:{control:async action=>calls.push(action)},play:x=>calls.push(x),fail:()=>{}})
+  vm.runInContext(snippet,ctx)
+  const key=extra=>escape({key:'Escape',preventDefault(){},...extra})
+  key({isComposing:true});key({keyCode:229});key({repeat:true});assert.deepEqual(calls,[])
+  ctx.petFeedback.confirming=()=>true;key();assert.deepEqual(calls,[])
+  ctx.petFeedback.confirming=()=>false;ctx.current={}
+  choice={click:()=>calls.push('continue')}
+  key();choice=null;key();ctx.current=null;key()
+  assert.deepEqual(calls,['continue',null,'close'])
+  assert.match(read('ui/chat.js'),/if \(menuState\) \{ event\.preventDefault\(\); closeMessageMenu\(true\); return \}/)
+  assert.match(read('ui/pet-social.js'),/dialog\.querySelector\('\.pet-gomoku-keep-playing'\)[\s\S]+keepPlaying\.click\(\);return/)
+})

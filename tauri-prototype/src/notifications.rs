@@ -409,6 +409,16 @@ fn fit_desk(window:&WebviewWindow,page:&str,height:f64)->tauri::Result<bool>{
     let area=monitor.as_ref().map(|m|m.work_area());
     let usable=area.map(|a|(f64::from(a.size.width)/scale,f64::from(a.size.height)/scale)).unwrap_or((DESK_WIDTH,480.));
     let Some((w,h))=desk_dimensions(page,height,usable)else{return Ok(false);};
+    let compact=matches!(page,"quick"|"attention");
+    if window.is_maximized()?{
+        if compact{
+            // Let the native restore animation finish before applying the compact measurement.
+            window.unmaximize()?;
+            return Ok(false);
+        }
+        return Ok(true);
+    }
+    if compact&&window.is_resizable()?{window.set_resizable(false)?;}
     let measured=window.inner_size()?;
     let (pw,ph)=((w*scale).round() as u32,(h*scale).round() as u32);
     if measured.width!=pw||measured.height!=ph{window.set_size(LogicalSize::new(w,h))?;}
@@ -539,8 +549,16 @@ pub async fn desk_panel(window:WebviewWindow,action:String,input:Option<Value>)-
     let id=input["key"].as_str().unwrap_or_default();
     match action.as_str(){
         "snapshot"=>return display(app,&owner,&token),
-        "fit"=>return json!({"ok":input["view"].as_str().zip(input["height"].as_f64())
-            .is_some_and(|(page,height)|fit_desk(&window,page,height).unwrap_or(false))}),
+        "fit"=>{
+            if let Some((page,height))=input["view"].as_str().zip(input["height"].as_f64()){
+                match fit_desk(&window,page,height){
+                    Ok(true)=>return json!({"ok":true}),
+                    Ok(false) if matches!(page,"quick"|"attention")&&height.is_finite()=>return json!({"ok":false,"retry":true}),
+                    _=>{}
+                }
+            }
+            return json!({"ok":false});
+        },
         "compose-seen"=>{
             if let Ok(mut it)=state.compose.lock(){if it.as_ref().is_some_and(|(o,_,n)|o==&owner&&Some(*n)==input["serial"].as_u64()){*it=None;}}
             return json!({"ok":true});

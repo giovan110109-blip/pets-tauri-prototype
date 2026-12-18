@@ -324,9 +324,14 @@ fn payload(app:&AppHandle)->Value{
 }
 fn present_window(app:&AppHandle,window:&WebviewWindow,focus:bool)->tauri::Result<()>{
     if focus{return crate::placement::show(app,window);}
-    crate::desktop_appearance::restore_popup(window);
-    let _=crate::placement::position(app,window);
-    window.show()
+    if !window.is_minimized().unwrap_or(false){
+        if !window.is_maximized().unwrap_or(false){
+            crate::desktop_appearance::restore_popup(window);
+            let _=crate::placement::position(app,window);
+        }
+        window.show()?;
+    }
+    Ok(())
 }
 fn window(app:&AppHandle,focus:bool)->tauri::Result<WebviewWindow>{
     if let Some(window)=app.get_webview_window("update-prompt"){present_window(app,&window,focus)?;return Ok(window);}

@@ -4,6 +4,18 @@
   const tauri = window.__TAURI__
   if (!tauri) return
   const invoke = tauri.core.invoke
+  // Let the platform cancel an IME composition; turn off only the dialog's Escape action.
+  const imeEscape=new WeakSet()
+  document.addEventListener('keydown',event=>{
+    if(event.key!=='Escape')return
+    const modal=event.composedPath().find(node=>node.localName==='dialog')
+    if(!modal)return
+    if(event.isComposing||event.keyCode===229){
+      imeEscape.add(modal)
+      setTimeout(()=>imeEscape.delete(modal),0)
+    }else if(event.repeat)event.preventDefault()
+  },true)
+  document.addEventListener('cancel',event=>{if(imeEscape.has(event.target))event.preventDefault()},true)
   const pet = document.querySelector('.pet-scaled')
   if (pet) {
     const scale = () => pet.style.setProperty('--pet-scale', String(Math.min(innerWidth / 176, innerHeight / 216)))

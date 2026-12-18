@@ -12,7 +12,7 @@
   const states={accepted:'已同意',rejected:'已拒绝',handled:'已处理',expired:'已过期'}
   const icons={pending:'＋',games:'♟',reminders:'◷',interactions:'♡',messages:'▤',updates:'↑'}
   let view='quick',prefsFrom='quick',centerFrom='quick',filter='all',activeFriend,latest,pending=false,serial=0
-  let lastOpen=0,fitFrame,fitBusy=false,fitAgain=false,appliedFit
+  let lastOpen=0,fitFrame,fitBusy=false,fitAgain=false,appliedFit,restoreAttempts=0
   let draft, scheduleDraft,lastCompose=0, scheduleExpanded=false
   let error=false
   const initialFor=name=>Array.from(String(name??'').trim())[0]||'友'
@@ -77,7 +77,8 @@
       fitBusy=true
       const currentView=view
       Promise.resolve(api.command('fit',{height,view:currentView})).then(res=>{
-        if(res?.ok)appliedFit=key
+        if(res?.ok){appliedFit=key;restoreAttempts=0}
+        else if(res?.retry&&view===currentView&&restoreAttempts++<8)setTimeout(scheduleFit,80)
       }).catch(()=>{}).finally(()=>{
         fitBusy=false
         if(fitAgain||view!==currentView){fitAgain=false;scheduleFit()}

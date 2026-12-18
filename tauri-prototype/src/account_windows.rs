@@ -71,6 +71,7 @@ pub fn account_window(window: WebviewWindow, action: &str) -> Result<(), String>
     let label = window.label();
     let err = || "当前窗口无法执行此操作。".to_owned();
     let mode_size = |h| {
+        if window.is_maximized().unwrap_or(false){return Ok(());}
         if let Some((width,height)) = crate::desktop_appearance::preferred_popup_size(&window) {
             window.set_size(LogicalSize::new(width,height))
         } else { window.set_size(LogicalSize::new(382.,h)) }

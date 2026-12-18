@@ -39,7 +39,7 @@ function feedbackFixture() {
   doc.body={append(node){sim.dialog=node}}
   doc.createElement=name=>name==='wa-dialog'?new Dialog():new Control()
   doc.activeElement=new Control()
-  const env=vm.createContext({document:doc,AbortController})
+  const env=vm.createContext({document:doc,AbortController,setTimeout})
   vm.runInContext(read('ui/feedback.js'),env)
   return {sim,doc,feedback:env.petFeedback}
 }
@@ -56,7 +56,9 @@ test('shared confirmation uses cancel focus, named close, cancels on Esc and res
   assert.equal(sim.cancel.hasAttribute('autofocus'),true)
   assert.equal(sim.accept.dataset.tone,'danger')
   assert.equal(sim.close.attrs.get('aria-label'),'关闭确认')
-  escape(doc,{isComposing:true});escape(doc,{keyCode:229});escape(doc,{repeat:true})
+  assert.equal(escape(doc,{isComposing:true}).defaultPrevented,false)
+  assert.equal(escape(doc,{keyCode:229}).defaultPrevented,false)
+  assert.equal(escape(doc,{repeat:true}).defaultPrevented,true)
   assert.equal(sim.dialog.open,true)
   assert.equal(escape(doc).defaultPrevented,true)
   assert.equal(await result,false)

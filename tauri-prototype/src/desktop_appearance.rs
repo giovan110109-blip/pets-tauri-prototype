@@ -164,6 +164,7 @@ pub fn preferred_popup_size(window: &WebviewWindow) -> Option<(f64,f64)> {
     window.state::<Appearance>().popup_size(window.label())
 }
 pub fn restore_popup(window: &WebviewWindow) {
+    if window.is_maximized().unwrap_or(false)||window.is_fullscreen().unwrap_or(false){return;}
     if let Some((w,h)) = preferred_popup_size(window) {
         let _ = resize(window,w,h,Corner::Se);
     }
@@ -182,6 +183,33 @@ pub fn desktop_popup_resize_info(window: WebviewWindow) -> (bool,bool) {
     (popup_min(window.label()).is_some(), preferred_popup_size(&window).is_some())
 }
 
+fn panel_chrome(label:&str,view:Option<&str>)->bool{
+    match label {
+        "account"|"profile"|"roles"|"actions"|"chat"|"timers"|"mcp-settings"|"settings-hub"|"update-prompt"=>true,
+        "desk-panel"=>matches!(view,Some("center"|"prefs")),
+        _=>false, // Native games, the pet, actionable bubbles and transient feedback do not use this bridge.
+    }
+}
+#[tauri::command]
+pub async fn desktop_window_chrome(window:WebviewWindow,action:&str,view:Option<&str>)->Result<bool,String>{
+    if !panel_chrome(window.label(),view){return Err("此浮层不支持最小化或放大。".into());}
+    let maximized=window.is_maximized().map_err(|e|e.to_string())?;
+    match action{
+        "state"=>Ok(maximized),
+        "minimize"=>{
+            window.set_minimizable(true).and_then(|_|window.minimize()).map_err(|e|e.to_string())?;
+            Ok(maximized)
+        },
+        "toggle-maximize"=>{
+            if maximized{window.unmaximize()}else{
+                window.set_resizable(true).and_then(|_|window.set_maximizable(true)).and_then(|_|window.maximize())
+            }.map_err(|e|e.to_string())?;
+            Ok(!maximized)
+        },
+        _=>Err("未知的窗口操作。".into()),
+    }
+}
+
 #[tauri::command]
 pub fn desktop_controls_visible(window: WebviewWindow) -> Option<bool> {
     (window.label()=="pet").then(||window.state::<Appearance>().controls_visible())
@@ -193,6 +221,7 @@ pub async fn desktop_resize(window: WebviewWindow, width: f64, height: f64, save
         return Err("不能调整这个窗口。".into());
     }
     let pet = window.label()=="pet";
+    if !pet&&(window.is_maximized().unwrap_or(false)||window.is_fullscreen().unwrap_or(false)){return Err("请还原窗口后再调整大小。".into());}
     if pet { crate::window_position::user_drag(window.app_handle()); }
     let (w,h) = resize(&window,width,height,corner.unwrap_or_default()).map_err(|e|e.to_string())?;
     if save_size {
@@ -220,6 +249,17 @@ mod tests {
         assert!(popup_min("visitor").is_none());
         assert!(popup_min("desktop-feedback").is_none());
         assert_eq!(dimensions("bubble",800.,600.,(900.,900.)),(560.,460.));
+    }
+    #[test]
+    fn shared_chrome_is_denied_to_compact_native_and_transient_windows() {
+        for label in ["account","profile","roles","actions","chat","timers","mcp-settings","settings-hub","update-prompt"] {
+            assert!(panel_chrome(label,None),"{label}");
+        }
+        for label in ["pet","games","bubble","visitor","mcp-confirm","desktop-feedback","unknown"] {
+            assert!(!panel_chrome(label,Some("center")),"{label}");
+        }
+        for view in [None,Some("quick"),Some("attention")] { assert!(!panel_chrome("desk-panel",view)); }
+        for view in ["center","prefs"] { assert!(panel_chrome("desk-panel",Some(view))); }
     }
     #[test]
     fn all_four_corners_keep_the_opposite_corner_stationary() {

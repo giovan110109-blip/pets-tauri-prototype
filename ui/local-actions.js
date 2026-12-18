@@ -260,7 +260,6 @@ for (const panel of [friendPanel, communityPanel]) {
   panel.querySelector('[data-close-panel]').addEventListener('click', () => panel.close())
   panel.addEventListener('keydown', event => {
     if(event.key==='Escape'){
-      if(event.isComposing||event.keyCode===229||event.repeat)event.preventDefault()
       event.stopPropagation()
     }
   })

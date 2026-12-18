@@ -135,12 +135,12 @@
   close.type = 'button'
   close.onclick = () => dialog.close()
   dialog.addEventListener('cancel', (event) => {
+    if(event.defaultPrevented)return
     event.preventDefault()
+    const keepPlaying=dialog.querySelector('.pet-gomoku-keep-playing')
+    if(keepPlaying&&!keepPlaying.disabled){keepPlaying.click();return}
     if(!historyBack.hidden&&!historyBack.disabled)historyBack.click()
     else dialog.close()
-  })
-  dialog.addEventListener('keydown',event=>{
-    if(event.key==='Escape'&&(event.isComposing||event.keyCode===229||event.repeat))event.preventDefault()
   })
   const historyBack = el('button','pet-social-button pet-social-header-back')
   historyBack.dataset.petBack=''
