@@ -100,7 +100,12 @@ byId('password-form').onsubmit = (event) => {
   void submit(() => api.password(secret, updated), 'password-status')
 }
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !event.isComposing && !event.repeat) { event.preventDefault(); close() }
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented) return
+  event.preventDefault()
+  const details=byId('password-panel')
+  if(details.open&&details.contains(event.target)){
+    details.open=false;details.querySelector('summary')?.focus()
+  }else close()
 })
 api.get().then((reply) => {
   if (!reply?.ok) { byId('username').textContent = '不可用'; byId('display-name').textContent = '无法读取资料'; announce('status', reply?.message ?? '暂时无法读取个人资料。', true); return }

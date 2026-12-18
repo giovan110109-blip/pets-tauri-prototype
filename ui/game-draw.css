@@ -31,6 +31,7 @@
 .pet-draw-board canvas { width: 100%; height: 100%; display: block; user-select: none; }
 .pet-draw-board canvas.is-editable { cursor: crosshair; touch-action: none; }
 .pet-draw .pet-draw-button { min-height: 31px; padding: 0 8px; flex-shrink: 0; }
+.pet-draw .pet-draw-button[data-tone="danger"] { min-height: var(--pet-control-height, 34px); }
 .pet-draw .pet-draw-button[aria-pressed="true"] {
   color: var(--pet-accent, #a84029); background: var(--pet-accent-soft, #fbebdf);
 }
@@ -65,6 +66,17 @@
 
 .pet-draw-custom,.pet-draw-hint{width:100%}.pet-draw-board:has(.preview-only){pointer-events:none}
 
-.pet-draw-series{display:grid;gap:8px;padding:12px;background:var(--pet-canvas);border-radius:12px}
-.pet-draw-series .pet-draw-row{justify-content:flex-end}.pet-draw-series-list{display:grid;gap:5px}
-.pet-draw-series-list summary{cursor:pointer;color:var(--pet-accent);font-weight:600}
+.pet-draw-series{display:grid;gap:8px;padding-block:12px;border-block-start:1px solid var(--pet-line)}
+.pet-draw-series > :is(p,strong){margin:0;overflow-wrap:anywhere}
+.pet-draw-series > strong{font:var(--pet-section-type)}
+.pet-draw-series-list > strong,.pet-draw-series-result > span:first-child{font:var(--pet-item-type)}
+.pet-draw-series > .pet-draw-muted,.pet-draw-series-list > div:not(.pet-draw-series-result){font:var(--pet-detail-type);color:var(--pet-muted)}
+.pet-draw-series .pet-draw-row{justify-content:flex-end;gap:8px}
+.pet-draw-series-list{display:grid;gap:8px;min-width:0}
+.pet-draw-series-list summary{cursor:pointer;color:var(--pet-accent);font-weight:700;font-size:12px;padding-block:8px}
+.pet-draw-series-result{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--pet-line)}
+.pet-draw-series-result > span:first-child{min-width:0;overflow-wrap:anywhere}
+.pet-draw-earned{border-radius:999px;padding:2px 7px;background:var(--pet-success-soft,#e7efe9);color:var(--pet-success);white-space:nowrap;font-size:11px;font-weight:700}
+.pet-draw .pet-draw-series .pet-button,.pet-draw-series-limit{min-height:34px}
+.pet-draw-series-limit{width:auto;max-width:100%}
+.pet-draw-category{margin-inline-start:0;min-width:0;max-width:100%;flex:1 1 96px}

@@ -229,7 +229,6 @@ mod platform {
         ) -> i32;
         fn CGDisplayIsAsleep(display: u32) -> u32;
         fn CGSessionCopyCurrentDictionary() -> Ref;
-        static kCGSessionOnConsoleKey: Ref;
     }
     #[link(name = "IOKit", kind = "framework")]
     extern "C" {
@@ -309,7 +308,8 @@ mod platform {
         // Only inspect booleans; no user name, screen content, or permissions.
         // The optional lock flag can be absent on some OS versions.
         boolean(get(session.0,c"CGSSessionScreenIsLocked"))==Some(true)||
-            boolean(unsafe{CFDictionaryGetValue(session.0,kCGSessionOnConsoleKey)})==Some(false)
+            // The SDK defines kCGSessionOnConsoleKey as a CFSTR macro, not an exported symbol.
+            boolean(get(session.0,c"kCGSSessionOnConsoleKey"))==Some(false)
     }
     pub fn battery() -> (Option<u8>, bool) {
         let info = Owned(unsafe { IOPSCopyPowerSourcesInfo() });

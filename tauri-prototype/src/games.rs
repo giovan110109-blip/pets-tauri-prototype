@@ -62,6 +62,19 @@ fn route(input:&str,body:Option<&Value>)->Option<(Method,String)>{
         _=>None,
     }
 }
+fn ceased_action<'a>(kind:&str,game:&'a Value)->Option<(&'a str,u64)>{
+    let id=game["id"].as_str().filter(|id|game_id(id))?;
+    let version=game["version"].as_u64()?;
+    let status=game["status"].as_str()?;
+    let done=match kind {
+        "draw"=>matches!(status,"cancelled"|"expired"|"revealed"|"ended"|"finished")
+            || status=="active"&&game["myCanGuess"]==false,
+        "gomoku"=>matches!(status,"won"|"draw"|"cancelled"|"declined"|"expired") && game["offer"].is_null()
+            || status=="active"&&game["turn"].as_str().zip(game["you"].as_str()).is_some_and(|(turn,you)|turn!=you),
+        _=>false,
+    };
+    done.then_some((id,version))
+}
 #[tauri::command]
 pub async fn pet_game_request(window:WebviewWindow,path:String,body:Option<Value>)->Value{
     if !matches!(window.label(),"chat"|"games"){return failed("请从互动窗口操作。");}
@@ -78,6 +91,13 @@ pub(crate) async fn request(window:&WebviewWindow,path:&str,body:Option<Value>)-
     }
     match response{
         Ok(data) if data.is_object()=>{
+            let relative=path.strip_prefix(ROOT).unwrap_or("").trim_start_matches('/');
+            let kind=relative.split(['/', '?']).next().unwrap_or("");
+            if !relative.contains("/history") {
+                if let Some((id,version))=ceased_action(kind,&data["game"]){
+                    crate::notifications::consume_game(window.app_handle(),&owner,&token,kind,id,version);
+                }
+            }
             let message=&data["gameMessage"];
             if message["gameNotice"]==true && message["sender"]=="pet" && message["senderId"]==owner &&
                 message["id"].as_str().is_some_and(asset_id) && message["conversationId"].as_str().is_some_and(chat::conversation){
@@ -140,6 +160,18 @@ pub fn pet_game_notices(window:WebviewWindow)->Value{
     let state=window.state::<Notices>();
     let data=state.0.lock().ok().and_then(|v|v.as_ref().filter(|(id,_)|id==&owner).map(|(_,data)|data.clone()));
     data.unwrap_or_else(||json!([]))
+}
+#[cfg(test)]
+#[test]
+fn waiting_or_finished_game_no_longer_requires_me(){
+    let id="a111111111111111";
+    let draw=|can:bool,left:u64,status:&str|json!({"id":id,"version":8,"status":status,"myCanGuess":can,"myAttemptsLeft":left});
+    assert_eq!(ceased_action("draw",&draw(false,0,"active")),Some((id,8)));
+    assert_eq!(ceased_action("draw",&draw(false,2,"active")),Some((id,8)));
+    assert_eq!(ceased_action("draw",&draw(false,0,"revealed")),Some((id,8)));
+    assert_eq!(ceased_action("draw",&draw(true,2,"active")),None);
+    assert_eq!(ceased_action("gomoku",&json!({"id":id,"version":8,"status":"active","you":"white","turn":"black"})),Some((id,8)));
+    assert_eq!(ceased_action("gomoku",&json!({"id":id,"version":9,"status":"active","you":"white","turn":"white"})),None);
 }
 #[cfg(test)]
 mod tests{

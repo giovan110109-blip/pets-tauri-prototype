@@ -1,0 +1,42 @@
+/* Shared settings switch: a 34px click/focus area with a warm 36x20 track. */
+.pet-ui :is(button,input).pet-setting-switch {
+  appearance: none; position: relative; flex: 0 0 42px; display: inline-block;
+  width: 42px; height: 34px; min-height: 34px; margin: 0; padding: 0;
+  border: 0; border-radius: var(--pet-radius-control); background: transparent;
+  vertical-align: middle; cursor: pointer; touch-action: manipulation;
+}
+.pet-setting-switch::before, .pet-setting-switch::after {
+  content: ''; position: absolute; box-sizing: border-box; pointer-events: none;
+}
+.pet-setting-switch::before {
+  inset: 7px 3px; border: 1px solid var(--pet-control-line);
+  background: var(--pet-canvas); border-radius: 999px;
+}
+.pet-setting-switch::after {
+  top: 10px; left: 6px; width: 14px; height: 14px; border-radius: 50%;
+  border: 1px solid var(--pet-control-line); background: var(--pet-field);
+}
+.pet-setting-switch:is(:checked,[aria-checked="true"])::before {
+  background: var(--pet-accent); border-color: var(--pet-accent);
+}
+.pet-setting-switch:is(:checked,[aria-checked="true"])::after {
+  left: 22px; background: var(--pet-on-accent); border-color: var(--pet-on-accent);
+}
+.pet-setting-switch:not(:disabled):hover::before { box-shadow: 0 0 0 2px var(--pet-accent-soft); }
+.pet-ui .pet-setting-switch:focus-visible { outline: 2px solid var(--pet-focus); outline-offset: 1px; }
+.pet-ui :is(button,input).pet-setting-switch:disabled { cursor: not-allowed; opacity: 1; }
+.pet-setting-switch:disabled::before {
+  background: var(--pet-line); border: 1px dashed var(--pet-control-line);
+}
+.pet-setting-switch:disabled::after {
+  background: var(--pet-control-line); border-color: var(--pet-control-line);
+}
+@media (forced-colors: active) {
+  .pet-setting-switch::before { background: Canvas; border-color: ButtonText; }
+  .pet-setting-switch::after { background: ButtonText; border-color: ButtonText; }
+  .pet-setting-switch:is(:checked,[aria-checked="true"])::before { background: Highlight; border-color: Highlight; }
+  .pet-setting-switch:is(:checked,[aria-checked="true"])::after { background: HighlightText; border-color: HighlightText; }
+  .pet-setting-switch:disabled::before { background: Canvas; border-color: GrayText; }
+  .pet-setting-switch:disabled::after { background: GrayText; border-color: GrayText; }
+  .pet-ui .pet-setting-switch:focus-visible { outline-color: Highlight; }
+}

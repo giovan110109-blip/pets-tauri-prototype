@@ -88,15 +88,36 @@
     const shell=document.createElement('div');shell.className='history-detail'
     const heading=document.createElement('h2');heading.textContent=catalog[t.kind].name+' · '+label(t)
     const card=document.createElement('div');card.className='history-summary';card.textContent=summary(t)+' · '+detailText(t)
-    shell.append(heading,card);$('round').replaceChildren(shell)
+    const tag=document.createElement('p');tag.className='archive-tag';tag.textContent='历史对局 · 只读'
+    shell.append(heading,tag,card);$('round').replaceChildren(shell)
     room.request(t.kind+'/history?'+targetQuery(t)+'&gameId='+encodeURIComponent(t.id)).then(({game})=>{
       if(!current?.history||token!==detailSerial||!game||game.id!==t.id)return
-      if(t.kind==='gomoku'&&Array.isArray(game.moves)){
+      if(t.kind==='gomoku'){
+        const valid=m=>m&&[m.x,m.y].every(n=>Number.isInteger(n)&&n>=0&&n<15)
+        const index=m=>m.y*15+m.x
+        const color=p=>p==='black'||p==='white'?p:
+          typeof p==='string'&&game.blackId&&game.whiteId&&game.blackId!==game.whiteId?
+            p===game.blackId?'black':p===game.whiteId?'white':null:null
+        const cells=new Map()
+        if(Array.isArray(game.moves))for(const m of game.moves){
+          const stone=m&&color(m.player)
+          if(!stone||!valid(m)||cells.has(index(m)))break
+          cells.set(index(m),stone)
+        }
+        if(!cells.size||cells.size!==game.moves?.length){empty(shell,'棋谱资料不完整，仅显示结算。');return}
         const board=document.createElement('div');board.className='archive-board';board.setAttribute('aria-label','已结算棋谱')
-        const cells=new Map(game.moves.map(m=>[m.y*15+m.x,m.player]))
-        const line=new Set((game.winningLine||[]).map(m=>m.y*15+m.x));const last=game.moves.at(-1)
-        for(let i=0;i<225;i++){const piece=document.createElement('span');piece.dataset.stone=cells.get(i)||'';if(line.has(i))piece.dataset.line='1';if(last&&last.y*15+last.x===i)piece.dataset.last='1';board.append(piece)}
-        shell.append(board)
+        const winner=color(game.winner??t.winner),path=game.winningLine
+        const line=winner&&Array.isArray(path)&&path.length>=5&&path.every(m=>valid(m)&&cells.get(index(m))===winner)?new Set(path.map(index)):new Set()
+        const last=index(game.moves.at(-1))
+        const legend=document.createElement('p');legend.className='archive-legend'
+        legend.textContent='黑棋 / 白棋 · 圆环：最后一手'+(line.size?' · 下划线：'+(winner==='black'?'黑':'白')+'棋获胜连线':'')
+        for(let i=0;i<225;i++){const piece=document.createElement('span');const stone=cells.get(i)
+          if(stone)piece.dataset.stone=stone
+          if(line.has(i))piece.dataset.line='1'
+          if(last===i)piece.dataset.last='1'
+          board.append(piece)
+        }
+        shell.append(legend,board)
       }else if(t.kind==='draw'&&game.strokes?.length){
         const canvas=document.createElement('canvas');canvas.width=600;canvas.height=400
         canvas.setAttribute('aria-label','已公开画作');shell.append(canvas)
@@ -107,14 +128,17 @@
   let detailSerial=0
   function recordList(list,items){
     for(const item of items){
-      const line=row(item,label(item)+' · '+detailText(item)+' · '+date(item.updatedAt),summary(item)+' · '+catalog[item.kind].name)
+      const result=item.kind==='draw'?'猜画结束':summary(item)
+      const drawResult=[summary(item), Number.isFinite(item.eligibleCount)?(item.correctCount||0)+' / '+item.eligibleCount+' 人猜中':''].filter(Boolean).join(' · ')
+      const detail=[label(item), item.kind==='draw'?drawResult:detailText(item), date(item.updatedAt)].filter(Boolean).join(' · ')
+      const line=row(item,detail,result+' · '+catalog[item.kind].name)
       line.append(button(item.kind==='gomoku'?'棋谱':'结算',()=>openHistory(item)))
       list.append(line)
     }
   }
   const empty=(list,text)=>{const n=document.createElement('p');n.className='game-empty';n.textContent=text;list.append(n)}
   function selectFilter(wrap,value,key,entries){
-    const field=document.createElement('select');field.className='pet-field';field.setAttribute('aria-label',entries[0][1])
+    const field=document.createElement('select');field.className='pet-field pet-select';field.setAttribute('aria-label',entries[0][1])
     for(const [v,n] of entries){const option=document.createElement('option');option.textContent=n;option.value=v;field.append(option)}
     field.value=value;field.onchange=()=>{filters[key]=field.value;void loadRecords()};wrap.append(field)
   }
@@ -169,12 +193,16 @@
   function row(target, summary, ownTitle) {
     const item = document.createElement('div')
     item.className = 'game-row'
+    const copy = document.createElement('div')
+    copy.className = 'game-row-copy'
     const name = document.createElement('strong')
+    name.className = 'game-row-name'
     name.textContent = ownTitle || label(target)
-    const info = document.createElement('small')
+    const info = document.createElement('span')
+    info.className = 'game-row-detail'
     info.textContent = summary
-    name.append(info)
-    item.append(name)
+    copy.append(name,info)
+    item.append(copy)
     return item
   }
   function pending() {
@@ -194,7 +222,7 @@
     const groups=[['mine','轮到你了'],['waiting','等待对方']]
     for(const [turn,caption] of groups){
       const active=candidates.filter(t=>t.turn===turn);if(!active.length)continue
-      const title=document.createElement('h2');title.textContent=caption;list.append(title)
+      const title=document.createElement('h2');title.className='pet-section-heading';title.textContent=caption;list.append(title)
       for(const t of active){
         const details=t.series==='ready'?'群赛准备中':t.series==='running'?'群赛 · 第 '+Math.max(1,t.seriesRound)+' 轮':t.kind==='gomoku'?(t.invited?'对局邀请':Number.isFinite(t.steps)?'第 '+t.steps+' 手':'五子棋'):(turn==='waiting'?'画已发送或已作答':Number.isFinite(t.steps)?'剩余 '+t.steps+' 次':'收到画题')
         const item=row(t,details,catalog[t.kind].name+' · '+label(t))
@@ -203,8 +231,10 @@
     }
     const recent=history().slice(0,3)
     if(recent.length){
-      const h=document.createElement('h2');h.className='game-result-heading';h.textContent='最近对局'
-      h.append(button('全部记录 ›',()=>chooseTab('records')));list.append(h);recordList(list,recent)
+      const bar=document.createElement('div');bar.className='pet-section-bar'
+      const h=document.createElement('h2');h.className='pet-section-heading';h.textContent='最近对局'
+      const all=button('全部记录 ›',()=>chooseTab('records'));all.className+=' pet-section-action'
+      bar.append(h,all);list.append(bar);recordList(list,recent)
     }
   }
   function players() {
@@ -261,6 +291,8 @@
     stop = game.game.mount({ root: $('round'), api, target: {...target, label:label(target)},
       owner:context.owner, canInvite:context.canInvite, standalone:true,onRoundVisible,
       refresh:()=>loadOverview(true),close: () => play(null), onNotice: fn => { notify = fn } })
+    // Mounted games have their own back control; history and failed mounts use the titlebar back.
+    $('home').hidden=Boolean($('round').querySelector?.('[data-pet-back]'))
   }
   async function route() {
     if(disposed)return
@@ -302,7 +334,11 @@
     finally{control.disabled=false}
   }
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !event.isComposing && current) play(null)
+    if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented || globalThis.petFeedback?.confirming() || !current) return
+    event.preventDefault?.()
+    const keep=$('round').querySelector?.('.pet-gomoku-keep-playing')
+    if(keep&&!keep.disabled)keep.click()
+    else play(null)
   })
   room.subscribe(route, items => {
     if(disposed)return

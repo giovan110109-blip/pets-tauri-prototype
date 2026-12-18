@@ -81,3 +81,7 @@ body[data-popup-manual-size] #body { max-height: none; }
 .bubble-controls button:hover:not(:disabled){background:var(--pet-accent-hover)}
 .bubble-controls button[data-secondary]{background:var(--pet-field);border-color:var(--pet-outline);color:var(--pet-text)}
 .bubble-controls button[data-secondary]:hover:not(:disabled){background:var(--pet-canvas)}
+
+/* The two scheduled actions always share a row; time and dismiss stay in the header. */
+.bubble[data-kind="scheduled"] .bubble-main-actions { flex-wrap: nowrap; }
+.bubble[data-kind="scheduled"] .bubble-main-actions button { white-space: nowrap; }

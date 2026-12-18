@@ -73,7 +73,7 @@
     wrapper.setAttribute('aria-label', '你画我猜')
     root.replaceChildren(wrapper)
 
-    let disposed = false
+    let disposed = false, decision
     let pending = false
     let game = null
     let deadline = null
@@ -84,6 +84,7 @@
     function applyGame(data) {
       const next=data?.game ?? null
       if(next && game && Number.isSafeInteger(next.version) && Number.isSafeInteger(game.version) && next.version<game.version) return false
+      if (decision && (game?.id !== next?.id || game?.version !== next?.version || game?.status !== next?.status)) decision.abort()
       game = next
       onRoundVisible?.(game?.id || null)
       if(typeof data?.groupOrganizer==='boolean')groupOrganizer=data.groupOrganizer
@@ -132,6 +133,7 @@
     }
     function cleanup() {
       disposed = true
+      decision?.abort()
       clearInterval(inviteTimer)
       document.removeEventListener("visibilitychange",resume)
       haltReplay()
@@ -179,8 +181,12 @@
     function base(title, hint) {
       haltReplay()
       const header = $('div', 'pet-draw-heading')
-      const back = button('‹ 返回', () => { cleanup(); close?.() }, 'soft')
+      const back = button('', () => { cleanup(); close?.() })
+      back.className = ''
+      back.dataset.petBack = ''
       back.dataset.drawBack = '1'
+      back.setAttribute('aria-label','返回游戏列表')
+      back.title = '返回游戏列表'
       const h = $('h3', '', title)
       h.title = title
       header.append(back, h)
@@ -272,7 +278,11 @@
         if(series.awards?.length){
           const round=$('div','pet-draw-series-list')
           round.append($('strong','','本轮得分'))
-          for(const item of series.awards)round.append($('span','',(item.nickname||titleFor(item.userId))+' · +'+item.earned+' 分'))
+          for(const item of series.awards){
+            const line=$('div','pet-draw-series-result')
+            line.append($('span','',item.nickname||titleFor(item.userId)),$('span','pet-draw-earned','+'+item.earned+' 分'))
+            round.append(line)
+          }
           card.append(round)
         }else if(current?.status==='revealed'&&series.inRound){
           card.append($('p','pet-draw-muted','本轮无人猜中。'))
@@ -289,7 +299,7 @@
         if(series.phase==='ready'){
           card.append($('p','pet-draw-muted',series.readyCount+' 人已准备 · 共 '+series.limit+' 轮'))
           const ops=$('div','pet-draw-row')
-          ops.append(button(series.ready?'取消准备':'准备',()=>changeSeries(series.ready?'unready':'ready'),series.ready?'outline':'primary'))
+          ops.append(button(series.ready?'取消准备':'准备',()=>changeSeries(series.ready?'unready':'ready'),series.ready||series.isOrganizer?'outline':'primary'))
           if(series.isOrganizer){
             const start=button('开始比赛',()=>changeSeries('start'),'primary');start.disabled=series.readyCount<2;ops.append(start)
           }
@@ -303,15 +313,18 @@
         if(series.isOrganizer&&series.phase!=='finished'){
           const actions=$('div','pet-draw-row')
           if(series.maySkip)actions.append(button('跳过这位',()=>changeSeries('skip')))
-          actions.append(button('结束比赛',e=>{
-            if(e.currentTarget.dataset.confirm!=='1'){e.currentTarget.dataset.confirm='1';e.currentTarget.textContent='确认结束比赛';return}
-            changeSeries('end')
-          }))
+          actions.append(button('结束比赛', event => void confirmGameAction({
+            round: current, trigger: event.currentTarget, title: '结束比赛',
+            message: '结束后不会再开始新一轮，已获得的成绩会保留。',
+            confirmLabel: '结束比赛',
+            stillAllowed: round => round?.competition?.isOrganizer && round.competition.phase !== 'finished',
+            write: () => changeSeries('end'),
+          }),'danger'))
           card.append(actions)
         }
       }
       if(available&&canConfigure&&(series?.isOrganizer??groupOrganizer)){
-        const opts=$('div','pet-draw-row'),limit=$('select','pet-field')
+        const opts=$('div','pet-draw-row'),limit=$('select','pet-field pet-select pet-draw-series-limit')
         limit.setAttribute('aria-label','比赛总轮数')
         for(let i=2;i<=12;i++){const o=$('option','',i+' 轮');o.value=String(i);limit.append(o)}
         limit.value=String(seriesLength);limit.onchange=()=>{seriesLength=Number(limit.value)}
@@ -338,7 +351,7 @@
       }
       const categories = [...new Set(terms.map(t => t.category).filter(Boolean))]
       if (categories.length) {
-        const select = $('select','pet-field pet-draw-category')
+        const select = $('select','pet-field pet-select pet-draw-category')
         select.setAttribute('aria-label','题目分类')
         for (const name of ['',...categories]) {
           const option = $('option','',name || '全部题目')
@@ -349,7 +362,7 @@
         select.onchange = () => { category = select.value; shuffle() }
         row.append(select)
       }
-      const level=$('select','pet-field pet-draw-category')
+      const level=$('select','pet-field pet-select pet-draw-category')
       level.setAttribute('aria-label','题目难度')
       for(const [v,n] of [['','全部难度'],['easy','简单'],['normal','普通'],['hard','困难']]){
         const o=$('option','',n);o.value=v;level.append(o)
@@ -689,20 +702,33 @@
       if (!ended && !mine && round.canReveal) body.append(endRoundButton(round, '结束本局'))
       displaySeries(body,round,ended)
     }
+    async function confirmGameAction({ round, trigger, title, message, confirmLabel, stillAllowed, write }) {
+      if (!alive() || pending || decision || expiredLocally() || !stillAllowed(game) || !globalThis.petFeedback) return
+      const controller = new AbortController()
+      decision = controller
+      try {
+        const accepted = await globalThis.petFeedback.confirm({
+          title, message, confirmLabel, destructive: true, trigger, signal: controller.signal,
+        })
+        if (!accepted || controller.signal.aborted || !alive() || pending || !trigger.isConnected ||
+            expiredLocally() || game?.id !== round.id || game?.version !== round.version || !stillAllowed(game)) return
+        await write()
+      } finally {
+        if (decision === controller) decision = undefined
+      }
+    }
     function endRoundButton(round, label) {
-      return button(label, e => {
-        if (expiredLocally()) return
-        if (e.currentTarget.dataset.confirm !== '1') {
-          e.currentTarget.dataset.confirm = '1'
-          e.currentTarget.textContent = label === '结束本局' ? '确认结束' : '确认揭晓'
-          note('结束后会揭晓答案，本局不能再猜。')
-          return
-        }
-        transact(() => api('draw/reveal', { ...scope, gameId: round.id }), data => {
+      return button(label, event => void confirmGameAction({
+        round, trigger: event.currentTarget, title: label,
+        message: '结束后会立即公开答案，这一轮不能再作答。',
+        confirmLabel: label,
+        stillAllowed: current => current?.status === 'active' && !current.invite?.canCancel &&
+          (current.canReveal === true || Boolean(scope.groupId && current.canReveal === undefined && byMe(current))),
+        write: () => transact(() => api('draw/reveal', { ...scope, gameId: round.id }), data => {
           applyGame(data)
           render()
-        }, true)
-      }, 'soft')
+        }, true),
+      }), 'danger')
     }
     function render(autoplay = false) {
       note('')

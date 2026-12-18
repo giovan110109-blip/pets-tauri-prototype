@@ -14,20 +14,17 @@ const sheetFilters = new Map([
 const haleyFrames = new WeakMap()
 const messageButton = document.querySelector('#pet-message')
 const heartButton = document.querySelector('#pet-heart')
-const unreadDot = document.querySelector('#pet-unread-dot')
-const unreadEnvelope = document.querySelector('#pet-unread-envelope')
 const incomingHeart = document.querySelector('#incoming-heart-effect')
 const heartRain = document.querySelector('#heart-rain')
 const knockTap = document.querySelector('#knock-tap')
 let incomingHeartTimer
 let pendingHeartSheet
 const incomingText = document.querySelector('#incoming-text-effect')
-const messageNotice = document.querySelector('#incoming-message-notice')
 const musicNotes = document.querySelector('#music-notes')
 const MUSIC = 'enjoyMusic'
 const MUSIC_RETURN_IDLE_MS = 520
 let musicResumeTimer, musicNeedsIdle = false
-let incomingTextTimer, messageNoticeTimer
+let incomingTextTimer
 
 const { motions, reminderMotions, reactionMotions, typingMotion } = globalThis.petMotionData
 const gestures = ['wave', 'think', 'jump', 'lookAround']
@@ -749,17 +746,6 @@ window.pet.onIncomingHeart?.(async (attempt, id) => {
   window.pet.incomingActionResult(attempt, true)
 })
 
-function showMessageNotice(show) {
-  if (!messageNotice) return
-  clearTimeout(messageNoticeTimer)
-  messageNotice.hidden = true
-  if (show && isVisible) {
-    void messageNotice.offsetWidth // Replay the lightweight arrival hint for a fresh message.
-    messageNotice.hidden = false
-  }
-  if (!messageNotice.hidden) messageNoticeTimer = setTimeout(() => showMessageNotice(false), 2400)
-}
-window.pet.onMessageNotice?.(showMessageNotice)
 
 function clearIncomingText() {
   clearTimeout(incomingTextTimer)
@@ -1057,7 +1043,6 @@ footballReply?.addEventListener('click', async () => {
     animateFootball(reply.data?.id || turn.id)
   } else if ([403,404,409].includes(reply?.status)) {
     footballTurns.delete(turn.id)
-    showMessageNotice(true)
   } else {
     footballReply.setAttribute('aria-label', '回踢失败，点球重试')
   }
@@ -1177,7 +1162,7 @@ function resetSurface(){
   clearTimeout(frameTimer);clearTimeout(idleTimer);clearTimeout(localTypingTimer)
   localTypingTimer=undefined;desktopTyping=false;isTyping=false;dragMotion=undefined;pressedPointer=undefined
   pendingHeartSheet=undefined;lastReceivedHeartId=undefined
-  clearIncomingHeart();clearIncomingText();stopKnockEffect();showMessageNotice(false);clearFootball()
+  clearIncomingHeart();clearIncomingText();stopKnockEffect();clearFootball()
   typingBricks?.clear();resetMusicResume()
   canvas.getAnimations?.().forEach(animation=>animation.cancel())
 }
@@ -1249,28 +1234,41 @@ for (const [type, handler] of [['pointermove', moveDrag], ['pointerup', finishDr
   })
 }
 
-window.pet.onChatUnread((unread) => {
-  unreadDot.hidden = !unread
-  if (unreadEnvelope) unreadEnvelope.hidden = !unread
-  messageButton.setAttribute('aria-label', unread ? '消息，有未读消息' : '消息')
+const reminderBadge=document.querySelector('#pet-desk-pending')
+let chatUnreadSignal
+let reminderCounts
+let legacyGameCount=0
+function unreadChatCount(){
+  if(reminderCounts?.unreadChatsExact)return reminderCounts.unreadChats||0
+  return chatUnreadSignal===false?0:(reminderCounts?.unreadChats||Number(chatUnreadSignal===true))
+}
+function paintReminderBadge(){
+  if(!reminderBadge)return
+  const conversations=unreadChatCount()
+  const other=reminderCounts?.reminderCount ?? reminderCounts?.pending ?? legacyGameCount
+  const count=conversations+other
+  reminderBadge.hidden=!count
+  reminderBadge.textContent=count?'提醒 '+count:''
+  reminderBadge.setAttribute('aria-label','打开提醒，共 '+count+' 项')
+}
+window.pet.onChatUnread(unread=>{
+  chatUnreadSignal=!!unread
+  messageButton.setAttribute('aria-label',unread?'消息，有未读消息':'消息')
+  paintReminderBadge()
 })
-const deskBadge=document.querySelector('#pet-desk-pending')
-deskBadge?.addEventListener('click',()=>window.pet.openDeskPanel?.())
-window.pet.onDeskCount?.(({pending})=>{
-  if(!deskBadge)return
-  deskBadge.hidden=!pending
-  deskBadge.textContent='待办 '+pending
-  deskBadge.setAttribute('aria-label','打开快捷面板，有 '+pending+' 条待处理事项')
+window.pet.onDeskCount?.(counts=>{reminderCounts=counts;paintReminderBadge()})
+window.pet.onGameNotices?.(items=>{
+  legacyGameCount=new Set((Array.isArray(items)?items:[]).filter(i=>i?.kind&&i?.gameId).map(i=>i.kind+'/'+i.gameId)).size
+  paintReminderBadge()
 })
-const gameBadge = document.querySelector('#pet-games')
-if (gameBadge) window.pet.onGameNotices?.(items => {
-  gameBadge.hidden = !items.length
-  gameBadge.textContent = '游戏 ' + items.length
-  gameBadge.title = items.length === 1 ? (items[0].kind === 'draw' ? '去猜画' : '打开五子棋') : '查看待参与的游戏'
-  gameBadge.onclick = () => window.pet.openGames(items.length === 1 ? items[0] : null)
+reminderBadge?.addEventListener('click',event=>{
+  if(event.detail>1 || reminderBadge.hidden)return
+  const unread=unreadChatCount(), other=reminderCounts?.reminderCount??reminderCounts?.pending??legacyGameCount
+  if(unread===1&&!other)void window.pet.openChat(true)
+  else if(window.pet.openDesktopReminder)void window.pet.openDesktopReminder()
+  else void window.pet.openDeskPanel?.()
 })
 messageButton.addEventListener('click', () => window.pet.openChat())
-unreadEnvelope?.addEventListener('click', () => window.pet.openChat(true))
 function clearHeartFeedback() {
   clearTimeout(heartLitTimer)
   heartLitUntil = 0

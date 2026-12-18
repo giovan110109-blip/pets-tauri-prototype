@@ -532,7 +532,10 @@ pub async fn bubble_control(window:WebviewWindow,action:String,key:Option<u64>,h
                 let rule=key.split('/').nth(1);
                 state.pending.retain(|n|n.kind!="scheduled"||n.id.split('/').nth(1)!=rule);
             }
-            state.active=None;store.wake.notify_one();return json!({"ok":true});
+            let token=state.token.clone().unwrap_or_default();
+            state.active=None;store.wake.notify_one();drop(state);
+            crate::notifications::reconcile_reminders(window.app_handle(),&owner,&token);
+            return json!({"ok":true});
         }
         "dismiss"=>{state.active=None;store.wake.notify_one();}
         "resize"=>{

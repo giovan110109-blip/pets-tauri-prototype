@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'">
   <title>醒酒器 · 我的定时提醒</title>
-  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="theme.css"><link rel="stylesheet" href="settings-controls.css">
   <link rel="stylesheet" href="personal-reminders.css">
   <link rel="stylesheet" href="pet-select.css">
   <script src="../build/chat-controls.js" defer></script>
@@ -17,6 +17,7 @@
 <main class="pet-window">
   <header class="pet-titlebar" data-drag data-window-titlebar>
     <img src="../assets/icon.png" alt="" class="pet-titlebar-icon" width="26" height="26">
+    <button id="editor-back" data-pet-back type="button" aria-label="返回提醒规则" title="返回提醒规则" hidden></button>
     <h1 id="window-title" class="pet-window-title">定时提醒</h1>
     <button id="close" type="button" data-pet-close aria-label="关闭定时提醒" title="关闭定时提醒"></button>
   </header>
@@ -118,7 +119,7 @@
       </fieldset>
       <label class="reminder-focus-row">
         <span><strong>专注时也提醒</strong><small>只对这条规则生效</small></span>
-        <input id="remind-during-focus" type="checkbox" role="switch">
+        <input class="pet-setting-switch" id="remind-during-focus" type="checkbox" role="switch">
       </label>
       <p id="next-trigger" class="next-trigger" role="status" aria-live="polite"></p>
       <wa-callout id="editor-status" class="pet-callout" role="status" size="s"></wa-callout>

@@ -92,24 +92,61 @@ fn update_read(summaries: &mut Value, id: &str, read: &Value) -> Option<bool> {
             if let Some(record) = row.as_object_mut() { record.remove(key); }
         }
     }
-    Some(rows.iter().any(|row| row["unread"] == true))
+    if !unread || read["ordinaryUnreadCount"].as_u64().is_some(){
+        row["ordinaryUnreadCount"]=json!(read["ordinaryUnreadCount"].as_u64().unwrap_or(0));
+        row["latestOrdinaryUnread"]=read["latestOrdinaryUnread"].clone();
+    }else{row.as_object_mut()?.remove("ordinaryUnreadCount");row.as_object_mut()?.remove("latestOrdinaryUnread");}
+    Some(rows.iter().any(chat_unread))
+}
+fn chat_unread(row:&Value)->bool{
+    row["ordinaryUnreadCount"].as_u64().map(|n|n>0)
+        .unwrap_or_else(||row["unread"]==true||row["unreadCount"].as_u64().unwrap_or(0)>0)
 }
 impl Snapshot{
     fn replace(&self,data:Option<(String,Value,Value)>){
         if let Ok(mut snapshot)=self.data.lock(){*snapshot=data;}
     }
-    pub fn unread_target(&self,token:&str)->Option<String>{
+    pub fn unread_summary(&self,token:&str)->(usize,bool){
+        self.data.lock().ok().and_then(|lock|lock.as_ref().filter(|row|row.0==token)
+            .and_then(|(_,summaries,_)|summaries.as_array())
+            .map(|rows|{
+                let exact=rows.iter().all(|r|r["ordinaryUnreadCount"].as_u64().is_some());
+                let count=rows.iter().filter(|r|chat_unread(r)).filter_map(|r|r["conversationId"].as_str().filter(|id|conversation(id)))
+                    .collect::<std::collections::BTreeSet<_>>().len();
+                (count,exact)
+            })).unwrap_or_default()
+    }
+    pub(crate) fn desk_unread(&self,token:&str)->Vec<String>{
+        self.data.lock().ok().and_then(|lock|lock.as_ref().filter(|saved|saved.0==token)
+            .and_then(|(_,rows,_)|rows.as_array()).map(|rows|rows.iter().filter(|r|chat_unread(r))
+                .filter_map(|r|r["conversationId"].as_str().filter(|id|conversation(id)))
+                .collect::<std::collections::BTreeSet<_>>().into_iter().map(str::to_owned).collect()))
+            .unwrap_or_default()
+    }
+    pub(crate) fn desk_unread_target(&self,token:&str,conv:&str)->Option<String>{
+        if !conversation(conv){return None;}
+        self.unread_matching(token,Some(conv))
+    }
+    pub fn unread_target(&self,token:&str)->Option<String>{self.unread_matching(token,None)}
+    fn unread_matching(&self,token:&str,only:Option<&str>)->Option<String>{
         let lock=self.data.lock().ok()?;
         let (_,summaries,previews)=lock.as_ref().filter(|row|row.0==token)?;
-        let unread=|row:&&Value| row["unread"]==true || row["unreadCount"].as_u64().unwrap_or(0)>0;
-        let ids=summaries.as_array()?.iter().filter(unread)
-            .filter_map(|row|row["conversationId"].as_str().filter(|id|conversation(id))).collect::<Vec<_>>();
-        if let Some(row)=previews.as_array()?.iter().filter(|p|p["sender"]=="admin" &&
-            p["conversationId"].as_str().is_some_and(|id|ids.contains(&id)) &&
-            p["id"].as_str().is_some_and(asset_id)).max_by_key(|p|p["createdAt"].as_str().unwrap_or("")){
-            return Some(format!("message/{}/{}",row["conversationId"].as_str()?,row["id"].as_str()?));
+        let unread=summaries.as_array()?.iter().filter(|row|chat_unread(row))
+            .filter_map(|row|row["conversationId"].as_str().filter(|id|conversation(id)&&only.is_none_or(|wanted|wanted==*id)).map(|id|(id,row))).collect::<Vec<_>>();
+        let authoritative=unread.iter().filter_map(|(conv,row)|{
+            let m=&row["latestOrdinaryUnread"];
+            Some((*conv,m["id"].as_str().filter(|id|asset_id(id))?,m["at"].as_str()?))
+        });
+        let legacy=previews.as_array().into_iter().flatten().filter_map(|row|{
+            if row["sender"]!="admin"||row["gameNotice"]==true||row["gameResult"]==true||!row["recalledAt"].is_null(){return None;}
+            let conv=row["conversationId"].as_str()?;
+            if !unread.iter().any(|(id,s)|*id==conv&&s["ordinaryUnreadCount"].is_null()){return None;}
+            Some((conv,row["id"].as_str().filter(|id|asset_id(id))?,row["createdAt"].as_str()?))
+        });
+        if let Some((conv,msg,_))=authoritative.chain(legacy).max_by_key(|(_,_,at)|*at){
+            return Some(format!("message/{conv}/{msg}"));
         }
-        ids.first().map(|id|(*id).to_string())
+        unread.first().map(|(id,_)|(*id).to_owned())
     }
     pub fn note_read(&self, app: &AppHandle, token: &str, id: Option<&str>, read: &Value) {
         if let Some(id) = id {
@@ -121,6 +158,7 @@ impl Snapshot{
         } else if let Some(unread_state) = read["unread"].as_bool() {
             unread(app, unread_state);
         }
+        crate::notifications::changed(app);
         // Reconcile promptly even when push is disconnected and there is no cached summary.
         self.read_refresh.notify_one();
     }
@@ -238,8 +276,7 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
     avatars(accounts,&mut data);
     let page=cursor.parse(&data,sync).ok_or(())?;
     let rows=cursor.deliver(&page);
-    unread(app,data["unread"]==true);
-    crate::notifications::incoming(app,owner,token,&data,&rows);
+
     if let Some(pet)=app.get_webview_window("pet"){
         if page.reset{clear_effects(app);}
         let effect_rows=rows.iter().filter(|r|r["recalledAt"].is_null()&&!crate::notifications::friend_muted(app,r)).cloned().collect::<Vec<_>>();
@@ -274,7 +311,10 @@ async fn poll(app:&AppHandle,accounts:&Accounts,owner:&str,token:&str, cursor:&m
         }
         previews.retain(|id,_|summaries.iter().any(|v|v["conversationId"]==id.as_str()));
         store.replace(Some((token.into(),json!(summaries),json!(previews.into_values().collect::<Vec<_>>()))));
-    }
+        let (count,exact)=store.unread_summary(token);
+        unread(app,if exact{count>0}else{data["unread"]==true||count>0});
+    }else{unread(app,data["unread"]==true);}
+    crate::notifications::incoming(app,owner,token,&data,&rows);
     if let Some(window)=app.get_webview_window("chat"){
         if page.reset{let _=window.emit("prototype-chat-reset",());}
         if page.reset||data["sync"]["social"]==true||rows.iter().any(|row|row["social"].is_string()){
@@ -473,6 +513,25 @@ mod tests{
             json!([{"id":m,"sender":"admin","conversationId":a,"createdAt":"3"},{"id":m,"sender":"admin","conversationId":b,"createdAt":"1"}]))));
         assert_eq!(store.unread_target("other"),None);
         assert_eq!(store.unread_target("own"),Some(format!("message/{b}/{m}")));
+    }
+    #[test]
+    fn gameplay_history_does_not_count_or_preempt_a_real_unread_message(){
+        let s=Snapshot::default();
+        let game="pet-group:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let peer="pet-friends:aaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbb";
+        let gm="111111111111111111111111";let chat="222222222222222222222222";
+        s.replace(Some(("own".into(),json!([{"conversationId":game,"unread":true,"ordinaryUnreadCount":0},
+            {"conversationId":peer,"unread":true,"ordinaryUnreadCount":1,"latestOrdinaryUnread":{"id":chat,"at":"1"}}]),
+            json!([{"id":gm,"sender":"admin","conversationId":game,"gameNotice":true,"createdAt":"3"},
+                {"id":gm,"sender":"admin","conversationId":peer,"gameNotice":true,"createdAt":"4"}]))));
+        assert_eq!(s.unread_summary("own"),(1,true));
+        assert_eq!(s.unread_summary("other"),(0,false));
+        assert_eq!(s.unread_target("own"),Some(format!("message/{peer}/{chat}")));
+        assert_eq!(s.desk_unread("own"),vec![peer.to_owned()]);
+        assert!(s.desk_unread("other").is_empty());
+        assert_eq!(s.desk_unread_target("own",game),None);
+        assert_eq!(s.desk_unread_target("other",peer),None);
+        assert_eq!(s.desk_unread_target("own",peer),Some(format!("message/{peer}/{chat}")));
     }
     #[test]
     fn push_pulls_immediately_after_idle_and_only_coalesces_a_burst() {

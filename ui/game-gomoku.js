@@ -303,7 +303,11 @@
         label.append(check,'落子前确认')
         head.append(label)
       }
-      head.append(reload,button('返回','pet-gomoku-button',() => { cleanup(); close?.() }))
+      const back=button('','',()=>{cleanup();close?.()})
+      back.dataset.petBack=''
+      back.setAttribute('aria-label','返回游戏列表')
+      back.title='返回游戏列表'
+      head.append(reload,back)
       panel.append(head)
       if (!loaded) {
         const p = node('p','pet-gomoku-status',pending?'正在加载棋局…':error || '还未加载棋局')
@@ -351,7 +355,7 @@
         const {type,mine}=showingGame.offer
         const title={rematch:'交换先手再战',undo:'撤回最后一手',draw:'和棋'}[type]
         const names=mine?'等待对方确认 · ':'好友申请 · '
-        const hint=node('span','pet-gomoku-caption',names+title);hint.setAttribute('role','status');foot.append(hint)
+        const hint=node('span','pet-gomoku-caption pet-gomoku-offer-note',names+title);hint.setAttribute('role','status');foot.append(hint)
         const actions=mine?[['撤回申请','cancel']]:[['拒绝','reject'],['同意','accept']]
         for(const [label,decision] of actions){const b=button(label,'pet-gomoku-button'+(decision==='accept'?' pet-gomoku-primary':''),()=>negotiate(type,decision));b.disabled=pending;foot.append(b)}
       }
@@ -388,12 +392,13 @@
           foot.append(button('求和','pet-gomoku-button',()=>negotiate('draw','request')))
         }
         if (showingGame?.canResign === true && !showingGame.invite && !endTarget) {
-          const end = button('结束对局','pet-gomoku-button pet-gomoku-end',()=>{
+          const end = button('结束对局','pet-button pet-gomoku-end',()=>{
             if (!canEnd()) return
             endTarget = { gameId: game.id, version: game.version }
             render()
             panel.querySelector('.pet-gomoku-keep-playing')?.focus({preventScroll:true})
           })
+          end.dataset.tone = 'danger'
           end.disabled = pending
           foot.append(end)
         }
@@ -401,16 +406,19 @@
       }
       panel.append(foot)
       if (endTarget && canEnd()) {
-        const prompt = node('section','pet-gomoku-end-panel')
+        const prompt = node('section','pet-gomoku-end-panel pet-decision-actions')
+        prompt.setAttribute('role','group')
         prompt.setAttribute('aria-label','确认结束对局')
         const hint = node('p','', '结束后按认输处理，好友获胜。')
         hint.setAttribute('role','status')
-        const keep = button('继续下棋','pet-gomoku-button pet-gomoku-keep-playing',()=>{
+        const keep = button('继续下棋','pet-button pet-gomoku-keep-playing',()=>{
           endTarget = null
           render()
           panel.querySelector('.pet-gomoku-end')?.focus({preventScroll:true})
         })
-        const end = button('确认认输','pet-gomoku-button pet-gomoku-end',endRound)
+        const end = button('确认认输','pet-button',endRound)
+        keep.dataset.tone = 'outline'
+        end.dataset.tone = 'danger'
         prompt.append(hint,keep,end)
         panel.append(prompt)
       }

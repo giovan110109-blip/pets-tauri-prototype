@@ -33,7 +33,7 @@ fn open_page(app:&AppHandle,updates:bool)->tauri::Result<()>{
     }
     let path=if updates{"ui/settings-hub.html#updates"}else{"ui/settings-hub.html"};
     let w=WebviewWindowBuilder::new(app,"settings-hub",WebviewUrl::App(path.into()))
-        .title("醒酒器 · 设置").inner_size(400.,538.).min_inner_size(320.,360.).decorations(false).visible(false)
+        .title("醒酒器 · 设置").inner_size(400.,538.).min_inner_size(320.,360.).decorations(false).transparent(true).shadow(false).visible(false)
         .on_navigation(|u|matches!((u.scheme(),u.host_str()),("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&u.port().is_none()&&u.username().is_empty()&&u.password().is_none()&&u.path()=="/ui/settings-hub.html").build()?;
     crate::placement::show(app,&w)
 }

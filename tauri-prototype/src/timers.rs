@@ -309,6 +309,12 @@ impl Timers{
         }
         Ok(())
     }
+    pub(crate) fn active_desktop_occurrences(&self,owner:&str)->Option<std::collections::BTreeSet<String>>{
+        let mut lock=self.lock.lock().ok()?;
+        let state=self.load(owner,&mut lock).ok()?;
+        Some(state.outcomes.iter().filter(|(key,v)|v.status=="shown" &&
+            rule_id(key).is_some_and(|id|state.rules.iter().any(|r|r.id==id&&r.enabled))).map(|(key,_)|key.clone()).collect())
+    }
     pub(crate) fn snooze(&self,owner:&str,key:&str,until:i64)->Result<(),String>{
         let mut lock=self.lock.lock().unwrap();
         let mut state=self.load(owner,&mut lock)?;
@@ -452,6 +458,7 @@ pub async fn run(app:AppHandle){
     loop{
         let now=Utc::now().timestamp_millis();
         if let Some((owner,token,_))=session(&app){
+            if former.as_deref()!=Some(&token){crate::notifications::reconcile_reminders(&app,&owner,&token);}
             let end=if former.as_deref()==Some(&token){last}else{now-CATCH};
             if let Ok(count)=timers.wake_summary(&owner,&Local,now){
                 if count>0 && session(&app).is_some_and(|v|v.0==owner&&v.1==token){
@@ -481,15 +488,23 @@ pub async fn run(app:AppHandle){
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
 }
-pub fn open(app:&AppHandle)->tauri::Result<()>{
+pub fn open(app:&AppHandle)->tauri::Result<()>{open_at(app,None)}
+pub(crate) fn open_occurrence(app:&AppHandle,key:&str)->tauri::Result<()>{
+    open_at(app,Some(key).filter(|k|k.len()<=120&&rule_id(k).is_some()))
+}
+fn open_at(app:&AppHandle,key:Option<&str>)->tauri::Result<()>{
     let Some(scope)=session(app)else{return crate::account_windows::open_account(app,None);};
     let timers=app.state::<Timers>();
     if let Some(win)=app.get_webview_window("timers"){
-        if timers.panel_current(Some(&scope)){return crate::placement::show(app,&win);}
+        if timers.panel_current(Some(&scope)){
+            if let Some(key)=key{let mut url=win.url()?;url.set_fragment(Some(key));win.navigate(url)?;}
+            return crate::placement::show(app,&win);
+        }
         win.destroy()?;
     }
     *timers.panel_scope.lock().unwrap()=Some(scope);
-    let window=WebviewWindowBuilder::new(app,"timers",WebviewUrl::App("ui/personal-reminders.html".into()))
+    let uri=key.map_or_else(||"ui/personal-reminders.html".to_owned(),|k|format!("ui/personal-reminders.html#{k}"));
+    let window=WebviewWindowBuilder::new(app,"timers",WebviewUrl::App(uri.into()))
         .title("醒酒器 · 定时提醒").inner_size(398.,500.).visible(false).focused(false).resizable(false).decorations(false).transparent(true)
         .shadow(false).skip_taskbar(true).on_navigation(|url|matches!((url.scheme(),url.host_str()),
             ("tauri",Some("localhost"))|("http"|"https",Some("tauri.localhost")))&&
@@ -546,6 +561,7 @@ pub async fn timers_control(win:WebviewWindow,action:String,rules:Option<Value>)
             match timers.occurrence(&owner,&action,key,Utc::now().timestamp_millis()){
                 Ok(())=>{
                     if action=="skip"||action=="done"{bubble::clear_occurrence(win.app_handle(),&token,key,action=="skip");}
+                    crate::notifications::reconcile_reminders(win.app_handle(),&owner,&token);
                     json!({"ok":true})
                 },
                 Err(err)=>failure(&err),

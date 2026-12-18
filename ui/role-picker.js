@@ -372,13 +372,13 @@ $('download-role-skill').addEventListener('click', async () => {
 })
 $('close').addEventListener('click',()=>window.pet.closeRolePicker())
 window.addEventListener('keydown', event => {
-  if (event.key !== 'Escape' || event.defaultPrevented) return
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented) return
   if ($('remove-dialog').open && petFeedback.confirming()) {
     event.preventDefault()
     petFeedback.dismiss($('remove-dialog'))
     return
   }
-  if (!petFeedback.confirming()) window.pet.closeRolePicker()
+  if (!petFeedback.confirming()) {event.preventDefault();window.pet.closeRolePicker()}
 }, {capture:true})
 render().catch(failure)
 window.pet.onCurrentRoleChanged?.(() => { if (!busy) void render().catch(failure) })

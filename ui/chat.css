@@ -210,7 +210,7 @@ button:focus-visible, input:focus-visible, summary:focus-visible, .search-box:fo
 .directory-entry:hover { background: #f8eee6; }
 .directory-aside { display: grid; justify-items: end; align-content: center; gap: 3px; color: var(--muted); font-size: 11px; }
 .contact-person { display: flex; min-width: 0; align-items: center; gap: 8px; }
-.contact-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 650; }
+.contact-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font:var(--pet-item-type); }
 .contact-row { flex-wrap: wrap; }
 .contact-row > .contact-person { flex: 1; }
 .friend-state { font-size: 10px; color: var(--muted); white-space: nowrap; }
@@ -242,7 +242,7 @@ dialog {
 .chat-shell > dialog > .pet-window-body { padding: 2px; margin: -2px; }
 dialog p { color: var(--muted); }
 dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
-#quick-dialog .contacts-bar { margin-bottom: 2px; }
+#quick-dialog .chat-subtitlebar { margin-bottom: 6px; }
 .quick-explain { flex: none; margin: 0 0 10px; font-size: 12px; }
 #quick-editor { display: flex; flex-direction: column; min-height: 0; }
 #quick-options { min-height: 0; overflow: auto; padding: 2px 3px 2px 2px; display: grid; gap: 8px; }
@@ -359,6 +359,19 @@ dialog .avatar { width: 24px; height: 24px; border-radius: 8px; }
 #contact-profile-info { margin-top: 10px; min-width: 0; }
 .contact-profile-bio { margin: 8px 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 #contact-profile-actions { display: flex; justify-content: flex-end; }
+/* Only member content scrolls; the footer stays visible in the small chat window. */
+.chat-shell > #group-dialog { inline-size: min(370px, calc(100% - 24px)); box-sizing: border-box; }
+.chat-shell > #group-dialog > #group-form { display:flex; flex-direction:column; flex:1; min-height:0; margin:0; padding:0; overflow:hidden; }
+.group-dialog-content { padding:10px 12px; display:grid; gap:10px; min-height:0; overflow:auto; }
+#group-select { border:0; margin:0; padding:0; min-inline-size:0; }
+#group-select legend { padding:0; margin-bottom:5px; font-weight:650; }
+#group-choices { display:grid; gap:4px; }
+.group-choice { display:flex; align-items:center; min-width:0; gap:9px; padding:5px 8px; border-radius:8px; cursor:pointer; background:var(--paper); }
+.group-choice:hover, .group-choice:has(input:checked) { background:var(--quiet); }
+.group-choice > input[type=checkbox] { appearance:auto; flex:none; inline-size:15px; block-size:15px; margin:0; accent-color:var(--pet-accent,#a84029); }
+.group-choice .contact-person { min-width:0; }
+.group-actions { flex:none; display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; padding:8px 12px; border-top:1px solid var(--line); background:var(--paper); }
+#group-leave { margin-inline-end:auto; }
 .group-member-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; margin-top: 5px; max-height: 104px; overflow: auto; padding: 3px; }
 #group-invitations { margin-bottom: 8px; border: 1px solid var(--line); border-radius: 9px; padding: 8px; }
 #group-invitations summary { cursor: pointer; }
@@ -454,7 +467,7 @@ body:not(.wide-chat) .chat-shell[data-active-chat=true] .chat-side .view-switche
 
 .friend-profile-shortcuts,.friend-common{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin-block:8px}
 .friend-common{grid-template-columns:1fr 1fr}
-.friend-common h3{grid-column:1/-1;margin:0;font-size:13px}
+.friend-common h3{grid-column:1/-1;margin:8px 0 2px;font:var(--pet-section-type);color:var(--pet-text)}
 .friend-profile-shortcuts button,.friend-common button{border:1px solid var(--line);border-radius:9px;background:var(--accent-soft);color:var(--accent);min-height:32px;font:inherit}
 .friend-local-settings{display:grid;gap:2px}
 .friend-local-settings label{display:flex;align-items:center;justify-content:space-between;gap:6px;min-height:35px;border-bottom:1px solid var(--line)}
@@ -475,3 +488,46 @@ body:not(.wide-chat) .chat-shell[data-active-chat=true] .chat-side .view-switche
   .chat-content .composer{padding:5px 10px}
   .composer-actions{gap:4px}
 }
+
+/* 图03/10：主窗与滚动聊天正文分层，保持浅底、单层边界。 */
+.chat-shell { border-radius: var(--pet-radius-window); background: var(--pet-surface); }
+.chat-shell > .pet-titlebar, .chat-content .composer { background: var(--pet-surface); }
+.chat-content #conversation, .chat-content .chat-reconnect, .chat-content .chat-inlog-actions { background: var(--pet-canvas); }
+.chat-content .chat-reconnect { flex: none; }
+.chat-content .chat-reconnect .pill { min-height: var(--pet-control-height); background:var(--pet-field); }
+.chat-content .composer-actions { flex-wrap: wrap; gap:4px 8px; }
+.chat-content .composer-actions .toolbar-button { min-height: var(--pet-control-height); border-radius:var(--pet-radius-control); }
+#message-search { padding:12px; border-radius:var(--pet-radius-window); border-color:var(--pet-outline); background:var(--pet-surface); }
+#message-search > .pet-titlebar { margin-bottom:8px; }
+#message-search > .contacts-bar { flex-wrap:wrap; }
+.chat-subtitlebar{margin-bottom:4px}
+#message-search input { flex:1 1 140px; min-width:0; }
+
+/* 图04：好友资料贴合共享窗框、三段内容，无套框或默认控件。 */
+#contact-profile-dialog { width:min(398px,calc(100% - 24px)); padding:0; border-radius:var(--pet-radius-window); border-color:var(--pet-outline); background:var(--pet-surface); }
+/* A closed native dialog must not inherit the visible .pet-window grid. */
+#contact-profile-dialog:not([open]) { display:none; }
+#contact-profile-dialog > .pet-titlebar { flex:none; }
+.chat-shell > #contact-profile-dialog > .pet-window-body { margin:0; padding:12px 16px; overscroll-behavior:contain; }
+#contact-profile-info { margin:0; }
+#contact-profile-info > .contact-person { padding:4px 0; flex-wrap:wrap; }
+#contact-profile-info > .contact-person .avatar { width:48px; height:48px; }
+.friend-profile-shortcuts { gap:4px; margin-block:12px; }
+.friend-profile-shortcuts button { min-width:0; display:grid; justify-items:center; gap:4px; padding:4px 0; border:0; background:transparent; color:var(--pet-text); font-size:12px; }
+.friend-shortcut-icon { display:grid; place-items:center; width:40px; height:40px; border-radius:var(--pet-radius-card); background:var(--pet-accent-soft); color:var(--pet-accent); }
+.friend-shortcut-icon svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.65; stroke-linecap:round; stroke-linejoin:round; }
+.friend-common { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-block:12px; }
+.friend-common button { min-height:var(--pet-control-height); border:0; background:var(--pet-canvas); color:var(--pet-text); white-space:normal; }
+.friend-local-settings label { gap:8px; min-height:42px; }
+.friend-local-settings input:not([type=checkbox]) { width:min(145px,55%); }
+.friend-local-settings input[type=checkbox] { flex:none; width:18px; height:18px; accent-color:var(--pet-accent); }
+#contact-profile-actions button { min-height:var(--pet-control-height); padding:0 12px; border:0; border-radius:var(--pet-radius-control); background:var(--pet-accent); color:var(--pet-on-accent); cursor:pointer; }
+#contact-profile-actions button:disabled { opacity:.52; cursor:default; }
+
+#chat-message-menu:not([hidden]) {
+  position:fixed; z-index:30; display:grid; gap:4px; padding:4px;
+  min-width:96px; max-width:calc(100vw - 12px); max-height:calc(100vh - 12px); overflow:auto;
+  border:1px solid var(--pet-outline); border-radius:var(--pet-radius-card); background:var(--pet-surface);
+  -webkit-app-region:no-drag; app-region:no-drag;
+}
+#chat-message-menu > button { width:100%; justify-content:flex-start; }

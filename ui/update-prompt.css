@@ -1,6 +1,6 @@
-html { height: 100%; }
-body.pet-window { height: 100%; margin: 0; border-radius: 0; box-shadow: none; grid-template-rows: auto minmax(0, 1fr) auto; }
-main { padding: var(--pet-space-4) var(--pet-space-5); }
+html { height: 100%; background: transparent; }
+body.pet-window { height: 100%; margin: 0; grid-template-rows: auto minmax(0, 1fr) auto; }
+main { padding: var(--pet-space-4); }
 h2, h3, p { margin: 0; overflow-wrap: anywhere; }
 h2 { font-size: 16px; }
 #message { margin-top: var(--pet-space-2); }

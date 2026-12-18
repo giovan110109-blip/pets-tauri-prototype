@@ -122,23 +122,28 @@
   }
   const dialog = el('dialog', 'pet-social-dialog')
   dialog.setAttribute('aria-labelledby', 'pet-social-title')
-  const header = el('header', 'pet-social-header')
+  const header = el('header', 'pet-social-header pet-titlebar')
+  header.dataset.windowTitlebar=''
   header.dataset.popupDrag = ''
   const title = el('h2', '', '桌宠互动')
   title.id = 'pet-social-title'
   title.tabIndex = -1
   const close = el('button', 'pet-social-close')
   close.dataset.petClose = ''
-  close.setAttribute('aria-label', '关闭')
-  close.title = '关闭'
+  close.setAttribute('aria-label', '关闭互动面板')
+  close.title = '关闭互动面板'
   close.type = 'button'
   close.onclick = () => dialog.close()
   dialog.addEventListener('cancel', (event) => {
     event.preventDefault()
-    dialog.close()
+    if(!historyBack.hidden&&!historyBack.disabled)historyBack.click()
+    else dialog.close()
   })
-  const historyBack = el('button', 'pet-social-button pet-social-header-back')
-  historyBack.append(lineIcon('m14 6-6 6 6 6'))
+  dialog.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&(event.isComposing||event.keyCode===229||event.repeat))event.preventDefault()
+  })
+  const historyBack = el('button','pet-social-button pet-social-header-back')
+  historyBack.dataset.petBack=''
   historyBack.type = 'button'
   historyBack.setAttribute('aria-label', '返回桌宠互动')
   historyBack.onclick = () => {
@@ -184,6 +189,13 @@
   function button(name, action, primary = false) {
     const b = el('button', 'pet-social-button' + (primary ? ' pet-social-primary' : ''), name)
     b.type = 'button'
+    b.addEventListener('click', action)
+    return b
+  }
+  function decisionButton(name, action, tone = 'outline') {
+    const b = el('button', 'pet-button', name)
+    b.type = 'button'
+    b.dataset.tone = tone
     b.addEventListener('click', action)
     return b
   }
@@ -259,7 +271,8 @@
     dialog.classList.toggle('pet-album-dialog', s.view === 'album')
     title.textContent = s.view === 'album' ? '合照相册' : s.view === 'game' ? gameLabels[s.gameKind] : s.view === 'inbox' ? '好友互动' : s.view === 'history' ? '互动记录' : s.group ? '群互动' : '桌宠互动'
     historyBack.hidden = !['album','history','game'].includes(s.view)
-    historyBack.setAttribute('aria-label', s.view === 'game' ? '返回互动' : '返回桌宠互动')
+    const backLabel=s.fromDrawer?'返回互动菜单':s.view==='game'&&s.gameReturn==='history'?'返回互动记录':'返回桌宠互动'
+    historyBack.setAttribute('aria-label',backLabel);historyBack.title=backLabel
     dialog.classList.toggle('pet-social-game-dialog', s.view === 'game')
     const scroll = body.scrollTop
     stopGame(s)
@@ -298,11 +311,11 @@
     if (s.view === 'visit') {
       const card = el('section', 'pet-social-card')
       const p = el('p', '', '让你当前的桌宠给「' + friend(s) + '」送一朵花？')
-      const actions = el('div', 'pet-social-actions')
-      actions.append(button('返回', () => back(s)), button('送花', () => {
+      const actions = el('div', 'pet-social-actions pet-decision-actions')
+      actions.append(decisionButton('返回', () => back(s)), decisionButton('送花', () => {
         const pending = pendingKey(s, 'visit', '')
         void write(s, () => pet.socialVisit(s.id, pending.clientId), '花送出去了', pending)
-      }, true))
+      }, 'primary'))
       card.append(p, actions)
       content.append(card)
       return
@@ -324,10 +337,10 @@
       const select = el('select', 'pet-social-select pet-select')
       select.append(new Option('待机', 'idle'))
       select.disabled = true
-      const actions = el('div', 'pet-social-actions')
+      const actions = el('div', 'pet-social-actions pet-decision-actions')
       let preview
       let sequence = 0
-      const confirm = button(accepted ? '确认合照' : '发出邀请', () => {
+      const confirm = decisionButton(accepted ? '确认合照' : '发出邀请', () => {
         if (!preview) return
         const { id, roleId, pose, frame } = preview
         if (accepted) {
@@ -336,7 +349,7 @@
           const pending = pendingKey(s, 'photo', roleId + ':' + pose)
           void write(s, () => pet.socialPhotoInvite(s.id, pending.clientId, pose, id, frame), '合照邀请已发出', pending)
         }
-      }, true)
+      }, 'primary')
       async function previewPose() {
         const n = ++sequence
         const pose = select.value || 'idle'
@@ -377,10 +390,10 @@
       select.onchange = () => void previewPose()
       label.append(select)
       confirm.disabled = true
-      actions.append(button('返回', () => back(s)), button('刷新预览', () => {
+      actions.append(decisionButton('返回', () => back(s)), decisionButton('刷新预览', () => {
         select.value = 'idle'
         void previewPose()
-      }), confirm)
+      }, 'soft'), confirm)
       card.append(img, label, el('p', '', '可选当前角色的自带动作、本机导入和已缓存的公开表情。只把你确认的这一帧分享给本次合照好友。'), actions)
       void previewPose()
       content.append(card)
@@ -415,10 +428,10 @@
     }
     const items = [...s.items.values()].sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt))
     if (s.view === 'home') {
-      const heading = el('div', 'pet-social-recent-heading')
+      const heading = el('div', 'pet-social-recent-heading pet-section-bar')
       const all = button('全部记录', () => showHistory(s))
-      all.classList.add('pet-social-all-records')
-      heading.append(el('h3', '', '最近互动'), all)
+      all.classList.add('pet-section-action')
+      heading.append(el('h3', 'pet-section-heading', '最近互动'), all)
       content.append(heading)
       const recent = el('div', 'pet-social-recent-list')
       for (const item of items.slice(0, 2)) {
@@ -466,7 +479,7 @@
         const {day,time} = historyDate(item.createdAt)
         if (!section || lastDay !== day) {
           section = el('section','pet-social-record-day')
-          section.append(el('h4','',day))
+          section.append(el('h3','pet-section-heading',day))
           list.append(section)
           lastDay = day
         }
@@ -818,7 +831,7 @@
       else if (previous.some(matchesBoard)) active.gameNotice?.({}) // Game can end without a new turn notice.
     }
   })
-  const drawerComposer = document.querySelector('.chat-shell > .composer')
+  const drawerComposer = document.querySelector('.chat-content > .composer')
   const drawerTrigger = document.querySelector('#social-open')
   const drawer = el('section', 'chat-social-drawer')
   drawer.id = 'chat-social-drawer'
@@ -849,7 +862,7 @@
   }
   function retainDrawer(id) { if (drawerState?.id !== id) closeDrawer() }
   function toggleDrawer(state) {
-    if (!drawerComposer || !drawerTrigger) return
+    if (!drawer.isConnected || !drawerTrigger) return false
     if (drawerState?.id === state.id) { closeDrawer(true); return }
     const anchor = scrollAnchor()
     drawerState = state
@@ -905,6 +918,7 @@
     drawerTrigger.setAttribute('aria-expanded', 'true')
     anchor()
     grid.querySelector('button')?.focus({ preventScroll: true })
+    return true
   }
   globalThis.petSocial = { open,openGroup,openInbox,openGameFromReminder,toggleDrawer,closeDrawer,retainDrawer,
     openRecord: (conversationId, itemId, name, photoVersion, games) => open(conversationId, name, photoVersion, itemId, games) }

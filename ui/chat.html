@@ -78,7 +78,7 @@
     <div class="chat-content">
     <p id="chat-select-prompt" hidden>选择一个会话开始聊天</p>
     <div id="conversation-heading" hidden>
-      <button id="conversation-back" class="icon-button" type="button" aria-label="返回会话列表" title="返回会话列表"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="m12 5-5 5 5 5"/></svg></button>
+      <button id="conversation-back" data-pet-back type="button" aria-label="返回会话列表" title="返回会话列表"></button>
       <div id="conversation-identity" class="conversation-identity"></div>
       <button id="chat-pin" class="icon-button" type="button" aria-pressed="false" hidden>置顶</button>
       <button id="chat-find-message" class="icon-button" type="button" hidden>搜索</button>
@@ -92,7 +92,7 @@
     </section>
     <div id="chat-reconnect" class="chat-reconnect" role="status" hidden><div><strong>网络连接中断</strong><span>已保留输入内容</span></div><button id="chat-reconnect-now" class="pill" type="button">重连</button></div>
     <div class="chat-inlog-actions">
-      <button id="jump-back" class="pill" type="button" hidden>返回原位置</button>
+      <button id="jump-back" data-pet-back data-pet-nav-label type="button" aria-label="返回聊天原位置" title="返回聊天原位置" hidden>返回原位置</button>
       <button id="chat-new-count" class="pill" type="button" hidden></button>
     </div>
     <p id="chat-status" role="status" hidden></p>
@@ -123,7 +123,7 @@
     </footer>
     </div>
     <dialog id="message-search" aria-labelledby="message-search-title">
-      <div class="contacts-bar"><h2 id="message-search-title">搜索聊天</h2><button id="close-message-search" class="icon-button" type="button" aria-label="关闭搜索">×</button></div>
+      <div class="pet-titlebar" data-window-titlebar data-popup-drag><img class="pet-titlebar-icon" src="../assets/icon.png" alt=""><h2 class="pet-window-title" id="message-search-title">搜索聊天</h2><button id="close-message-search" data-pet-close type="button" aria-label="关闭搜索" title="关闭搜索"></button></div>
       <form id="message-search-form" class="contacts-bar">
         <input id="message-search-input" class="pet-field" type="search" maxlength="40" placeholder="搜索最近 500 条消息" aria-label="搜索最近 500 条消息" required>
         <button type="submit" class="pet-button" data-tone="primary">搜索</button>
@@ -131,20 +131,23 @@
       <p id="message-search-note" role="status"></p><div id="message-search-results"></div>
     </dialog>
     <dialog id="group-dialog" aria-labelledby="group-dialog-title">
-      <div class="contacts-bar" data-popup-drag><strong id="group-dialog-title"></strong><button id="group-close" type="button" data-pet-close aria-label="关闭群聊设置" title="关闭群聊设置"></button></div>
+      <div class="pet-titlebar chat-subtitlebar" data-window-titlebar data-popup-drag><img class="pet-titlebar-icon" src="../assets/icon.png" alt=""><strong class="pet-window-title" id="group-dialog-title"></strong><button id="group-close" type="button" data-pet-close aria-label="关闭群聊设置" title="关闭群聊设置"></button></div>
       <form id="group-form" class="pet-window-body">
+        <div class="group-dialog-content">
         <div id="group-name-row"><label for="group-name">群名称</label><input id="group-name" required maxlength="80" autocomplete="off"></div>
         <section id="group-members" aria-label="群成员" hidden></section>
         <fieldset id="group-select"><legend>选择好友</legend><div id="group-choices"></div></fieldset>
         <p id="group-feedback" role="status" hidden></p>
+        </div>
         <div class="group-actions">
-          <button id="group-leave" class="contact-control" type="button" hidden>退出群聊</button>
-          <button id="group-submit" class="contact-control" type="submit">创建群聊</button>
+          <button id="group-leave" class="pet-button" data-tone="danger" type="button" hidden>退出群聊</button>
+          <button id="group-cancel" class="pet-button" data-tone="outline" type="button">取消</button>
+          <button id="group-submit" class="pet-button" data-tone="primary" type="submit">创建群聊</button>
         </div>
       </form>
     </dialog>
-    <dialog id="contact-profile-dialog" aria-labelledby="contact-profile-title">
-      <div class="contacts-bar" data-popup-drag><strong id="contact-profile-title">个人资料</strong><button id="contact-profile-close" type="button" data-pet-close aria-label="关闭好友资料" title="关闭好友资料"></button></div>
+    <dialog id="contact-profile-dialog" class="pet-window" aria-labelledby="contact-profile-title">
+      <div class="pet-titlebar" data-window-titlebar data-popup-drag><img class="pet-titlebar-icon" src="../assets/brand/homepage-logo-compact.png" alt=""><strong id="contact-profile-title" class="pet-window-title">好友资料</strong><button id="contact-profile-close" type="button" data-pet-close aria-label="关闭好友资料" title="关闭好友资料"></button></div>
       <div class="pet-window-body">
         <div id="contact-profile-info"></div>
         <p id="contact-profile-status" role="status" hidden></p>
@@ -152,20 +155,21 @@
       </div>
     </dialog>
     <dialog id="quick-dialog" aria-labelledby="quick-settings-title">
-      <div class="contacts-bar" data-popup-drag><strong id="quick-settings-title">聊天快捷提醒</strong><button id="quick-close" type="button" data-pet-close aria-label="关闭快捷提醒设置" title="关闭快捷提醒设置"></button></div>
+      <div class="pet-titlebar chat-subtitlebar" data-window-titlebar data-popup-drag><img class="pet-titlebar-icon" src="../assets/icon.png" alt=""><strong class="pet-window-title" id="quick-settings-title">聊天快捷提醒</strong><button id="quick-close" type="button" data-pet-close aria-label="关闭快捷提醒设置" title="关闭快捷提醒设置"></button></div>
       <p id="quick-explain" class="quick-explain">只保存在这台电脑的当前账号。点选提醒时，对方才会收到该条文字。</p>
       <form id="quick-editor">
         <div id="quick-options"></div>
         <div class="quick-footer">
           <p id="quick-feedback" role="status" hidden></p>
           <div class="quick-toolbar">
-            <button id="quick-add" class="contact-control" type="button">新增提醒</button>
-            <button id="quick-reset" class="contact-control" type="button">恢复默认</button>
-            <button id="quick-save" class="contact-control quick-primary" type="submit">保存</button>
+            <button id="quick-add" class="pet-button" data-tone="outline" type="button">新增提醒</button>
+            <button id="quick-reset" class="pet-button" data-tone="outline" type="button">恢复默认</button>
+            <button id="quick-save" class="pet-button" data-tone="primary" type="submit">保存</button>
           </div>
         </div>
       </form>
     </dialog>
   </main>
+  <div id="chat-message-menu" role="menu" aria-label="消息操作" hidden></div>
 </body>
 </html>

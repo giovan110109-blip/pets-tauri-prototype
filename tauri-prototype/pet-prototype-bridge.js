@@ -192,6 +192,7 @@
       retry = setTimeout(tryEffect,started ? 1600 : 250)
     },
     sendChat(draft) { return invoke("send_desktop_heart", {client:draft?.clientId}) },
+    openDesktopReminder() {return invoke('desk_panel',{action:'open-reminder'}).catch(console.error)},
     openDeskPanel() {return invoke('desk_panel',{action:'open'}).catch(console.error)},
     onDeskCount(callback) {
       let active=false

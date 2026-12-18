@@ -14,7 +14,6 @@
 </head>
 <body>
   <div class="pet-scaled">
-  <button id="pet-games" type="button" hidden></button>
   <button id="pet-desk-pending" type="button" hidden></button>
   <canvas id="sprite" width="208" height="208" role="img" aria-label="桌宠角色"></canvas>
   <div id="typing-bricks" aria-hidden="true"></div>
@@ -23,7 +22,6 @@
     <span class="music-note music-note-right">♫</span>
     <span class="music-note music-note-echo">♪</span>
   </div>
-  <span id="incoming-message-notice" role="status" hidden>新消息</span>
   <span id="incoming-text-effect" role="status" aria-label="收到新消息" hidden>···</span>
   <span id="incoming-heart-effect" role="status" aria-label="收到爱心" hidden></span>
   <div id="knock-tap" aria-hidden="true" hidden><i></i><i></i><i></i></div>
@@ -55,7 +53,6 @@
         <path d="M20.5 11.5a8.5 8.5 0 0 1-8.5 8.5 9 9 0 0 1-3.6-.8L3.5 20.5l1.4-4.7a8.5 8.5 0 1 1 15.6-4.3Z"/>
         <path d="M8.5 11.5h7"/>
       </svg>
-      <span id="pet-unread-dot" aria-hidden="true" hidden></span>
     </button>
     <button id="pet-heart" type="button" aria-label="发送爱心">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -64,12 +61,6 @@
       <span class="heart-burst" aria-hidden="true"><span>♥</span><span>♥</span><span>♥</span><span>♥</span></span>
     </button>
   </div>
-  <button id="pet-unread-envelope" type="button" aria-label="打开聊天，有未读消息" title="有未读消息" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <path d="M5 5.5h12l3.5 3.5V17a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 17V7A1.5 1.5 0 0 1 5 5.5Z"/>
-      <path d="M17 5.5V9h3.5M4 7l6.7 5.1a2 2 0 0 0 2.5 0L17 9M4 17l5.4-5"/>
-    </svg>
-  </button>
   </div>
   <button type="button" data-desktop-resize="nw" aria-label="左上角调整桌宠大小"></button>
   <button type="button" data-desktop-resize="ne" aria-label="右上角调整桌宠大小"></button>

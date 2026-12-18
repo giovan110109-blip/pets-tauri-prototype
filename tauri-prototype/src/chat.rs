@@ -456,24 +456,39 @@ pub async fn chat_request(window:WebviewWindow,op:String,payload:Value)->Value{
     }
     result
 }
+fn avatar_window(label:&str)->bool{matches!(label,"chat"|"desk-panel")}
+fn avatar_auth(window:&WebviewWindow)->Option<(String,String)>{
+    if !avatar_window(window.label()){return None;}
+    let accounts=window.state::<Accounts>();
+    let (owner,_)=accounts.role_identity()?;
+    let token=accounts.role_token(&owner)?;
+    Some((owner,token))
+}
 #[tauri::command]
 pub async fn chat_avatar(window:WebviewWindow,url:String)->Option<String>{
+    let auth=avatar_auth(&window)?;
     let accounts=window.state::<Accounts>();
-    let auth=if window.label()=="desk-panel"{let (owner,_)=accounts.role_identity()?;let token=accounts.role_token(&owner)?;(owner,token)}
-        else{authorization(&window).ok()?};
     let url=accounts.avatar_url(&url)?;
     let cache=window.state::<cache::Cache>();
     if let Some(image)=cache.avatar(&auth.0,&url) {
-        return authorization(&window).is_ok_and(|current|current==auth).then_some(image);
+        return avatar_auth(&window).is_some_and(|current|current==auth).then_some(image);
     }
     let bytes=accounts.avatar_bytes(&url).await?;
-    if !authorization(&window).is_ok_and(|current|current==auth){return None;}
+    if !avatar_auth(&window).is_some_and(|current|current==auth){return None;}
     cache.remember_avatar(&auth.0,&url,&bytes);
     cache::avatar_src(&bytes)
 }
 
 #[cfg(test)]
 mod tests{
+    #[test]
+    fn avatars_can_be_loaded_only_from_chat_and_the_desktop_friend_picker(){
+        assert!(super::avatar_window("desk-panel"));
+        assert!(super::avatar_window("chat"));
+        assert!(!super::avatar_window("pet"));
+        assert!(!super::avatar_window("games"));
+    }
+
     #[test]
     fn desktop_heart_only_auto_sends_to_one_active_private_recipient(){
         let conv="pet-friends:aaaaaaaaaaaaaaaaaaaaaaaa:bbbbbbbbbbbbbbbbbbbbbbbb";

@@ -29,37 +29,47 @@ const snooze = document.querySelector('#snooze')
 const snoozePanel=document.querySelector('#timer-snooze-options')
 const defaultSnooze=document.querySelector('#snooze-default')
 const customMinutes=document.querySelector('#timer-minutes')
-const timerDone=document.querySelector('#timer-done'),timerSkip=document.querySelector('#timer-skip')
-let timerBusy=false,timerNotice=0
-const timerButtons=[snooze,defaultSnooze,timerDone,timerSkip, ...[5,10,30].map(n=>document.querySelector('#tile-'+n)),document.querySelector('#timer-custom')].filter(Boolean)
+const timerDone=document.querySelector('#timer-done'),timerClose=document.querySelector('#timer-close')
+const firstDelay=document.querySelector('#tile-5')
+let timerBusy=false,timerSettled=false,timerNotice=0
+const timerControls=[snooze,defaultSnooze,timerDone,timerClose,customMinutes, ...[5,10,30].map(n=>document.querySelector('#tile-'+n)),document.querySelector('#timer-custom')].filter(Boolean)
+function syncTimerControls(){
+  for(const control of timerControls)control.disabled=timerBusy||timerSettled
+}
 function showSnooze(expanded){
   snoozePanel.hidden=!expanded
   snooze.setAttribute('aria-expanded',String(expanded))
+  if(expanded)(defaultSnooze?.hidden?firstDelay:defaultSnooze)?.focus?.()
   size()
 }
 async function timerAction(action,minutes){
-  if(timerBusy||kindOfNotice!=='scheduled')return
+  if(timerBusy||timerSettled||kindOfNotice!=='scheduled')return
   const ticket=timerNotice
   if(action==='snooze'&&minutes!==undefined&&(!Number.isInteger(minutes)||minutes<1||minutes>1440)){
     status.textContent='请输入 1–1440 分钟。';status.hidden=false;size();return
   }
-  timerBusy=true;for(const b of timerButtons)b.disabled=true
+  timerBusy=true;syncTimerControls()
   try{
-    const result=await (action==='snooze'?window.pet.snooze(minutes):action==='done'?window.pet.finishTimer():window.pet.skipTimer())
-    if(ticket!==timerNotice||result?.ok)return
+    const result=await (action==='snooze'?window.pet.snooze(minutes):window.pet.finishTimer())
+    if(ticket!==timerNotice)return
+    if(result?.ok){timerSettled=true;return}
     throw new Error(result?.message || '提醒已关闭或操作未保存。')
   }catch(error){
     if(ticket===timerNotice){status.textContent=error.message;status.hidden=false;size()}
   }finally{
-    if(ticket===timerNotice){timerBusy=false;for(const b of timerButtons)b.disabled=false}
+    if(ticket===timerNotice){timerBusy=false;syncTimerControls()}
   }
 }
-snooze.addEventListener('click',()=>{if(snoozePanel)showSnooze(snoozePanel.hidden)})
+snooze.addEventListener('click',()=>{if(snoozePanel&&!timerBusy&&!timerSettled)showSnooze(snoozePanel.hidden)})
 defaultSnooze?.addEventListener('click',()=>void timerAction('snooze'))
 timerDone?.addEventListener('click',()=>void timerAction('done'))
-timerSkip?.addEventListener('click',()=>void timerAction('skip'))
 for(const m of [5,10,30])document.querySelector('#tile-'+m)?.addEventListener('click',()=>void timerAction('snooze',m))
 document.querySelector('#timer-custom')?.addEventListener('click',()=>void timerAction('snooze',customMinutes.valueAsNumber))
+customMinutes?.addEventListener('keydown',event=>{
+  if(event.key!=='Enter'||event.isComposing||event.keyCode===229||event.repeat||event.defaultPrevented)return
+  event.preventDefault()
+  void timerAction('snooze',customMinutes.valueAsNumber)
+})
 const dismiss = document.querySelector('#dismiss-reminder')
 const status = document.querySelector('#receipt-status')
 let game
@@ -76,11 +86,11 @@ window.pet.onReminder((reminder, id) => {
   bubble.dataset.kind = kind
   if(quickReply){quickReply.hidden=kind!=='message'||!id||!window.pet.openQuickReply;quickReply.disabled=false}
   if(openChat) openChat.hidden = !['friend','message'].includes(kind) || !id || !window.pet.openChatMessage
-  kindOfNotice=kind;timerNotice++;timerBusy=false
-  for(const b of timerButtons)b.disabled=false
+  kindOfNotice=kind;timerNotice++;timerBusy=timerSettled=false
+  syncTimerControls()
   snooze.hidden = kind !== 'scheduled'
   if(timerDone)timerDone.hidden=snooze.hidden
-  if(timerSkip)timerSkip.hidden=snooze.hidden
+  if(timerClose)timerClose.hidden=snooze.hidden
   if(snoozePanel)snoozePanel.hidden=true
   snooze.setAttribute('aria-expanded','false')
   const minutes=reminder.snoozeMinutes
@@ -93,11 +103,12 @@ window.pet.onReminder((reminder, id) => {
   time.dateTime = reminder.time
   confirmId = id
   game = reminder.game
-  decline.hidden = !inviteKind && (game?.kind !== 'gomoku' || game.version !== 1)
+  decline.hidden = kind==='scheduled' || !inviteKind && (game?.kind !== 'gomoku' || game.version !== 1)
   decline.disabled = false
-  confirm.hidden = kind==='message' || (!inviteKind && !id && !game)
+  confirm.hidden = ['message','scheduled'].includes(kind) || (!inviteKind && !id && !game)
   confirm.textContent = inviteKind ? (kind==='group-invite'?'加入':'同意') : !game ? '收到啦' : game.kind === 'draw' ? '去猜画' : game.event === 'invite' || game.version === 1 ? '查看邀请' : '继续下棋'
   confirm.disabled = false
+  dismiss.hidden = kind==='scheduled'
   dismiss.toggleAttribute('data-secondary', Boolean(id || game))
   dismiss.textContent = inviteKind ? '稍后' : game ? '稍后' : id ? '关闭' : '知道了'
   dismiss.setAttribute('aria-label', game ? '稍后处理' : id ? '关闭提醒' : '知道了')
@@ -156,7 +167,20 @@ confirm.addEventListener('click', async () => {
     size()
   }
 })
-dismiss.addEventListener('click', () => window.pet.dismiss())
+function dismissNotice(){
+  if(kindOfNotice==='scheduled'){
+    if(timerBusy||timerSettled)return
+    timerSettled=true
+    syncTimerControls()
+  }
+  window.pet.dismiss()
+}
+timerClose?.addEventListener('click',dismissNotice)
+dismiss.addEventListener('click',dismissNotice)
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') window.pet.dismiss()
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented) return
+  event.preventDefault?.()
+  if(timerBusy||timerSettled)return
+  if(snoozePanel?.hidden===false){showSnooze(false);snooze.focus?.()}
+  else dismissNotice()
 })

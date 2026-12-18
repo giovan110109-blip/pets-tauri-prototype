@@ -258,7 +258,12 @@ $('open-community').addEventListener('click', () => {
 })
 for (const panel of [friendPanel, communityPanel]) {
   panel.querySelector('[data-close-panel]').addEventListener('click', () => panel.close())
-  panel.addEventListener('keydown', event => { if (event.key === 'Escape') event.stopPropagation() })
+  panel.addEventListener('keydown', event => {
+    if(event.key==='Escape'){
+      if(event.isComposing||event.keyCode===229||event.repeat)event.preventDefault()
+      event.stopPropagation()
+    }
+  })
 }
 ui.roles.addEventListener('change', () => { if (!locked) void chooseRole(ui.roles.value) })
 ui['community-refresh'].addEventListener('click', () => void loadCommunity())
@@ -332,7 +337,7 @@ ui.editor.addEventListener('submit', async (event) => {
   const currentDraft = draft, target = role.id, name = ui.name.value, frameMs = Number(ui.speed.value)
   const accepted = await petFeedback.confirm({
     title: '导入并公开动作', message: '将「' + name.trim() + '」上传到公开动作库？',
-    detail: '所有桌宠用户都可以查看和下载这个动作。', confirmLabel: '上传并公开',
+    detail: '所有桌宠用户都可以查看和下载这个动作。', confirmLabel: '上传并公开', trigger: ui.save,
   })
   if (!accepted || locked || draft !== currentDraft || role?.id !== target) return
   busy(true)
@@ -364,7 +369,8 @@ ui.editor.addEventListener('submit', async (event) => {
 })
 ui.close.addEventListener('click', () => api?.close())
 window.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.defaultPrevented || $('private-batch')?.open || $('action-scene')?.open || friendPanel.open || communityPanel.open || petFeedback.confirming()) return
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented || $('private-batch')?.open || $('action-scene')?.open || friendPanel.open || communityPanel.open || petFeedback.confirming()) return
+  event.preventDefault()
   if (receivePanel.isOpen()) receivePanel.close()
   else api?.close()
 })

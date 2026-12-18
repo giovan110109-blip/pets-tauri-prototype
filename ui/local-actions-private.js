@@ -13,6 +13,7 @@
   async function open(api, current, options) {
     if (opening) return
     opening = true
+    const trigger=el('pick')
     const dialog=el('private-batch'), role=el('batch-role'), picker=el('batch-files'), list=el('batch-list'),
       status=el('batch-status'), save=el('batch-import'), retry=el('batch-retry'), replay=el('batch-play'), canvas=dialog.querySelector('canvas')
     let owner
@@ -56,6 +57,8 @@
       for(const x of [role,picker,...dialog.querySelectorAll('[data-dismiss]')])x.disabled=busy
       // Freeze target after the first successful write; another destination is a new batch.
       role.disabled=busy||items.some(i=>i.state==='saved')
+      dialog.setAttribute('aria-busy',String(busy))
+      save.textContent=busy?'处理中…':'私有导入'
       save.disabled=busy||!items.some(i=>i.state==='ready')
       retry.hidden=!items.some(i=>i.state==='failed');retry.disabled=busy
       list.replaceChildren(...items.map(it=>{
@@ -126,7 +129,12 @@
     replay.onclick=()=>currentItem&&show(currentItem)
     for(const b of dialog.querySelectorAll('[data-dismiss]'))b.onclick=()=>{if(!busy)dialog.close()}
     dialog.oncancel=e=>{if(busy)e.preventDefault();e.stopPropagation()}
-    dialog.onclose=()=>{serial++;resetPreview();items=[];opening=false;picker.value='';list.replaceChildren()}
+    dialog.onkeydown=e=>{
+      if(e.key!=='Escape')return
+      if(e.isComposing||e.keyCode===229||e.repeat)e.preventDefault()
+      e.stopPropagation()
+    }
+    dialog.onclose=()=>{serial++;resetPreview();items=[];opening=false;picker.value='';list.replaceChildren();if(trigger?.isConnected&&!trigger.disabled)trigger.focus({preventScroll:true})}
     status.textContent='';resetPreview();render();dialog.showModal()
   }
   window.petPrivateImport={open}
@@ -139,6 +147,7 @@
   async function open(api,role,item,refresh){
     if(opening)return
     opening=true
+    const trigger=document.activeElement
     try{
       const owner=await api.scope(), incoming=await api.incomingSettings(role.id)
       const art=await api.load(role.id,item.id)
@@ -150,11 +159,11 @@
       const inputs={}, image=new Image()
       let raf=0,rev=0, busy=false
       image.src=art.imageUrl
-      el('scene-title').textContent=item.name+' · 动作设置';el('scene-label').textContent=role.name+' · '+item.frameCount+' 帧'
+      el('scene-title').textContent=role.name+' · 动作设置';el('scene-name').textContent=item.name;el('scene-label').textContent='我的动作 · '+item.frameCount+' 帧'
       list.replaceChildren();favorite.checked=current.favorite
       for(const [key,title] of scenes){
         const label=document.createElement('label'), input=document.createElement('input'), name=document.createElement('span')
-        label.className='batch-row';name.textContent=title;input.type='checkbox';input.checked=current[key]
+        label.className='batch-row';name.textContent=title;input.type='checkbox';input.role='switch';input.className='pet-setting-switch';input.checked=current[key]
         if(key==='music'&&item.frameCount<2&&!current.music){input.disabled=true;name.textContent+='（至少两帧）'}
         inputs[key]=input;label.append(name,input);list.append(label)
       }
@@ -197,7 +206,12 @@
         finally{busy=false;controls.forEach((c,i)=>{c.disabled=disabled[i]})}
       }
       dialog.oncancel=e=>{if(busy)e.preventDefault();e.stopPropagation()}
-      dialog.onclose=()=>{rev++;cancelAnimationFrame(raf);save.onclick=reset.onclick=replay.onclick=null;for(const b of cancelButtons)b.onclick=null;opening=false}
+      dialog.onkeydown=e=>{
+        if(e.key!=='Escape')return
+        if(e.isComposing||e.keyCode===229||e.repeat)e.preventDefault()
+        e.stopPropagation()
+      }
+      dialog.onclose=()=>{rev++;cancelAnimationFrame(raf);save.onclick=reset.onclick=replay.onclick=null;for(const b of cancelButtons)b.onclick=null;opening=false;if(trigger?.isConnected&&!trigger.disabled)trigger.focus({preventScroll:true})}
       note.textContent='';dialog.showModal();draw(false)
     }catch(e){opening=false;throw e}
   }

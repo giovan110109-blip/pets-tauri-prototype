@@ -33,6 +33,7 @@ test('update close, Escape and background do not send cancellation during a tran
   node('#later').click()
   node('#close').click()
   listeners.keydown({key:'Escape'})
+  await new Promise(setImmediate)
   const count=node('#later').focusCount
   deliver(3,{type:'progress',title:'正在下载更新',message:'43%'})
   assert.equal(node('#message').textContent,'43%')
@@ -50,6 +51,7 @@ test('update close, Escape and background do not send cancellation during a tran
   deliver(6,{type:'ready',title:'安装器没打开',confirmLabel:'启动安装程序',installerAvailable:true})
   assert.equal(node('#reveal-installer').hidden,false)
   node('#reveal-installer').click()
+  await new Promise(setImmediate)
   node('#download').click()
   node('#download').click()
   assert.equal(node('#download').disabled,true)
@@ -82,8 +84,6 @@ test('update close, Escape and background do not send cancellation during a tran
   node('#download').click()
   assert.deepEqual(JSON.parse(JSON.stringify(commands)),[
     ['update_reply',{id:2,choice:true}],
-    ['update_reply',{id:3,background:true}],
-    ['update_reply',{id:3,background:true}],
     ['update_reply',{id:3,background:true}],
     ['update_reply',{id:3,choice:false}],
     ['update_reply',{id:4,choice:false}],

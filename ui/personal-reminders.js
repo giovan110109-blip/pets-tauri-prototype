@@ -9,6 +9,14 @@ const motionNames = { wave: '挥手', water: '喝水', stretch: '伸懒腰', 'lo
   lunch: '吃饭', 'end-of-day': '下班', missYou: '想你', loveYou: '比心', hug: '拥抱', cheer: '加油',
   shy: '害羞', think: '思考', jump: '跳跃', lookAround: '看一看', typing: '打字' }
 let reminderTab='today'
+let requestedOccurrence,focusedOccurrence
+function openOccurrenceFromHash(){
+  if(!location.hash)return
+  try{requestedOccurrence=decodeURIComponent(location.hash.slice(1))}catch{return}
+  history.replaceState(null,'',location.pathname+location.search)
+  selectReminderTab('today');renderToday()
+}
+window.addEventListener('hashchange',openOccurrenceFromHash)
 let today=[],agendaStamp,agendaSequence=0,agendaBusy=false,previewTimer,previewRev=0
 let rules = [], actionChoices = [], baseMotions = [], limit = 0, edited, duplicateOf, draftSchedule, editorEnabled, editorKey, focusId, busy = false
 const contextPanel = $('context-reminders')
@@ -59,6 +67,7 @@ function controls() {
   add.disabled = busy || rules.length >= limit
   $('choose-template').disabled=add.disabled
   retry.disabled = busy
+  $('editor-back').disabled = busy
   editor.querySelectorAll('button, input, select, textarea').forEach((control) => { control.disabled = busy })
 }
 function labelSchedule(s) {
@@ -102,17 +111,30 @@ function renderToday(){
     name.textContent=entry.title
     state.textContent=timelineLabels[entry.status]||'待提醒';state.dataset.state=entry.status
     copy.append(name,state);row.append(clock,copy)
+    const skipToday=()=>{
+      const skip=createButton('今天跳过',()=>void occurrence('skip',entry))
+      skip.className+=' agenda-skip'
+      skip.setAttribute('aria-label','今天跳过 '+entry.title)
+      skip.disabled ||= agendaBusy
+      return skip
+    }
     if(entry.status==='snoozed'){
       const undo=createButton('撤销推迟',()=>void occurrence('undo',entry))
       undo.disabled ||= agendaBusy
       const done=createButton('完成',()=>void occurrence('done',entry),'primary');done.disabled ||= agendaBusy
       const actions=document.createElement('div');actions.className='agenda-actions';actions.append(undo,done);row.append(actions)
     } else if(entry.status==='shown'){
-      const done=createButton('完成',()=>void occurrence('done',entry),'soft');done.disabled ||= agendaBusy;row.append(done)
+      const done=createButton('完成',()=>void occurrence('done',entry),'soft');done.disabled ||= agendaBusy
+      const actions=document.createElement('div');actions.className='agenda-actions';actions.append(skipToday(),done);row.append(actions)
     } else if(entry.status==='waiting'){
-      const skip=createButton('今天跳过',()=>void occurrence('skip',entry))
-      skip.disabled ||= agendaBusy;row.append(skip)
+      row.append(skipToday())
     }
+    if(requestedOccurrence===entry.key){
+      requestedOccurrence=undefined;focusedOccurrence=entry.key
+      row.tabIndex=-1
+      queueMicrotask(()=>{if(row.isConnected){row.scrollIntoView({block:'nearest'});row.focus({preventScroll:true})}})
+    }
+    if(focusedOccurrence===entry.key)row.dataset.highlighted='true'
     list.append(row)
   }
 }
@@ -176,7 +198,7 @@ async function read() {
     const answer = await window.pet.listPersonalReminders()
     if (!answer?.ok) throw new Error(answer?.message || '无法读取本机提醒。')
     rules = answer.rules
-    today = answer.today || [];agendaStamp=JSON.stringify(today);renderToday()
+    today = answer.today || [];agendaStamp=JSON.stringify(today)
     limit = answer.limit
     retry.hidden = true
     baseMotions = answer.motions
@@ -188,6 +210,7 @@ async function read() {
     say(error.message, true)
   } finally {
     busy = false
+    renderToday()
     renderRules()
     controls()
   }
@@ -269,6 +292,7 @@ function openEditor(rule,copy=false) {
   $('delete').hidden = !edited
   overview.hidden = true
   editor.hidden = false
+  $('editor-back').hidden=false
   say()
   showSchedule()
   title.focus()
@@ -279,6 +303,7 @@ function openEditor(rule,copy=false) {
 }
 function showList(id) {
   editor.hidden = true
+  $('editor-back').hidden=true
   $('window-title').textContent='定时提醒'
   editorStatus.textContent = ''
   overview.hidden = false
@@ -437,17 +462,22 @@ $('delete').addEventListener('click', async () => {
   if (!target || busy) return
   const accepted = await petFeedback.confirm({
     title: '删除提醒', message: '删除「' + target.title + '」？',
-    detail: '删除后，这台电脑不再弹出这条提醒。', confirmLabel: '删除提醒', destructive: true,
+    detail: '删除后，这台电脑不再弹出这条提醒。', confirmLabel: '删除提醒', destructive: true, trigger: $('delete'),
   })
   if (accepted && edited === target && !editor.hidden) {
     void save(rules.filter((row) => row.id !== target.id), undefined, '已删除这台电脑上的提醒。')
   }
 })
-$('cancel').addEventListener('click', () => { say(); showList(edited?.id??duplicateOf) })
+const cancelEditor=()=>{if(!busy&&!editor.hidden){say();showList(edited?.id??duplicateOf)}}
+$('cancel').addEventListener('click',cancelEditor)
+$('editor-back').addEventListener('click',cancelEditor)
 closeButton.addEventListener('click', () => window.pet.closePersonalReminders())
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || petFeedback.confirming()) return
-  if (!busy && !editor.hidden) $('cancel').click()
-  else if (!busy) window.pet.closePersonalReminders()
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented || busy || petFeedback.confirming()) return
+  event.preventDefault?.()
+  if(!editor.hidden)cancelEditor()
+  else window.pet.closePersonalReminders()
 })
 void read()
+
+openOccurrenceFromHash()

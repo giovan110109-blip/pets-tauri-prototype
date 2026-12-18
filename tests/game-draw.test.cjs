@@ -38,6 +38,13 @@ async function testRunner() {
     check(b && !b.disabled, 'missing or disabled: ' + label)
     b.click()
   }
+  let decision
+  window.petFeedback = { confirm: args => new Promise(resolve => { decision = { args, resolve } }) }
+  const answer = accepted => {
+    check(decision?.args.destructive && decision.args.trigger.isConnected, 'shared branded confirmation')
+    decision.resolve(accepted)
+    decision = undefined
+  }
   const points = [[0.08, .2], [.12, .35]]
   const fixture = { id: 'round', status: 'active', version: 1, drawerId: 'one', correctCount: 0, eligibleCount: 2,
     strokes: [{ color: '#392824', width: 4, erase: false, points }] }
@@ -145,7 +152,11 @@ async function testRunner() {
     await wait()
     click('揭晓答案')
     check(writes === 4, 'reveal confirmations before request')
-    click('确认揭晓')
+    answer(false)
+    await wait()
+    check(writes === 4 && round.status === 'active', 'explicit cancellation never writes')
+    click('揭晓答案')
+    answer(true)
     await wait()
     check(root.textContent.includes('答案：猫砂盆') && root.textContent.includes('画下一题'), 'group revealed')
     check(refreshed === 5, 'host callback')
@@ -167,7 +178,7 @@ async function testRunner() {
     await wait()
     click('结束本局')
     check(round.status === 'active', 'requires explicit confirmation')
-    click('确认结束')
+    answer(true)
     await wait()
     check(!root.querySelector('input') && root.textContent.includes('答案：猫砂盆'), 'direct guesser can end a round')
     let delayed

@@ -3,7 +3,7 @@ const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path')
 const {test}=require('node:test'),assert=require('node:assert/strict')
 const source=fs.readFileSync(path.join(__dirname,'../ui/games.js'),'utf8')
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
-function scene(records){
+function scene(records,replay){
   class N{
     constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.value='';this.textContent=''}
     append(...n){this.children.push(...n)}
@@ -25,7 +25,7 @@ function scene(records){
       if(path.startsWith('draw/records')&&records)return records(path,{h,a,b,date})
       if(path==='draw/records')return {history:[{...h,...a,kind:'gomoku'}],nextCursor:null}
       if(path==='draw/overview')return {scopes:[]}
-      if(path.includes('gameId=older'))return {game:{id:'older',moves:[{x:2,y:2,player:'black'}],winningLine:[{x:2,y:2}]}}
+      if(path.includes('gameId=older'))return {game:{id:'older',...(replay||{moves:[{x:2,y:2,player:'black'}],winningLine:[]})}}
       if(path.startsWith('gomoku/history'))return {history:[h]}
       if(path.startsWith('draw/history'))return {history:[]}
       throw Error(path)
@@ -48,6 +48,47 @@ test('original lobby tabs partition ready and waiting; old chess records open a 
   assert.ok(f.flat(f.nodes('round')).some(n=>n['aria-label']==='已结算棋谱'))
   assert.ok(f.calls.some(c=>c.path==='gomoku/history?peerId=a&gameId=older'))
   assert.ok(f.calls.every(c=>c.body===undefined))
+})
+test('history uses explicit black/white styles and does not guess legacy unknown player IDs',async()=>{
+ const line=Array.from({length:5},(_,x)=>({x,y:1,player:'b'}))
+ const inspect=async replay=>{const f=scene(null,replay);await tick();f.tabs[2].onclick();await tick()
+   f.flat(f.nodes('records')).find(n=>n.textContent==='棋谱').onclick();await tick();return f.flat(f.nodes('round'))}
+ const nodes=await inspect({blackId:'a',whiteId:'b',winner:'b',moves:[{x:2,y:2,player:'black'},...line],winningLine:line})
+ assert.ok(nodes.some(n=>n.textContent==='历史对局 · 只读'))
+ assert.equal(nodes.filter(n=>n.dataset.stone==='black').length,1)
+ assert.equal(nodes.filter(n=>n.dataset.stone==='white').length,5)
+ assert.equal(nodes.filter(n=>n.dataset.stone==='white'&&n.dataset.line).length,5)
+ assert.equal(nodes.filter(n=>n.dataset.stone==='white'&&n.dataset.last).length,1)
+ const unknown=await inspect({moves:[{x:4,y:4,player:'legacy-unmapped'}]})
+ assert.ok(unknown.some(n=>n.textContent==='棋谱资料不完整，仅显示结算。'))
+ assert.ok(!unknown.some(n=>n.className==='archive-board'))
+ const css=fs.readFileSync(path.join(__dirname,'../ui/games.css'),'utf8')
+ assert.match(css,/data-stone='white'[^\n]*background:#fffdf6/)
+ assert.match(css,/data-stone='black'[^\n]*background:#362b25/)
+ assert.doesNotMatch(css,/data-stone\]:not\(/)
+})
+test('game rows use separate item titles and lighter metadata so names do not inherit summary styling',async()=>{
+ const f=scene();await tick();await tick();
+ const pending=f.flat(f.nodes('pending'));
+ const group=pending.find(n=>n.textContent==='等待对方');assert.equal(group.tag,'h2');assert.equal(group.className,'pet-section-heading')
+ const titleBar=pending.find(n=>n.className==='pet-section-bar')
+ assert.deepEqual(titleBar.children.map(n=>n.tag),['h2','button'])
+ assert.equal(titleBar.children[0].textContent,'最近对局')
+ assert.equal(titleBar.children[0].children.length,0)
+ assert.match(titleBar.children[1].className,/pet-section-action/)
+ const theme=fs.readFileSync(path.join(__dirname,'../ui/theme.css'),'utf8')
+ assert.match(theme,/\.pet-section-bar \{[^}]*flex-wrap:wrap/)
+ assert.match(theme,/\.pet-section-heading \{[^}]*min-inline-size:0;[^}]*font:700 16px[^}]*overflow-wrap:anywhere/)
+ assert.match(theme,/\.pet-section-heading::before \{[^}]*inline-size:3px;[^}]*var\(--pet-accent\)/)
+ assert.match(theme,/border-block-end:1px solid var\(--pet-control-line\)/)
+ assert.match(theme,/\.pet-section-heading:not\(\.pet-section-bar > \*\) \{ --pet-section-heading-pad-before:5px;/)
+ assert.match(theme,/inset-block-start:calc\(var\(--pet-section-heading-pad-before,0px\) \+ 0\.5lh\);\s*transform:translateY\(-50%\)/)
+ const row=pending.find(n=>n.className==='game-row-copy');
+ assert.equal(row.children[0].className,'game-row-name')
+ assert.equal(row.children[1].className,'game-row-detail')
+ assert.equal(row.children[0].children.length,0)
+ assert.equal(row.children[0].tag,'strong')
+ assert.equal(row.children[1].tag,'span')
 })
 test('history entry pages older results without resending actions; changing filter discards delayed previous pages',async()=>{
   let deferred,hasFailed=false

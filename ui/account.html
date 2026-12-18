@@ -16,6 +16,7 @@
   <main aria-labelledby="heading">
     <header class="pet-titlebar" data-drag data-window-titlebar>
       <img src="../assets/icon.png" alt="" class="pet-titlebar-icon" width="26" height="26">
+      <button id="back-login" type="button" data-pet-back aria-label="返回登录" title="返回登录" hidden></button>
       <span class="pet-window-title">醒酒器</span>
       <button id="close" type="button" data-pet-close aria-label="关闭账号窗口" title="关闭账号窗口"></button>
     </header>
@@ -30,9 +31,9 @@
           <wa-callout id="login-notice" class="pet-callout notice" role="status" variant="brand" size="s" hidden></wa-callout>
           <p id="result" class="form-error" role="alert" hidden></p>
         </div>
-        <div class="actions">
-          <button id="cancel" type="button">暂不登录</button>
-          <button id="submit" type="submit">登录</button>
+        <div class="actions pet-decision-actions">
+          <button id="cancel" class="pet-button" data-tone="outline" type="button">暂不登录</button>
+          <button id="submit" class="pet-button" data-tone="primary" type="submit">登录</button>
         </div>
         <button id="open-register" class="form-link" type="button">注册账号</button>
       </form>
@@ -50,9 +51,8 @@
         <label for="registration-password">密码</label>
         <input id="registration-password" type="password" name="password" autocomplete="new-password" required minlength="8" maxlength="72">
         <p id="registration-error" class="form-error" role="alert" hidden></p>
-        <div class="actions">
-          <button id="back-login" type="button">返回登录</button>
-          <button id="register-submit" type="submit">注册</button>
+        <div class="actions pet-decision-actions">
+          <button id="register-submit" class="pet-button" data-tone="primary" type="submit">注册</button>
         </div>
       </form>
     </section>

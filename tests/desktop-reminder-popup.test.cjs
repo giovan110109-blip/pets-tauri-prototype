@@ -23,6 +23,8 @@ test('the shared reminder layout renders all sources without changing receipt be
     assert.equal(element('#reminder-category').textContent,label)
     assert.equal(element('#confirm-reminder').hidden,!id)
     assert.equal(element('#dismiss-reminder').textContent,id?'关闭':'知道了')
+    assert.equal(element('#dismiss-reminder').hidden,kind==='scheduled')
+    assert.equal(element('#timer-close').hidden,kind!=='scheduled')
     assert.equal(height,161)
   }
   await element('#confirm-reminder').events.click()

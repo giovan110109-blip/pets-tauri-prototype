@@ -25,7 +25,7 @@ function trackModal(event) {
 
 document.addEventListener('beforetoggle', trackModal, true)
 
-function confirm({ title, message, detail, confirmLabel, destructive = false, dialog, trigger = document.activeElement, signal }) {
+function confirm({ title, message, detail, confirmLabel, cancelLabel = '取消', destructive = false, dialog, trigger = document.activeElement, signal }) {
   if (activeConfirmation || signal?.aborted) return Promise.resolve(false)
   if (!dialog) {
     dialog = document.createElement('wa-dialog')
@@ -41,29 +41,48 @@ function confirm({ title, message, detail, confirmLabel, destructive = false, di
     description.textContent = detail || ''
     description.hidden = !detail
   }
+  let close = dialog.querySelector('[data-pet-close]')
+  if (!close) {
+    close = document.createElement('button')
+    close.type = 'button'
+    close.slot = 'header-actions'
+    close.setAttribute('data-pet-close', '')
+    close.setAttribute('aria-label', '关闭确认')
+    close.title = '关闭确认'
+    dialog.append(close)
+  }
   const cancel = dialog.querySelector('[value="cancel"]')
   const accept = dialog.querySelector('[data-accept]')
+  cancel.textContent = cancelLabel
+  cancel.classList.add('pet-button')
+  cancel.dataset.tone = 'outline'
+  accept.classList.add('pet-button')
+  accept.dataset.tone = destructive ? 'danger' : 'primary'
+  for (const control of [cancel, accept, close]) control.disabled = false
   cancel.hidden = !confirmLabel
   cancel.toggleAttribute('autofocus', Boolean(confirmLabel))
   accept.toggleAttribute('autofocus', !confirmLabel)
   accept.textContent = confirmLabel || '知道了'
   accept.toggleAttribute('data-danger', destructive)
   return new Promise(resolve => {
-    let approved = false, closing = false
+    let approved = false, closing = false, finished = false
     const listeners = new AbortController()
     const options = { signal: listeners.signal }
     const finish = () => {
+      if (finished) return
+      finished = true
       listeners.abort()
       signal?.removeEventListener('abort', dismiss)
       activeConfirmation = undefined
       placeToasts()
       if (dialog.hasAttribute('data-temporary')) dialog.remove()
-      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+      if (trigger?.isConnected && !trigger.disabled) trigger.focus({ preventScroll: true })
       resolve(approved && !signal?.aborted)
     }
     const dismiss = () => {
       if (closing) return
       closing = true
+      for (const control of [cancel, accept, close]) control.disabled = true
       if (dialog.open) dialog.open = false
       else finish()
     }
@@ -74,6 +93,14 @@ function confirm({ title, message, detail, confirmLabel, destructive = false, di
       dismiss()
     }, options)
     cancel.addEventListener('click', dismiss, options)
+    close.addEventListener('click', dismiss, options)
+    document.addEventListener('keydown', event => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      // Intercept before Web Awesome's document shortcut or any underlying window.
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!event.isComposing && event.keyCode !== 229 && !event.repeat) dismiss()
+    }, { ...options, capture: true })
     dialog.addEventListener('wa-hide', () => { closing = true }, options)
     dialog.addEventListener('wa-after-hide', finish, options)
     signal?.addEventListener('abort', dismiss, { once: true })

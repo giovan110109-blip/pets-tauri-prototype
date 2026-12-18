@@ -3,19 +3,58 @@
   const main=document.querySelector('#desk-main'),notes=document.querySelector('#desk-feedback')
   const note=document.querySelector('#desk-note'),retry=document.querySelector('#desk-retry')
   const counter=document.querySelector('#desk-unread')
+  const shortcuts=document.querySelector('#desk-shortcuts')
+  const heading=document.querySelector('.desk-header')
+  const historyButton=document.querySelector('#desk-history')
+  const contactsButton=document.querySelector('#desk-empty-contacts')
   const nav=[...document.querySelectorAll('nav [data-page]')]
-  const labels={all:'全部',pending:'待处理',games:'游戏',reminders:'提醒'}
+  const labels={all:'全部',messages:'消息',pending:'待处理',games:'游戏',reminders:'提醒'}
   const states={accepted:'已同意',rejected:'已拒绝',handled:'已处理',expired:'已过期'}
   const icons={pending:'＋',games:'♟',reminders:'◷',interactions:'♡',messages:'▤',updates:'↑'}
-  let view='quick',filter='all',activeFriend,latest,pending=false,serial=0
+  let view='quick',prefsFrom='quick',centerFrom='quick',filter='all',activeFriend,latest,pending=false,serial=0
+  let lastOpen=0,fitFrame,fitBusy=false,fitAgain=false,appliedFit
   let draft, scheduleDraft,lastCompose=0, scheduleExpanded=false
   let error=false
-  const emojiFor=name=>[...name][0]||'友'
+  const initialFor=name=>Array.from(String(name??'').trim())[0]||'友'
+  const avatarCache=new Map()
+  const inlineAvatar=src=>typeof src==='string'&&/^data:image\/(?:png|jpeg|webp|gif);base64,[\w+/]/.test(src)
+  function avatarSource(url){
+    const now=Date.now(), entry=avatarCache.get(url)
+    if(entry&&entry.until>now)return entry.value
+    if(avatarCache.size>=12&&!entry)avatarCache.delete(avatarCache.keys().next().value)
+    const current={until:now+15_000}
+    current.value=Promise.resolve().then(()=>api.avatar(url)).then(src=>{
+      if(!inlineAvatar(src))return null
+      current.until=Date.now()+60_000
+      return src
+    },()=>null)
+    avatarCache.set(url,current)
+    return current.value
+  }
   const el=(tag,cls,copy)=>{
     const node=document.createElement(tag)
     if(cls)node.className=cls
     if(copy!==undefined)node.textContent=copy
     return node
+  }
+  function friendAvatar(friend){
+    const badge=el('span','avatar'),initial=el('span','avatar-letter',initialFor(friend.name))
+    badge.setAttribute('aria-hidden','true')
+    badge.append(initial)
+    if(typeof friend.avatar!=='string'||!friend.avatar||!api.avatar)return badge
+    void avatarSource(friend.avatar).then(src=>{
+      if(!src||!badge.isConnected)return
+      const img=el('img','avatar-image');img.hidden=true;img.alt='';img.referrerPolicy='no-referrer'
+      img.onload=()=>{
+        if(!badge.isConnected)return
+        initial.hidden=true;img.hidden=false
+      }
+      img.onerror=()=>{
+        img.hidden=true;initial.hidden=false
+      }
+      badge.append(img);img.src=src
+    })
+    return badge
   }
   function button(label,run,style){
     const b=el('button',style,label);b.type='button';b.disabled=pending;b.onclick=run;return b
@@ -25,19 +64,56 @@
     if(side)h.append(side)
     return h
   }
+  function scheduleFit(){
+    if (!window.requestAnimationFrame || fitFrame!==undefined) return
+    fitFrame=window.requestAnimationFrame(()=>{
+      fitFrame=undefined
+      if(fitBusy){fitAgain=true;return}
+      const height=Math.ceil(2+heading.getBoundingClientRect().height+
+        (notes.hidden?0:notes.getBoundingClientRect().height+parseFloat(window.getComputedStyle(notes).marginTop||'0'))+
+        (main.hidden?0:main.scrollHeight)+(shortcuts.hidden?0:shortcuts.getBoundingClientRect().height))
+      const key=view+':'+height
+      if(appliedFit===key)return
+      fitBusy=true
+      const currentView=view
+      Promise.resolve(api.command('fit',{height,view:currentView})).then(res=>{
+        if(res?.ok)appliedFit=key
+      }).catch(()=>{}).finally(()=>{
+        fitBusy=false
+        if(fitAgain||view!==currentView){fitAgain=false;scheduleFit()}
+      })
+    })
+  }
   function feedback(message,failed=false){
     error=failed;note.textContent=message||'';notes.hidden=!message;retry.hidden=!failed
+    scheduleFit()
   }
   function setPage(next){
-    if(next!==view){view=next;main.scrollTop=0;draft=undefined;scheduleDraft=undefined;scheduleExpanded=false}
-    if(next==='center')filter='all'
+    const prev=view
+    if(next!==prev){
+      if(next==='prefs')prefsFrom=prev==='center'?'center':'quick'
+      if(next==='center'&&prev!=='prefs'){
+        centerFrom=prev==='attention'?'attention':'quick'
+        filter='all'
+      }
+      view=next;main.scrollTop=0;draft=undefined;scheduleDraft=undefined;scheduleExpanded=false
+    }
     render()
+    if(next!==prev)document.querySelector('#desk-page-title')?.focus?.()
   }
   function apply(res){
     if(res?.ok && res.data){
       latest=res
+      const entry=res.open
+      if(Number.isSafeInteger(entry?.serial)&&entry.serial>lastOpen&&['quick','attention','center'].includes(entry.page)){
+        lastOpen=entry.serial
+        view=entry.page;centerFrom='quick';filter='all'
+        draft=undefined;scheduleDraft=undefined;scheduleExpanded=false;activeFriend=undefined
+        main.scrollTop=0
+        render()
+      }
       const intent=res.compose
-      if(intent?.serial && intent.serial!==lastCompose && res.data.items?.some(i=>i.key===intent.key&&i.target?.canReply)){
+      if(intent?.serial && intent.serial>=lastOpen && intent.serial!==lastCompose && res.data.items?.some(i=>i.key===intent.key&&i.target?.canReply)){
         lastCompose=intent.serial;view='center';filter='all'
         draft={key:intent.key,value:'',clientId:undefined};render()
         const field=document.querySelector('.inline-reply input')
@@ -91,8 +167,10 @@
     return day.toDateString()===today.toDateString()?'今天':day.toDateString()===yesterday.toDateString()?'昨天':'更早'
   }
   function record(item){
-    const row=el('article','row'+(item.read?'':' unread')),icon=el('span','tile-icon',icons[item.category]||'•')
-    icon.setAttribute('aria-hidden','true');icon.dataset.kind=item.category
+    const unread=item.read===false
+    const row=el('article','row'+(unread?' unread':'')),icon=el('span','tile-icon',icons[item.category]||'•')
+    icon.setAttribute('aria-hidden','true');icon.dataset.kind=item.category;row.dataset.noticeKey=item.key
+    if(unread)row.setAttribute('aria-label','未读通知：'+item.title)
     const copy=el('div','copy'),title=el('strong','',item.title)
     title.title=item.title
     const body=el('span','',item.detail);body.title=item.detail
@@ -104,22 +182,27 @@
     }else if(item.status==='pending'&&item.category==='pending'){
       controls.append(button('拒绝',()=>action('respond',{key:item.key,decision:'reject'})),
         button(item.key.startsWith('group/')?'加入':'同意',()=>action('respond',{key:item.key,decision:'accept'}),'primary'))
+    }else if(item.status==='pending'&&item.category==='reminders'){
+      controls.append(button('查看',()=>action('activate',{key:item.key})))
     }else if(item.status==='pending'&&item.category==='games'){
       controls.append(button(item.target.event==='invite'?'查看邀请':item.target.kind==='draw'?'去猜画':'继续下棋',()=>action('activate',{key:item.key}),'primary'))
     }else if(states[item.status]){
       const status=el('span','status',states[item.status]);status.dataset.state=item.status;controls.append(status)
     }else if(item.target?.mode){
       controls.append(button('查看',()=>action('activate',{key:item.key})))
-      if(item.target.canReply)controls.append(button('回复',()=>{
-        if(draft?.key!==item.key)draft={key:item.key,value:'',clientId:undefined}
-        render();document.querySelector('.inline-reply input')?.focus?.()
-      }))
+      if(item.target.canReply){
+        const replyButton=button('回复',()=>{
+          if(draft?.key!==item.key)draft={key:item.key,value:'',clientId:undefined}
+          render();document.querySelector('.inline-reply input')?.focus?.()
+        })
+        replyButton.dataset.deskReply='';controls.append(replyButton)
+      }
     }else{
       controls.append(el('span','caption',new Date(item.at).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'})))
     }
     row.append(controls)
     if(item.target?.canReply && item.key===draft?.key){
-      const owner=draft,form=el('div','inline-reply'),field=el('input')
+      const owner=draft,form=el('div','inline-reply'),field=el('input','pet-field')
       field.type='text';field.maxLength=500;field.value=owner.value;field.placeholder='快速回复';field.setAttribute('aria-label','回复'+item.title)
       field.dataset.deskEditing='reply';field.disabled=pending
       field.oninput=()=>{if(owner.value!==field.value){owner.value=field.value;owner.clientId=undefined}}
@@ -134,36 +217,43 @@
     }
     return row
   }
-  function quickView(d,friends){
-    const pending=(d.items||[]).filter(i=>i.status==='pending')
-    const group=el('section');group.append(head(pending.length?'等你处理 · '+pending.length:'',
-      button('通知中心'+(d.unread?' · '+d.unread:'')+' ›',()=>setPage('center'),'link')))
-    for(const item of pending.slice(0,4))group.append(record(item))
-    if(pending.length>4) group.append(button('查看全部待办',()=>{setPage('center');filter='pending';render()}))
+  function quickView(friends){
+    if(!friends.length)return
     const recent=el('section');recent.append(head('最近互动',button('全部好友 ›',()=>quick('contacts'),'link')))
-    if(!friends.length)recent.append(el('p','empty',latest?'还没有可互动的好友。':'正在读取好友…'))
-    else {
-      const list=el('div','peers')
-      for(const f of friends){
-        const b=button('',()=>{activeFriend=activeFriend===f.id?undefined:f.id;render()},'peer')
-        b.setAttribute('aria-pressed',String(f.id===activeFriend));b.title=f.name
-        const badge=el('span','avatar',emojiFor(f.name))
-        if(f.avatar){api.avatar(f.avatar).then(src=>{
-          if(src&&badge.isConnected){const img=el('img');img.alt='';img.src=src;badge.replaceChildren(img)}
-        }).catch(()=>{})}
-        b.append(badge,el('span','',f.name));list.append(b)
-      }
-      recent.append(list)
+    const list=el('div','peers')
+    for(const f of friends){
+      const b=button('',()=>{activeFriend=activeFriend===f.id?undefined:f.id;render()},'peer')
+      b.setAttribute('aria-pressed',String(f.id===activeFriend));b.title=f.name
+      b.append(friendAvatar(f),el('span','peer-name',f.name));list.append(b)
     }
+    recent.append(list)
     const friend=friends.find(f=>f.id===activeFriend)
     if(friend){
-      const ops=el('div','friend-actions');ops.append(el('strong','',friend.name))
+      const ops=el('div','friend-actions'),who=el('div','friend-selection')
+      who.append(friendAvatar(friend),el('strong','',friend.name));ops.append(who)
       for(const [op,label] of [['friend-chat','聊天'],['heart','发爱心'],['visit','送花'],['photo','合照'],['friend-game','游戏']]){
         ops.append(button(label,()=>quick(op,friend.conversation)))
       }
       recent.append(ops)
     }
-    main.append(group,recent)
+    main.append(recent)
+  }
+  function attentionView(d,conversations){
+    const keys=new Set(d.attention||[])
+    const rows=(d.items||[]).filter(item=>keys.has(item.key))
+    const list=el('section')
+    for(const chat of conversations){
+      const row=el('article','row unread'), icon=el('span','tile-icon','▤'), copy=el('div','copy')
+      icon.setAttribute('aria-hidden','true')
+      copy.append(el('strong','',chat.title||'未读会话'),el('span','','未读消息'))
+      row.append(icon,copy,button('查看',()=>quick('unread',chat.conversation),'link'))
+      list.append(row)
+    }
+    // Older server projections may not yet identify the individual conversation.
+    if(!conversations.length&&d.unreadChats)list.append(button('查看未读消息 · '+d.unreadChats,()=>quick('unread'),'link'))
+    for(const item of rows)list.append(record(item))
+    if(!rows.length&&!conversations.length&&!d.unreadChats)list.append(el('p','empty',latest?'没有新的提醒。':'正在读取提醒…'))
+    main.append(list)
   }
   function centerView(d){
     const filters=el('div','filters')
@@ -185,7 +275,7 @@
     }
   }
   function prefBlock(title,caption,checked,setting,target){
-    const row=el('label','row pref-check'),label=el('span','copy'),check=el('input')
+    const row=el('label','row pref-check'),label=el('span','copy'),check=el('input','pet-setting-switch')
     label.append(el('strong','',title))
     if(caption)label.append(el('span','',caption))
     check.type='checkbox';check.checked=checked;check.disabled=pending
@@ -208,7 +298,7 @@
     showTimes.setAttribute('aria-expanded',String(scheduleExpanded));interval.append(showTimes)
     const fields=el('div','schedule-fields');fields.hidden=!scheduleExpanded
     for(const [key,label] of [['start','开始'],['end','结束']]){
-      const input=el('input');input.type='time';input.value=schedule[key];input.disabled=pending;input.dataset.deskEditing='time'
+      const input=el('input','pet-field');input.type='time';input.value=schedule[key];input.disabled=pending;input.dataset.deskEditing='time'
       input.setAttribute('aria-label',label+'时间')
       input.oninput=()=>{scheduleDraft={...(scheduleDraft||schedule),[key]:input.value}}
       fields.append(input)
@@ -243,23 +333,59 @@
     main.append(section)
   }
   function render(){
-    const {data={},friends=[],targets=[]}=latest||{}
+    const {data={},friends:allFriends=[],targets=[],unreadConversations=[]}=latest||{}
+    const friends=allFriends.slice(0,5)
+    if(activeFriend&&!friends.some(friend=>friend.id===activeFriend))activeFriend=undefined
+    if(document.body)document.body.dataset.deskView=view
     nav.forEach(b=>{
-      b.hidden=!(view==='center' && (b.dataset.page==='quick'||b.dataset.page==='prefs') || view==='prefs' && b.dataset.page==='center')
+      b.hidden=!(view==='center'&&(b.dataset.page==='quick'||b.dataset.page==='prefs') || view==='prefs'&&b.dataset.page===prefsFrom)
     })
-    document.querySelector('#desk-page-title').textContent={quick:'快捷面板',center:'通知中心',prefs:'消息与通知'}[view]
-    document.querySelector('#desk-shortcuts').hidden=view!=='quick'
+    const back=nav.find(b=>b.dataset.page==='quick')
+    if(back){
+      const text=view==='center'&&centerFrom==='attention'?'返回桌面提醒':'返回快捷面板'
+      back.setAttribute('aria-label',text);back.title=text
+    }
+    document.querySelector('#desk-page-title').textContent={quick:'快捷面板',attention:'桌面提醒',center:'通知中心',prefs:'消息与通知'}[view]
+    shortcuts.hidden=view!=='quick'
+    contactsButton.hidden=view!=='quick'||!latest||friends.length>0
+    historyButton.hidden=view!=='quick'&&view!=='attention'
+    historyButton.textContent='通知中心'+(data.unread?' · '+data.unread:'')
+    historyButton.setAttribute('aria-label',data.unread?'通知中心，'+data.unread+' 条未读':'打开通知中心')
     counter.hidden=!data.unread;counter.textContent=data.unread??''
     main.replaceChildren()
-    if(view==='quick')quickView(data,friends)
+    main.hidden=view==='quick'&&!friends.length
+    if(view==='quick')quickView(friends)
+    if(view==='attention')attentionView(data,unreadConversations)
     if(view==='center')centerView(data)
     if(view==='prefs')prefs(data,targets)
+    scheduleFit()
   }
-  document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>setPage(b.dataset.page))
+  document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>setPage(b.dataset.page==='quick'&&view==='center'?centerFrom:b.dataset.page))
+  historyButton.onclick=()=>setPage('center')
+  contactsButton.onclick=()=>quick('contacts')
   document.querySelectorAll('[data-quick]').forEach(b=>b.onclick=()=>quick(b.dataset.quick))
-  document.querySelector('#desk-close').onclick=()=>api.command('dismiss-window')
-  document.querySelector('.desk-header').onmousedown=e=>{if(e.button===0&&!e.target.closest('button'))void api.command('drag-window')}
+  const dismiss=()=>api.command('dismiss-window')
+  document.querySelector('#desk-close').onclick=dismiss
+  document.addEventListener?.('keydown',event=>{
+    if(event.key!=='Escape'||event.isComposing||event.keyCode===229||event.repeat||event.defaultPrevented||pending)return
+    event.preventDefault?.()
+    if(view==='prefs'&&scheduleExpanded){
+      scheduleExpanded=false;scheduleDraft=undefined;render();main.querySelector?.('.schedule-note')?.focus?.()
+    }else if(view==='prefs')setPage(prefsFrom)
+    else if(view==='center'&&draft){
+      const key=draft.key;draft=undefined;render()
+      Array.from(main.querySelectorAll?.('[data-notice-key]')??[]).find(row=>row.dataset.noticeKey===key)
+        ?.querySelector?.('[data-desk-reply]')?.focus?.()
+    }else if(view==='center')setPage(centerFrom)
+    else void dismiss()
+  })
+  heading.onmousedown=e=>{if(e.button===0&&!e.target.closest('button'))void api.command('drag-window')}
   retry.onclick=()=>void read(true)
+  if(window.ResizeObserver){
+    const fitObserver=new window.ResizeObserver(scheduleFit)
+    for(const item of [heading,notes,main,shortcuts])fitObserver.observe(item)
+  }
+  render()
   let timer
   function tick(){clearTimeout(timer);timer=setTimeout(()=>{void read(false);tick()},5000)}
   void read(false).then(()=>api.subscribe(()=>void read(false))).then(()=>read(true),()=>read(true));tick()

@@ -24,6 +24,7 @@ input {
   color: var(--ink); font: inherit;
 }
 .actions { display: grid; grid-template-columns: 1fr 1.4fr; gap: 9px; margin-top: 4px; }
+#register .actions > button[type=submit] { grid-column: 2; }
 button { min-height: 36px; border: 1px solid var(--line); border-radius: 9px; padding: 5px 9px; background: #fffcf7; color: var(--ink); font: inherit; font-weight: 700; cursor: pointer; }
 button[type=submit] { background: var(--accent); border-color: #d57e29; }
 button:not(:disabled):hover { background: #ffefda; }

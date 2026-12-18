@@ -47,6 +47,7 @@ function showLogin({ username, notice } = {}) {
   login.elements.password.value = ''
   if (username) login.elements.username.value = username
   register.hidden = true
+  backLogin.hidden = true
   login.hidden = false
   heading.textContent = '登录桌宠'
   document.title = '登录 · 醒酒器桌宠'
@@ -69,9 +70,11 @@ function close() {
 document.getElementById('close').onclick = close
 document.getElementById('cancel').onclick = close
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing || event.repeat) return
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented) return
+  if(!register.hidden && backLogin.disabled)return
   event.preventDefault()
-  close()
+  if(!register.hidden)showLogin()
+  else close()
 })
 openRegister.onclick = () => {
   if (loginSubmit.disabled) return
@@ -79,6 +82,7 @@ openRegister.onclick = () => {
   register.elements.username.value = login.elements.username.value.trim()
   login.hidden = true
   register.hidden = false
+  backLogin.hidden = false
   heading.textContent = '注册账号'
   document.title = '注册 · 醒酒器桌宠'
   window.pet.setAccountMode?.('register')

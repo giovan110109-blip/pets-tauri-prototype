@@ -20,6 +20,7 @@
       </span>
       <span id="reminder-category">日常提醒</span>
       <time id="time"></time>
+      <button id="timer-close" type="button" data-pet-close aria-label="关闭定时提醒" title="关闭定时提醒" hidden></button>
     </header>
     <div class="copy">
       <h1 id="title" data-popup-drag></h1>
@@ -35,12 +36,11 @@
         <input id="timer-minutes" type="number" min="1" max="1440" placeholder="分钟" aria-label="自定义推迟分钟">
         <button id="timer-custom" type="button">确定</button>
       </div>
-      <div class="bubble-controls">
+      <div class="bubble-controls bubble-main-actions">
         <button id="decline" type="button" data-secondary hidden>拒绝</button>
         <button id="quick-reply" type="button" hidden>回复</button>
         <button id="open-chat" type="button" data-secondary hidden>看原消息</button>
-        <button id="snooze" type="button" aria-expanded="false" data-secondary hidden>推迟</button>
-        <button id="timer-skip" type="button" data-secondary hidden>今天跳过</button>
+        <button id="snooze" type="button" aria-expanded="false" aria-controls="timer-snooze-options" data-secondary hidden>推迟</button>
         <button id="timer-done" type="button" hidden>完成</button>
         <button id="dismiss-reminder" type="button">知道了</button>
         <button id="confirm-reminder" type="button" hidden>收到啦</button>

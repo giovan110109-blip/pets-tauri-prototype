@@ -7,7 +7,7 @@ class Item {
   addEventListener(k,v){this.handlers[k]=v} click(){if(!this.disabled)this.handlers.click?.({})}
   querySelectorAll(q){return this.inputs||[]} querySelector(){return new Item} focus(){this.focused=true}
 }
-async function fixture({rules:provided,limit=8,uuid=()=>'new-id'}={}){
+async function fixture({rules:provided,limit=8,uuid=()=>'new-id',actionCalls=[]}={}){
   const html=ui('personal-reminders.html'),el={},tabs=[],templates=[],saves=[],chips=[]
   for(const m of html.matchAll(/id="([^"]+)"/g))el[m[1]]=new Item
   el.editor.hidden=true;el.templates.hidden=true;el['rule-page'].hidden=true
@@ -17,19 +17,33 @@ async function fixture({rules:provided,limit=8,uuid=()=>'new-id'}={}){
   el.weekdays.inputs=Array.from({length:7},(_,i)=>Object.assign(new Item('input'),{value:String(i),checked:true,parentElement:{textContent:'周'+i}}))
   const rule=(id,enabled)=>({id,title:id,enabled,schedule:{kind:'fixed',days:[0,1,2,3,4,5,6],times:['09:00']}})
   const row=(hour,status)=>({at:new Date(2026,4,1,hour).getTime(),key:hour+'',title:status,status})
-  const data={ok:true,rules:provided??[rule('running',true),rule('paused',false)],limit,motions:['wave','water'],today:[row(15,'waiting'),row(9,'done'),row(10,'snoozed')]}
-  const pet={listPersonalReminders:async()=>data,savePersonalReminders:async(rules)=>{saves.push(rules);return {ok:true,rules}}}
+  const data={ok:true,rules:provided??[rule('running',true),rule('paused',false)],limit,motions:['wave','water'],today:[row(15,'waiting'),row(9,'done'),row(10,'snoozed'),row(11,'shown')]}
+  let closed=0
+  const pet={closePersonalReminders:()=>closed++,listPersonalReminders:async()=>data,reminderAction:async(op,key)=>{actionCalls.push([op,key]);return {ok:true}},savePersonalReminders:async(rules)=>{saves.push(rules);return {ok:true,rules}}}
   const events={},windowEvents={},intervals=new Set();let nextInterval=0
   const d={visibilityState:'visible',getElementById:k=>el[k],addEventListener:(event,fn)=>events[event]=fn,createElement:t=>new Item(t),querySelectorAll:q=>q==='[data-template]'?templates:q==='[name=snooze-default]'?chips:tabs}
-  vm.runInNewContext(ui('personal-reminders.js'),{document:d,window:{pet,addEventListener:(event,fn)=>windowEvents[event]=fn},petFeedback:{callout(){},toast(){}},crypto:{randomUUID:uuid},setInterval(){intervals.add(++nextInterval);return nextInterval},clearInterval:id=>intervals.delete(id),clearTimeout(){},setTimeout(){},Option:class{constructor(label,value){this.value=value}}})
+  vm.runInNewContext(ui('personal-reminders.js'),{document:d,location:{hash:''},window:{pet,addEventListener:(event,fn)=>windowEvents[event]=fn},petFeedback:{callout(){},toast(){},confirming:()=>false},crypto:{randomUUID:uuid},setInterval(){intervals.add(++nextInterval);return nextInterval},clearInterval:id=>intervals.delete(id),clearTimeout(){},setTimeout(){},Option:class{constructor(label,value){this.value=value}}})
   await new Promise(r=>setImmediate(r))
-  return {el,tabs,templates,saves,chips,d,events,windowEvents,intervals}
+  return {el,tabs,templates,saves,chips,d,events,windowEvents,intervals,closed:()=>closed}
 }
 test('today is chronological, with AM and PM headings, completion count and snoozed state',async()=>{
   const {el}=await fixture(),rows=el['agenda-list'].children
   assert.deepEqual(rows.filter(i=>i.className==='agenda-period').map(i=>i.children[0].textContent),['上午','下午'])
   assert.equal(rows[0].children[1].textContent,'1 项已完成');assert.equal(rows[2].dataset.state,'snoozed')
   assert.equal(rows[2].children.at(-1).children[0].textContent,'撤销推迟')
+})
+test('the Today list can still skip an already shown reminder, without completing it',async()=>{
+  const actionCalls=[]
+  const {el}=await fixture({actionCalls}),rows=el['agenda-list'].children
+  const shown=rows.find(r=>r.dataset.state==='shown')
+  const [skip,done]=shown.children.at(-1).children
+  assert.equal(skip.textContent,'今天跳过')
+  assert.equal(skip.attrs['aria-label'],'今天跳过 shown')
+  assert.equal(done.textContent,'完成')
+  skip.click();skip.click()
+  await new Promise(r=>setImmediate(r))
+  assert.deepEqual(actionCalls,[['skip','11']])
+  assert.equal(rows.find(r=>r.dataset.state==='waiting').children.at(-1).textContent,'今天跳过')
 })
 test('rules and paused are independent filters; templates create an editable, unsaved draft',async()=>{
   const {el,tabs,templates,saves}=await fixture()
@@ -109,4 +123,18 @@ test('twenty hide/show cycles keep only current reminder-window polling timers',
   }
   f.windowEvents.pagehide()
   assert.equal(f.intervals.size,0)
+})
+
+test('reminder editor back and Escape do not close or save the current draft',async()=>{
+  const f=await fixture()
+  f.el.add.click()
+  assert.equal(f.el['editor-back'].hidden,false)
+  const key=extra=>f.events.keydown({key:'Escape',preventDefault(){},...extra})
+  key({isComposing:true});key({keyCode:229});key({repeat:true})
+  assert.equal(f.el.editor.hidden,false)
+  f.el['editor-back'].click()
+  assert.equal(f.el.editor.hidden,true);assert.equal(f.closed(),0);assert.equal(f.saves.length,0)
+  f.el.add.click();key()
+  assert.equal(f.el.editor.hidden,true);assert.equal(f.closed(),0)
+  key();assert.equal(f.closed(),1)
 })

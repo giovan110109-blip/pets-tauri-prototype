@@ -34,6 +34,9 @@
   --pet-titlebar-height: 48px;
   --pet-titlebar-icon-size: 26px;
   --pet-titlebar-font-size: 15px;
+  --pet-section-type: 700 14px/1.35 var(--pet-font);
+  --pet-item-type: 600 13px/1.4 var(--pet-font);
+  --pet-detail-type: 400 12px/1.5 var(--pet-font);
   --pet-titlebar-close-size: 34px;
   scrollbar-color: var(--pet-control-line) transparent;
 }
@@ -41,6 +44,33 @@
 :where(*), wa-dialog::part(body), wa-textarea::part(textarea) { scrollbar-width: thin; }
 
 .pet-ui { color: var(--pet-text); font: 13px/1.5 var(--pet-font); }
+/* Section label + optional trailing datum/action; not for window chrome or individual records. */
+.pet-section-bar,.pet-section-heading:not(.pet-section-bar > *) {
+  min-inline-size:0; margin:0 0 var(--pet-space-2);
+  padding-block:var(--pet-section-heading-pad-before,5px) var(--pet-space-2);
+  border-block-end:1px solid var(--pet-control-line);
+}
+.pet-section-heading:not(.pet-section-bar > *) { --pet-section-heading-pad-before:5px; }
+.pet-section-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:4px 8px; }
+.pet-section-bar > .pet-section-heading { flex:1 1 96px; margin:0; }
+.pet-section-heading {
+  position:relative; min-inline-size:0; padding-inline-start:12px;
+  color:var(--pet-text); font:700 16px/1.35 var(--pet-font); overflow-wrap:anywhere;
+}
+.pet-section-heading::before {
+  content:""; position:absolute; inset-inline-start:0;
+  /* Align to the first text line, not the header box or any wrapped lines. */
+  inset-block-start:calc(var(--pet-section-heading-pad-before,0px) + 0.675em);
+  inset-block-start:calc(var(--pet-section-heading-pad-before,0px) + 0.5lh);
+  transform:translateY(-50%);
+  inline-size:3px; block-size:0.92em; border-radius:2px; background:var(--pet-accent);
+}
+.pet-section-bar > .pet-section-action {
+  margin-inline-start:auto; flex:0 1 auto; min-height:34px; padding-inline:4px;
+  background:transparent; border-color:transparent; color:var(--pet-accent); font:var(--pet-detail-type);
+  white-space:normal; text-align:end;
+}
+@media(forced-colors:active){.pet-section-heading::before{background:CanvasText;forced-color-adjust:none}}
 .pet-ui, .pet-ui *, .pet-ui *::before, .pet-ui *::after { box-sizing: border-box; }
 .pet-ui :focus-visible { outline: 2px solid var(--pet-focus); outline-offset: 2px; }
 .pet-ui [hidden] { display: none !important; }

@@ -37,11 +37,17 @@ const socialOpen = document.querySelector('#social-open')
 let socialVersion
 async function openSocialRecord(id,quick) {
   const entry = selected
-  if (!entry) return
+  if (!entry?.conversationId || (!isGroup(entry) && !entry.canSend && !id)) {
+    showStatus('请选择可以互动的好友或群聊。')
+    return
+  }
+  const social = window.petSocial
+  if (!social?.toggleDrawer) { showStatus('互动暂不可用，请稍后再试。'); return }
   const label = conversationName(entry)
   const games = friends?.gamesVersion === 1
   if (isGroup(entry)) {
-    if (games && !id) window.petSocial?.toggleDrawer({ id: entry.conversationId, name: label, group: true, games: { groupId: entry.conversationId, label } })
+    if (games && !id) social.toggleDrawer({ id: entry.conversationId, name: label, group: true, games: { groupId: entry.conversationId, label } })
+    else showStatus('这个群聊暂不支持互动。')
     return
   }
   const target = games && /^[a-f0-9]{24}$/i.test(entry.peer?.id ?? '') ? { peerId: entry.peer.id, label } : undefined
@@ -50,14 +56,14 @@ async function openSocialRecord(id,quick) {
   if (selected !== entry) return
   const version = cap?.ok ? cap.data?.version : undefined
   const footballEnabled = friends?.footballVersion === 1 && entry.canSend
-  if (version !== 1 && !target && !footballEnabled) return
+  if (version !== 1 && !target && !footballEnabled) { showStatus('暂时没有可用互动，请稍后再试。'); return }
   if (version === 1) socialVersion = version
   const photoVersion = cap?.data?.photoVersion
   if (quick && version === 1 && entry.canSend && (quick !== 'invite' || photoVersion)) {
-    window.petSocial?.open(entry.conversationId,label,photoVersion,'',target,true,quick)
+    social.open(entry.conversationId,label,photoVersion,'',target,true,quick)
   } else if(quick) showStatus('该好友暂不可使用此互动。')
-  else if (id) window.petSocial?.openRecord(entry.conversationId, id, label, photoVersion, target)
-  else window.petSocial?.toggleDrawer({ id: entry.conversationId, name: label, photoVersion, games: target, socialEnabled: version === 1, footballEnabled, onFootball: () => void beginFootball(entry) })
+  else if (id) social.openRecord(entry.conversationId, id, label, photoVersion, target)
+  else social.toggleDrawer({ id: entry.conversationId, name: label, photoVersion, games: target, socialEnabled: version === 1, footballEnabled, onFootball: () => void beginFootball(entry) })
 }
 function isFootball(message) {
   return message?.kind === 'text' && message.interaction === 'football'
@@ -457,19 +463,85 @@ function refreshQuotes() {
   }
   renderQuote()
 }
-async function recallMessage(message){
+const messageMenu=document.querySelector('#chat-message-menu')
+let menuState
+function messageActionState(message,enabled){
+  const quote=enabled && message?.kind==='text' && !message.recalledAt && !message.localDelivery &&
+    !message.interaction && !message.social && /^[a-f0-9]{24}$/.test(message.id)
+  return {quote,recall:quote && message.sender==='pet' && Math.abs(Date.now()-Date.parse(message.createdAt))<120_000}
+}
+function closeMessageMenu(restore=false){
+  if(!menuState)return false
+  const {anchor}=menuState
+  menuState=undefined
+  messageMenu.hidden=true
+  messageMenu.replaceChildren()
+  if(restore && anchor.isConnected)anchor.focus({preventScroll:true})
+  return true
+}
+function openMessageMenu(event,id,anchor,keyboard=false){
+  const message=messages.get(id)?.message
+  const allowed=messageActionState(message,friends?.chatDetailVersion===1)
+  if(!messageMenu||!allowed.quote||!anchor.isConnected)return
+  event.preventDefault()
+  closeMessageMenu()
+  menuState={id,anchor,scope:selection}
+  const add=(title,action,tone)=>{
+    const btn=button(title,()=>{
+      const active=menuState,current=messages.get(id)?.message
+      if(active?.id!==id||active.scope!==selection||!anchor.isConnected)return
+      const can=messageActionState(current,friends?.chatDetailVersion===1)
+      closeMessageMenu(true)
+      if(can[action]){
+        if(action==='quote'){chooseQuote(id);field.focus()}
+        else void recallMessage(current,anchor)
+      }
+    })
+    btn.className='pet-button'
+    if(tone)btn.dataset.tone=tone
+    btn.setAttribute('role','menuitem')
+    messageMenu.append(btn)
+  }
+  add('引用','quote')
+  if(allowed.recall&&window.pet.recallChatMessage)add('撤回','recall','danger')
+  const bound=anchor.getBoundingClientRect()
+  const place=(value,size,limit)=>Math.max(6,Math.min(value,limit-size-6))
+  messageMenu.hidden=false
+  const x=keyboard?bound.left:event.clientX,y=keyboard?bound.bottom:event.clientY
+  messageMenu.style.left=place(x,messageMenu.offsetWidth,document.documentElement.clientWidth)+'px'
+  messageMenu.style.top=place(y,messageMenu.offsetHeight,document.documentElement.clientHeight)+'px'
+  messageMenu.firstElementChild?.focus({preventScroll:true})
+}
+messageMenu?.addEventListener('keydown',event=>{
+  if(event.key==='Tab'){closeMessageMenu(true);return}
+  if(!['ArrowDown','ArrowUp','Home','End'].includes(event.key))return
+  const rows=[...messageMenu.querySelectorAll('[role=menuitem]')]
+  if(!rows.length)return
+  event.preventDefault()
+  const current=rows.indexOf(document.activeElement)
+  const next=event.key==='Home'?0:event.key==='End'?rows.length-1:(current+(event.key==='ArrowDown'?1:-1)+rows.length)%rows.length
+  rows[next]?.focus()
+})
+document.addEventListener('pointerdown',event=>{if(menuState&&!messageMenu.contains(event.target))closeMessageMenu()},true)
+conversation.addEventListener('scroll',()=>closeMessageMenu(),{passive:true})
+window.addEventListener('resize',()=>closeMessageMenu())
+async function recallMessage(message,trigger){
   if(!window.pet.recallChatMessage||recallsInFlight.has(message.id)||message.recalledAt)return
   const scope=selection,id=message.id
   recallsInFlight.add(id)
   try{
-    const accepted=await petFeedback.confirm({title:'撤回这条消息？',message:'双方会看到撤回提示。',confirmLabel:'撤回',destructive:true})
-    if(!accepted||scope!==selection)return
+    const accepted=await petFeedback.confirm({title:'撤回这条消息？',message:'双方会看到撤回提示。',confirmLabel:'撤回',destructive:true,trigger})
+    if(!accepted||scope!==selection||!trigger.isConnected||!messageActionState(messages.get(id)?.message,friends?.chatDetailVersion===1).recall)return
+    trigger.disabled=true
     const res=await window.pet.recallChatMessage(id,selected?.conversationId)
     if(scope!==selection)return
     if(res.ok)addMessages([res.data])
     else showStatus(res.message||'当前不能撤回这条消息。')
   }catch{if(scope===selection)showStatus('暂时无法撤回，请重试。')}
-  finally{recallsInFlight.delete(id)}
+  finally{
+    recallsInFlight.delete(id)
+    if(trigger.isConnected)trigger.disabled=false
+  }
 }
 function addMessages(items, position, animateReactions = false) {
   rememberPreviews(items.filter((item) => !item.localDelivery))
@@ -494,7 +566,7 @@ function addMessages(items, position, animateReactions = false) {
       if(message.recalledAt&&!existing.message.recalledAt){
         existing.message=message
         existing.content.textContent='消息已撤回';existing.content.classList.add('is-recalled')
-        existing.quote?.remove();existing.quote=undefined;existing.tools?.remove();existing.tools=undefined
+        existing.quote?.remove();existing.quote=undefined;existing.bubble.removeAttribute('tabindex');existing.bubble.removeAttribute('aria-haspopup');if(menuState?.id===message.id)closeMessageMenu()
       }
       if(existing.message.recalledAt)continue
       upgradeKnockCard(existing, message, group)
@@ -597,19 +669,19 @@ function addMessages(items, position, animateReactions = false) {
     }
     const gameAction = gameReminderAction(message)
     if(message.recalledAt){content.textContent='消息已撤回';content.classList.add('is-recalled')}
-    let quote,tools
+    let quote
     if(message.replyTo&&!message.recalledAt){
       quote=button('引用消息 ›',()=>jumpMessage(message.replyTo,true))
       quote.className='chat-quote-card';bubble.insertBefore(quote,content)
     }
-    if(friends?.chatDetailVersion===1 && message.kind==='text' && !message.recalledAt && !message.localDelivery &&
-       !message.interaction && !message.social && /^[a-f0-9]{24}$/.test(message.id)){
-      tools=document.createElement('div');tools.className='chat-message-tools'
-      tools.append(button('引用',()=>{chooseQuote(message.id);field.focus()}))
-      if(message.sender==='pet'&&Math.abs(Date.now()-Date.parse(message.createdAt))<120_000){
-        tools.append(button('撤回',()=>void recallMessage(message)))
-      }
-      bubble.append(tools)
+    if(messageActionState(message,friends?.chatDetailVersion===1).quote){
+      bubble.tabIndex=0
+      bubble.setAttribute('aria-haspopup','menu')
+      bubble.addEventListener('contextmenu',event=>openMessageMenu(event,message.id,bubble))
+      bubble.addEventListener('keydown',event=>{
+        if(event.target!==bubble||event.isComposing)return
+        if(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10'))openMessageMenu(event,message.id,bubble,true)
+      })
     }
     const receipt = message.localDelivery || (message.kind === 'reminder' && !group && !message.gameNotice && !gameAction) ? document.createElement('div') : undefined
     if (receipt) {
@@ -653,7 +725,7 @@ function addMessages(items, position, animateReactions = false) {
       }
       bubble.append(footballStatus, footballButton)
     }
-    const entry = { message, row, avatar, bubble, receipt, content, quote, tools, gameAction, gameButton, footballButton, footballStatus }
+    const entry = { message, row, avatar, bubble, receipt, content, quote, gameAction, gameButton, footballButton, footballStatus }
     renderGameReminder(entry)
     messages.set(message.id, entry)
     renderConfirmation(entry)
@@ -1036,9 +1108,23 @@ async function openContactProfile(userId, conversationId, existing = false) {
         window.petSocial?.open(friend.conversationId,peerName(friend.peer),cap.data.photoVersion,'',
           {peerId:userId,label:peerName(friend.peer)},true,which)
       })
-      shortcuts.append(button('游戏',()=>void withFriend(f=>window.pet.openGames?.({peerId:userId,label:peerName(f.peer)}))),
-        button('送花',()=>void openPhoto('visit')),button('合照',()=>void openPhoto('invite')),
-        button('提醒',()=>void withFriend(f=>{openConversation(f);toggleReminders(true)})))
+      const shortcut = (label, path, callback) => {
+        const control = button(label, callback)
+        const icon = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+        icon.setAttribute('viewBox', '0 0 24 24')
+        icon.setAttribute('aria-hidden', 'true')
+        const line = document.createElementNS(icon.namespaceURI, 'path')
+        line.setAttribute('d', path)
+        icon.append(line)
+        const mark = document.createElement('span')
+        mark.className = 'friend-shortcut-icon'
+        mark.append(icon)
+        control.prepend(mark)
+        return control
+      }
+      shortcuts.append(shortcut('游戏','M6 7h12l3 8-2 3-4-3H9l-4 3-2-3zM8 9v4M6 11h4m6 0h.1m2 1h.1',()=>void withFriend(f=>window.pet.openGames?.({peerId:userId,label:peerName(f.peer)}))),
+        shortcut('送花','M12 21v-8m0 5c2-3 5-3 6-3m-6 3c-2-3-5-3-6-3M12 5c-2-4-6-1-4 2-4 1-2 5 1 4 0 4 5 4 6 0 3 1 5-3 1-4 2-3-2-6-4-2z',()=>void openPhoto('visit')),shortcut('合照','M4 7h4l2-3h4l2 3h4v13H4zM15 13a3 3 0 1 1-6 0 3 3 0 0 1 6 0z',()=>void openPhoto('invite')),
+        shortcut('提醒','M7 9a5 5 0 0 1 10 0v4l2 3H5l2-3zM10 19a2 2 0 0 0 4 0',()=>void withFriend(f=>{openConversation(f);toggleReminders(true)})))
       const common=document.createElement('section');common.className='friend-common'
       const heading=document.createElement('h3');heading.textContent='共同回忆';common.append(heading,
         button('合照相册',()=>void openPhoto('album')),
@@ -1101,8 +1187,14 @@ async function openContactProfile(userId, conversationId, existing = false) {
 
 document.querySelector('#contact-profile-close').addEventListener('click', () => profileDialog.close())
 profileDialog.addEventListener('close', () => {
+  // The old dialog's close event may arrive after another profile was opened.
+  if (profileDialog.open) return
   profileGeneration++
   document.querySelector('#contact-profile-info').replaceChildren()
+  document.querySelector('#contact-profile-actions').replaceChildren()
+  const status = document.querySelector('#contact-profile-status')
+  status.textContent = ''
+  status.hidden = true
   scheduleMarkRead()
 })
 
@@ -1301,6 +1393,7 @@ function switchConversation(entry, force = false) {
     if(!mode && pendingAnchor?.key===workspaceKey() && !loading && !restoreAnchor()) void loadHistory()
     return
   }
+  if (profileDialog.open) profileDialog.close()
   clearTimeout(heartGlowTimer)
   heart.classList.remove('heart-sent')
   if(selected) textByConversation.set(selected.conversationId, field.value ?? '')
@@ -1317,6 +1410,7 @@ function switchConversation(entry, force = false) {
   roleReminderCatalog = undefined
   roleReminderLoading = false
   if (quickDialog.open) quickDialog.close()
+  closeMessageMenu()
   selection++
   participants = undefined
   timeline.replaceChildren()
@@ -1464,8 +1558,8 @@ function renderContacts() {
     actions.id = 'friend-actions-' + found
     if (entry.blockedByMe) actions.append(button('解除拉黑', () => void changeFriend(entry, 'unblock')))
     else {
-      if (entry.status === 'active') actions.append(button('解除好友', () => void changeFriend(entry, 'remove')))
-      actions.append(button('拉黑', () => void changeFriend(entry, 'block')))
+      if (entry.status === 'active') actions.append(button('解除好友', event => void changeFriend(entry, 'remove', event.currentTarget)))
+      actions.append(button('拉黑', event => void changeFriend(entry, 'block', event.currentTarget)))
     }
     const menu = button('⋯', () => {
       actions.hidden = !actions.hidden
@@ -1614,6 +1708,7 @@ async function refreshFriends(fresh = false) {
 }
 
 async function setMode(next) {
+  closeMessageMenu()
   firstUnreadOnOpen=false
   restoreConversation = undefined
   restoreSocial=undefined
@@ -1654,7 +1749,7 @@ async function contactAction(run, message) {
   }
 }
 
-async function changeFriend(entry, action) {
+async function changeFriend(entry, action, trigger) {
   if (contactBusy) return
   const verb = { remove: '解除好友', block: '拉黑', unblock: '解除拉黑' }[action]
   const scope = contactGeneration
@@ -1662,7 +1757,7 @@ async function changeFriend(entry, action) {
     const accepted = await petFeedback.confirm({
       title: verb, message: verb + '「' + peerName(entry.peer) + '」？',
       detail: action === 'block' ? '拉黑后，对方无法继续给你发送消息。' : '解除后将无法继续私聊，历史消息仍可查看。',
-      confirmLabel: verb, destructive: true,
+      confirmLabel: verb, destructive: true, trigger,
     })
     if (!accepted || scope !== contactGeneration) return
   }
@@ -2004,9 +2099,11 @@ function eligibleGroupFriends(target) {
     entry.peer?.id && !memberIds.has(entry.peer.id) && !pending.has(entry.peer.id))
 }
 
-function openGroupDialog(target) {
+let groupTrigger
+function openGroupDialog(target, trigger) {
   if ((mode && mode !== 'groups') || groupDialog.open || !Array.isArray(friends?.groups)) return
   groupTarget = target
+  groupTrigger = trigger
   groupNote()
   groupName.value = ''
   groupName.required = !target
@@ -2036,6 +2133,7 @@ function openGroupDialog(target) {
     if (!contacts.length) groupChoices.textContent = target ? '没有可以邀请的好友。' : '请先添加好友。'
     for (const entry of contacts) {
       const label = document.createElement('label')
+      label.className = 'group-choice'
       const checkbox = document.createElement('input')
       checkbox.type = 'checkbox'
       checkbox.value = entry.peer.id
@@ -2054,9 +2152,11 @@ function openGroupDialog(target) {
   enableGroupSubmit()
   groupDialog.showModal()
   if (!target) groupName.focus()
+  else document.querySelector('#group-cancel').focus()
 }
 
 function enableGroupSubmit() {
+  document.querySelector('#group-cancel').disabled = document.querySelector('#group-close').disabled = groupBusy
   groupSubmit.disabled = groupBusy || (!groupTarget && !groupName.value.trim()) ||
     !groupChoices.querySelector('input:checked')
 }
@@ -2079,7 +2179,8 @@ groupForm.addEventListener('submit', async (event) => {
     return
   }
   groupBusy = true
-  groupSubmit.disabled = groupLeave.disabled = true
+  groupLeave.disabled = true
+  enableGroupSubmit()
   groupNote()
   try {
     const result = target
@@ -2120,7 +2221,8 @@ groupLeave.addEventListener('click', async () => {
   })
   if (!accepted || !groupDialog.open || groupTarget?.conversationId !== id || groupBusy) return
   groupBusy = true
-  groupLeave.disabled = groupSubmit.disabled = true
+  groupLeave.disabled = true
+  enableGroupSubmit()
   try {
     const result = await window.pet.leaveChatGroup(id)
     if (!result.ok) { groupNote(result.message || '退出失败，请稍后重试。'); return }
@@ -2144,12 +2246,16 @@ groupLeave.addEventListener('click', async () => {
     enableGroupSubmit()
   }
 })
-groupCreate.addEventListener('click', () => openGroupDialog())
-groupManage.addEventListener('click', () => { if (isGroup(selected)) openGroupDialog(selected) })
+groupCreate.addEventListener('click', event => openGroupDialog(undefined,event.currentTarget))
+groupManage.addEventListener('click', event => { if (isGroup(selected)) openGroupDialog(selected,event.currentTarget) })
 groupName.addEventListener('input', enableGroupSubmit)
-document.querySelector('#group-close').addEventListener('click', () => { if (!groupBusy) groupDialog.close() })
+for(const id of ['#group-close','#group-cancel'])document.querySelector(id).addEventListener('click', () => { if (!groupBusy) groupDialog.close() })
 groupDialog.addEventListener('cancel', (event) => { if (groupBusy) event.preventDefault() })
-groupDialog.addEventListener('close', scheduleMarkRead)
+groupDialog.addEventListener('close', () => {
+  if (groupTrigger?.isConnected && !groupTrigger.hidden) groupTrigger.focus({preventScroll:true})
+  groupTrigger=undefined
+  scheduleMarkRead()
+})
 
 async function loadQuickReminders() {
   if (!window.pet.chatQuickReminders) return
@@ -2332,6 +2438,12 @@ document.querySelector('#chat-find-message')?.addEventListener('click',()=>{
 })
 document.querySelector('#close-message-search')?.addEventListener('click',()=>findMessage?.close())
 findMessage?.addEventListener('close',()=>{searchRevision++;scheduleMarkRead()})
+for(const panel of [findMessage,groupDialog,quickDialog,profileDialog]){
+  panel?.addEventListener('keydown',event=>{
+    if(event.key==='Escape'&&(event.isComposing||event.keyCode===229||event.repeat))event.preventDefault()
+  })
+}
+
 document.querySelector('#message-search-form')?.addEventListener('submit',async event=>{
   event.preventDefault()
   const query=document.querySelector('#message-search-input').value.trim()
@@ -2418,9 +2530,12 @@ field.addEventListener('keydown', (event) => {
   form.requestSubmit()
 })
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || findMessage?.open || petFeedback.confirming() || quickDialog.open || groupDialog.open || profileDialog.open || document.querySelector('.pet-social-dialog[open]')) return
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode===229 || event.repeat || composingMessage || event.defaultPrevented || findMessage?.open || petFeedback.confirming() || quickDialog.open || groupDialog.open || profileDialog.open || document.querySelector('.pet-social-dialog[open]')) return
+  const keepPlaying = document.querySelector('.pet-gomoku-keep-playing')
+  if (keepPlaying && !keepPlaying.disabled) { event.preventDefault(); keepPlaying.click(); return }
   if (mentions?.isOpen()) { mentions.close(); event.preventDefault(); return }
   if (window.petSocial?.closeDrawer(true)) { event.preventDefault(); return }
+  event.preventDefault()
   if (!quickReminders.hidden) { toggleReminders(false); reminderToggle.focus() }
   else if (mode === 'heart') void setMode(undefined)
   else if (mode && mode !== 'directory') void setMode('directory')
@@ -2438,7 +2553,8 @@ knock.addEventListener('click', () => void sendCurrent({ kind: 'knock' }))
 socialOpen?.addEventListener('click', () => {
   if (window.petSocial?.closeDrawer()) return
   toggleReminders(false)
-  void openSocialRecord()
+  showStatus()
+  void openSocialRecord().catch(() => showStatus('互动暂不可用，请稍后再试。'))
 })
 if (window.pet.socialCapabilities) void window.pet.socialCapabilities().then((cap) => {
   if (!cap?.ok) return

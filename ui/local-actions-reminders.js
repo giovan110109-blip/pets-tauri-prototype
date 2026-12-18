@@ -411,7 +411,7 @@ function createActionReminders({ $, api, ctx, busy, message, builtIns, renderAct
         ? '隐藏「' + item.name + '」后，别人不能再下载或用它提醒你。本机动作不会删除。'
         : '公开「' + item.name + '」后，所有用户都能在公开动作库看到它。' +
           (linked ? '此前的好友提醒设置保持不变。' : '不会自动允许好友提醒。'),
-      confirmLabel: '确认' + label, dialog: publishDialog,
+      confirmLabel: label, destructive: hide, dialog: publishDialog, trigger: roleActionsUI.assembly_publish,
     })
     if (!accepted || ctx.locked || ctx.role?.id !== target || ctx.selectedExtra !== item) return
     busy(true)

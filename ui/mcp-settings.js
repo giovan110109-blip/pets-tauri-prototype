@@ -93,5 +93,6 @@ copy.addEventListener('click',async () => {
 })
 $('close').addEventListener('click', () => api.close())
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape') { event.preventDefault(); api.close() }
+  if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented || globalThis.petFeedback?.confirming?.()) return
+  event.preventDefault();api.close()
 })

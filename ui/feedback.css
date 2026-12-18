@@ -1,29 +1,41 @@
-button[data-pet-close] {
+/* Standard navigation hit areas. Labels/title belong to each page's actual destination. */
+button:is([data-pet-close],[data-pet-back]) {
   all: unset;
   box-sizing: border-box;
   display: inline-grid;
   place-items: center;
   flex: 0 0 auto;
-  width: var(--pet-close-size, 34px);
-  height: var(--pet-close-size, 34px);
-  border-radius: 9px;
+  width: var(--pet-titlebar-close-size, 34px);
+  height: var(--pet-titlebar-close-size, 34px);
+  min-width: var(--pet-titlebar-close-size, 34px);
+  min-height: var(--pet-titlebar-close-size, 34px);
+  border-radius: var(--pet-radius-control, 9px);
   color: var(--pet-muted, #76665d);
   cursor: pointer;
   -webkit-app-region: no-drag;
   app-region: no-drag;
 }
-button[data-pet-close][hidden] { display: none; }
+button:is([data-pet-close],[data-pet-back])[hidden] { display: none; }
+button:is([data-pet-close],[data-pet-back])::before { content:''; box-sizing:border-box; pointer-events:none; }
 button[data-pet-close]::before {
-  content: '';
   width: 14px;
   height: 14px;
   background: linear-gradient(45deg, transparent 46%, currentColor 46% 54%, transparent 54%),
     linear-gradient(-45deg, transparent 46%, currentColor 46% 54%, transparent 54%);
   forced-color-adjust: none;
 }
-button[data-pet-close]:hover { color: var(--pet-text, #352923); background: var(--pet-canvas, #f8f2eb); }
-button[data-pet-close]:focus-visible { outline: 2px solid var(--pet-focus, #a84029); outline-offset: 1px; }
-button[data-pet-close]:disabled { opacity: .48; cursor: default; }
+button[data-pet-back]::before {
+  width: 8px; height: 8px; border: solid currentColor; border-width: 0 0 1.7px 1.7px;
+  transform: translateX(2px) rotate(45deg);
+}
+button[data-pet-back][data-pet-nav-label] {
+  grid-auto-flow: column; gap: 6px; width: auto; padding-inline: 8px;
+  font: 650 12px/1.3 var(--pet-font, system-ui);
+}
+button[data-pet-back][data-pet-nav-label]::before { transform: rotate(45deg); }
+button:is([data-pet-close],[data-pet-back]):hover:not(:disabled) { color: var(--pet-text, #352923); background: var(--pet-canvas, #f8f2eb); }
+button:is([data-pet-close],[data-pet-back]):focus-visible { outline: 2px solid var(--pet-focus, #a84029); outline-offset: -1px; }
+button:is([data-pet-close],[data-pet-back]):disabled { opacity: .48; cursor: default; }
 
 .pet-confirmation {
   --width: min(360px, calc(100vw - 24px));
@@ -45,20 +57,17 @@ button[data-pet-close]:disabled { opacity: .48; cursor: default; }
 .pet-confirmation::part(body) { overflow-wrap: anywhere; }
 .pet-confirmation [data-detail] { margin: 8px 0 0; color: var(--pet-muted, #76665d); }
 .pet-confirmation-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.pet-confirmation-actions button {
-  box-sizing: border-box;
-  min-height: 34px;
-  padding: 4px 12px;
-  border: 1px solid var(--pet-control-line, #b99f90);
-  border-radius: 9px;
-  background: var(--pet-field, #fffefd);
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
+.pet-confirmation::part(close-button) { display: none; }
+.pet-confirmation-actions .pet-button, .pet-decision-actions .pet-button { min-height: var(--pet-control-height, 34px); }
+.pet-confirmation-actions .pet-button[data-tone="danger"], .pet-decision-actions .pet-button[data-tone="danger"] {
+  color: var(--pet-on-accent, #fff); background: var(--pet-danger, #a52f31);
 }
-.pet-confirmation-actions button[hidden] { display: none; }
-.pet-confirmation-actions button[data-accept] { border-color: transparent; background: var(--pet-accent, #a84029); color: white; }
-.pet-confirmation-actions button[data-danger] { background: var(--pet-danger, #a52f31); }
+.pet-confirmation-actions .pet-button[data-tone="danger"]:hover:not(:disabled),
+.pet-decision-actions .pet-button[data-tone="danger"]:hover:not(:disabled) { background: var(--pet-danger-hover, #892629); }
+.pet-confirmation-actions .pet-button:focus-visible, .pet-decision-actions .pet-button:focus-visible {
+  outline: 2px solid var(--pet-focus, #a84029); outline-offset: 2px;
+}
+.pet-confirmation-actions .pet-button[hidden], .pet-decision-actions .pet-button[hidden] { display: none; }
 
 .pet-toast { --width: min(330px, calc(100vw - 16px)); width: var(--width); box-sizing: border-box; }
 .pet-toast::part(stack) { pointer-events: none; }
