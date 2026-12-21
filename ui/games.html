@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="pet-select.css">
   <link rel="stylesheet" href="game-gomoku.css">
   <link rel="stylesheet" href="game-draw.css">
+  <link rel="stylesheet" href="settings-controls.css">
   <link rel="stylesheet" href="games.css"><link rel="stylesheet" href="feedback.css">
   <link rel="stylesheet" href="../build/chat-controls.css">
   <script src="../build/chat-controls.js" defer></script>
@@ -18,22 +19,22 @@
 <body class="pet-ui">
   <header class="pet-titlebar game-titlebar" data-window-titlebar>
     <img class="pet-titlebar-icon" src="../assets/icon.png" alt="">
-    <h1 class="pet-window-title">小游戏</h1>
-    <div class="game-title-actions">
-      <button type="button" data-pet-back data-pet-nav-label id="home" aria-label="返回游戏大厅" title="返回游戏大厅" hidden>全部游戏</button>
-      <label title="此账号持续静默游戏气泡，手动关闭后恢复。保留待办和聊天"><input type="checkbox" id="mute">游戏免打扰</label>
-    </div>
+    <button type="button" data-pet-back id="home" aria-label="返回游戏大厅" title="返回游戏大厅" hidden></button>
+    <h1 class="pet-window-title" id="pageTitle">小游戏</h1>
+    <details id="more">
+      <summary aria-label="更多游戏选项" title="更多游戏选项">•••</summary>
+      <div class="game-menu">
+        <button type="button" id="showRecords">战绩</button>
+        <button type="button" id="showScores">群排行</button>
+        <label title="仅静默游戏气泡，保留待办和聊天">游戏免打扰<input type="checkbox" class="pet-setting-switch" id="mute"></label>
+      </div>
+    </details>
   </header>
   <main>
     <section id="lobby">
-      <nav class="game-tabs" data-pet-tabs aria-label="游戏栏目">
-        <button type="button" data-tab="ongoing" aria-pressed="true">进行中</button>
-        <button type="button" data-tab="play" aria-pressed="false">全部游戏</button>
-        <button type="button" data-tab="records" aria-pressed="false">战绩</button>
-        <button type="button" data-tab="scores" aria-pressed="false">排行榜</button>
-      </nav>
+      <div id="games" aria-label="选择游戏"></div>
       <div id="pending"></div><div id="records" hidden></div><div id="scores" hidden></div>
-      <section id="available" hidden><h2 class="pet-section-heading">一起玩</h2>
+      <section id="available" hidden>
       <input type="search" class="pet-field" id="search" placeholder="搜索好友或群聊" aria-label="搜索好友或群聊">
       <div id="players"></div></section>
     </section>

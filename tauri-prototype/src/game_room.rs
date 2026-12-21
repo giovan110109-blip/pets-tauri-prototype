@@ -28,6 +28,12 @@ impl View {
     }
 }
 
+fn player_avatar(directory: &Value, id: &str) -> Option<String> {
+    let row = directory["friendships"].as_array()?.iter()
+        .find(|row| row["canSend"] == true && row["peer"]["id"] == id)?;
+    row["peer"]["avatar"].as_str().map(str::to_owned)
+}
+
 pub fn targets(directory: &Value) -> Vec<Value> {
     let mut list = Vec::new();
     for row in directory["friendships"].as_array().into_iter().flatten() {
@@ -128,6 +134,26 @@ pub async fn game_room(
         return Err("请从小游戏窗口操作".into());
     }
     match action.as_str() {
+        "avatar" => {
+            let Some(id) = target.as_ref().and_then(Value::as_str).filter(|id| asset_id(id)) else {
+                return Ok(Value::Null);
+            };
+            let url = app.state::<Snapshot>().cached_directory(&token)
+                .and_then(|data| player_avatar(&data, id))
+                .and_then(|url| accounts.avatar_url(&url));
+            let Some(url) = url else { return Ok(Value::Null) };
+            let cache = app.state::<crate::chat::cache::Cache>();
+            if let Some(image) = cache.avatar(&owner, &url) {
+                let current = accounts.role_token(&owner).as_ref() == Some(&token);
+                return Ok(json!(current.then_some(image)));
+            }
+            let Some(bytes) = accounts.avatar_bytes(&url).await else { return Ok(Value::Null) };
+            if accounts.role_token(&owner).as_ref() != Some(&token) {
+                return Ok(Value::Null);
+            }
+            cache.remember_avatar(&owner, &url, &bytes);
+            return Ok(json!(crate::chat::cache::avatar_src(&bytes)));
+        }
         "route" => {
             let data = app
                 .state::<Snapshot>()
@@ -164,6 +190,17 @@ pub async fn game_room(
 #[cfg(test)]
 mod view_tests {
     use super::*;
+    #[test]
+    fn player_avatars_are_limited_to_playable_friends() {
+        let directory = json!({"friendships":[
+            {"canSend":true,"peer":{"id":"a","avatar":"one"}},
+            {"canSend":false,"peer":{"id":"b","avatar":"two"}}
+        ]});
+        assert_eq!(player_avatar(&directory, "a").as_deref(), Some("one"));
+        assert_eq!(player_avatar(&directory, "b"), None);
+        assert_eq!(player_avatar(&directory, "unknown"), None);
+    }
+
     #[test]
     fn deep_link_is_not_reported_until_loaded_and_stale_views_cannot_restore_it() {
         let mut room=View::default();

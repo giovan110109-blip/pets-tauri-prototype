@@ -31,6 +31,9 @@
     return b
   }
   const icons = {
+    group:'M15 21v-2a6 6 0 0 0-12 0v2zM13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0m3-3a4 4 0 0 1 0 7m1 3q5 1 5 7h-4',
+    replay:'M3 4v6h6M3 10a9 9 0 1 1 2 9',
+    full:'M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5',
     book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
     stats:'M3 20h18M6 16V9m6 7V4m6 12v-5',
     shuffle:'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3',
@@ -219,9 +222,9 @@
       replayId = 0
     }
     const titlebar = standalone && document.querySelector('.game-titlebar')
-    let studioHeader
+    let windowHeader
     function cleanup() {
-      studioHeader?.remove()
+      windowHeader?.remove()
       disposed = true
       decision?.abort()
       clearInterval(inviteTimer)
@@ -269,7 +272,7 @@
       }
     }
     function base(title, hint) {
-      studioHeader?.remove()
+      windowHeader?.remove()
       haltReplay()
       const header = $('div', 'pet-draw-heading')
       const back = button('', () => { cleanup(); close?.() })
@@ -445,7 +448,7 @@
         if (!pending) { writing=false; render(); void sync(true) }
       }),'gallery'))
       if (titlebar) {
-        studioHeader = header
+        windowHeader = header
         titlebar.append(header)
       }
       const panel = $('section','pet-draw-topics')
@@ -694,12 +697,27 @@
         if(!round.competition||round.competition.phase==='finished')body.append(button('再发一张画',loadingTerms,'primary'))
         return
       }
-      const { header, body } = base(ended ? '答案揭晓' : mine ? (scope.groupId ? '等大家来猜' : '等' + label + '来猜') : (standalone ? label + ' · 猜画' : '收到一张画'),
-        mine && ended ? '' : ended ? '' : mine ? '只有你看得到题目。' : '可以边看重播边猜。')
+      const groupGuess = titlebar && scope.groupId && !ended && !mine
+      const { header, body } = base(groupGuess ? '你画我猜' : ended ? '答案揭晓' : mine ? (scope.groupId ? '等大家来猜' : '等' + label + '来猜') : (standalone ? label + ' · 猜画' : '收到一张画'),
+        groupGuess || ended ? '' : mine ? '只有你看得到题目。' : '可以边看重播边猜。')
       header.append(button('刷新', () => load()))
+      if (groupGuess) {
+        header.classList.add('pet-draw-guess-heading')
+        const back = header.querySelector('[data-draw-back]')
+        back.dataset.petNavLabel = ''
+        back.textContent = '返回'
+        header.prepend(header.querySelector('h3'))
+        windowHeader = header
+        titlebar.append(header)
+        body.classList.add('pet-draw-group-guess')
+      }
       if (directMulti) directActions(body)
       const status = $('div', 'pet-draw-row pet-draw-between')
-      if ((mine || ended) && round.term) status.append($('strong', 'pet-draw-term', (ended ? '答案：' : '题目：') + round.term))
+      if (groupGuess) {
+        const title = $('strong','pet-draw-term',label + ' · 猜画')
+        title.title = title.textContent
+        status.append(decorate(title,'group'))
+      } else if ((mine || ended) && round.term) status.append($('strong', 'pet-draw-term', (ended ? '答案：' : '题目：') + round.term))
       else status.append($('strong', 'pet-draw-term', '你画我猜'))
       if (scope.groupId && Number.isInteger(round.eligibleCount)) {
         status.append($('span', 'pet-draw-badge', (round.correctCount || 0) + ' / ' + round.eligibleCount + ' 猜中'))
@@ -746,7 +764,9 @@
         }
         replayId = window.requestAnimationFrame(frame)
       }
-      controls.append(button('↻ 重播', replay, 'soft'), progress, button('看全图', full))
+      if (groupGuess) {
+        controls.append(decorate(button('重播', replay, 'primary'),'replay'), progress, decorate(button('看全图', full),'full'))
+      } else controls.append(button('↻ 重播', replay, 'soft'), progress, button('看全图', full))
       body.append(controls)
       if (autoplay && !mine && !ended && !window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) replay()
       if (ended && scope.groupId && round.standings?.length) {
@@ -770,13 +790,15 @@
       if (Array.isArray(history) && history.length) {
         const log = $('section', 'pet-draw-history')
         log.append($('strong', 'pet-draw-term', ended ? '作答记录' : '我的作答'))
+        if (groupGuess) log.append($('span','pet-draw-muted',history.length + ' / ' + (round.maxAttempts || 3) + ' 次'))
         const list = $('ol', 'pet-draw-guesses')
         list.setAttribute('aria-label', ended ? '作答记录' : '我的作答')
         history.forEach((g, index) => {
           const name = !ended || String(g.userId) === String(owner || target?.userId)
             ? '我' : g.nickname || (scope.groupId ? '群友' : label)
           const li = $('li')
-          li.append($('span', '', (index + 1) + '. ' + name + '：' + g.answer),
+          if (groupGuess) li.append($('span','pet-draw-number',index + 1))
+          li.append($('span', '', groupGuess ? g.answer : (index + 1) + '. ' + name + '：' + g.answer),
             $('span', 'pet-draw-badge ' + (g.correct ? 'is-correct' : 'is-wrong'), g.correct ? '猜中' : '猜错'))
           list.append(li)
         })
@@ -816,7 +838,7 @@
       } else if (round.myResult === 'correct') {
         body.append($('p', 'pet-draw-success', '你猜中了！等这一轮揭晓。'))
       } else if (round.myCanGuess === false) {
-        body.append($('p', 'pet-draw-muted', attempts === 0
+        body.append($('p', groupGuess ? 'pet-draw-wait' : 'pet-draw-muted', attempts === 0
           ? '三次机会已用完，等其他群友猜完。' : '这轮已经开始了，可以等下一题。'))
       } else {
         const form = $('form', 'pet-draw-row pet-draw-footer')

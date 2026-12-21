@@ -42,8 +42,37 @@ function fixture() {
       try {
         await route()
         document.body.style.width='320px'
-        check(document.querySelectorAll('#players button').length === 3,'group offers only draw')
+        const grid = document.getElementById('games')
+        check(grid.childElementCount === 2, 'two registered games')
+        for (let i = 2; i < 8; i++) {
+          const tile = grid.firstElementChild.cloneNode()
+          tile.dataset.kind = 'example' + i
+          tile.textContent = '游戏' + i
+          grid.append(tile)
+        }
+        check(grid.scrollWidth <= grid.clientWidth && grid.scrollHeight > grid.clientHeight, 'extra games scroll vertically')
+        grid.scrollTop = grid.scrollHeight
+        check(grid.lastElementChild.getBoundingClientRect().bottom <= grid.getBoundingClientRect().bottom + 1, 'last game reachable')
+        while (grid.childElementCount > 2) grid.lastElementChild.remove()
+        const more = document.getElementById('more')
+        more.querySelector('summary').click()
+        document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
+        check(!more.open, 'escape closes more menu')
+        more.querySelector('summary').click()
+        click('群排行')
+        check(!more.open && !document.getElementById('scores').hidden, 'standings open separately')
+        document.getElementById('home').click()
+        const players = () => document.querySelectorAll('#players button')
+        click('你画我猜')
+        check(players().length === 2 && players()[1].textContent.includes('群聊'),'group offers draw')
+        const search = document.getElementById('search')
+        search.value='不存在'
+        search.dispatchEvent(new Event('input'))
+        check(!players().length,'unmatched search')
+        document.getElementById('home').click()
         click('五子棋'); await wait()
+        check(players().length === 1 && !search.value,'chess excludes groups')
+        players()[0].click(); await wait()
         click('邀请好友先手'); await wait()
         check(writes.length === 1 && writes[0].body.guestFirst && !('x' in writes[0].body),'empty invite')
         target = {...player,kind:'gomoku',gameId:'old'}
@@ -53,7 +82,7 @@ function fixture() {
         target = null
         await route()
         notify([{...player,kind:'gomoku',gameId:'new',version:3}])
-        click('继续下棋'); await wait()
+        document.querySelector('#pending button').click(); await wait()
         const {resultBoard} = window.PetGomoku
         check(!resultBoard({moves:[15,15],line:[]}) && !resultBoard({moves:[225],line:[]}), 'reject invalid snapshots')
         const result = resultBoard({moves:[0,15,1,16,2,17,3,18,4],line:[0,1,2,3,4]},'你赢了','黑棋获胜')
@@ -68,7 +97,7 @@ function fixture() {
         check(writes[1]?.path === 'gomoku/move' && writes[1].body.version === 3,'direct move')
         game = null
         notify([])
-        document.querySelector('.pet-gomoku-heading [data-pet-back]').click(); click('你画我猜'); await wait()
+        document.querySelector('.pet-gomoku-heading [data-pet-back]').click(); click('你画我猜'); players()[0].click(); await wait()
         const choices = () => [...document.querySelectorAll('.pet-draw-choices button')].map(b=>b.textContent)
         const previous = choices()
         click('换一批')
@@ -81,7 +110,7 @@ function fixture() {
         const rect = canvas.getBoundingClientRect()
         for (const type of ['pointerdown','pointerup']) canvas.dispatchEvent(new PointerEvent(type,{pointerId:2,button:0,clientX:rect.x+20,clientY:rect.y+20}))
         click('清空'); click('撤销')
-        document.querySelector('[data-draw-back]').click(); click('你画我猜'); await wait()
+        document.querySelector('[data-draw-back]').click(); players()[0].click(); await wait()
         check(document.body.textContent.includes('已恢复'),'draft')
         check(document.querySelector('main').scrollWidth<=320,'overflow')
         document.body.dataset.result='PASS'

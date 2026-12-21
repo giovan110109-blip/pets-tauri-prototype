@@ -17,12 +17,50 @@
   const activeKey=t=>t.kind+'/'+peerKey(t)
   const history=()=>overview.flatMap(s=>(s.history||[]).map(h=>({...s,...h,history:undefined,active:undefined})))
     .sort((a,b)=>new Date(b.updatedAt)-new Date(a.updatedAt))
-  function chooseTab(id){
-    tab=id
-    document.querySelectorAll('[data-tab]').forEach(n=>n.setAttribute('aria-pressed',String(n.dataset.tab===id)))
-    paintLobby()
-    if(id==='records')void loadRecords()
-    else void loadOverview()
+  let selectedPlayer = null
+  const avatars = new Map()
+  const observer = window.IntersectionObserver && new window.IntersectionObserver(entries => {
+    for (const {target, isIntersecting} of entries) {
+      if (!isIntersecting || !target.isConnected) continue
+      observer.unobserve(target)
+      const id = target.dataset.peer
+      if (!avatars.has(id)) {
+        if (avatars.size >= 64) avatars.delete(avatars.keys().next().value)
+        avatars.set(id, room.control('avatar', id).catch(() => null))
+      }
+      avatars.get(id).then(src => {
+        if (!src || !target.isConnected) return
+        const image = document.createElement('img')
+        image.alt = ''
+        const initial = target.textContent
+        image.onerror = () => { target.textContent = initial }
+        image.src = src
+        target.replaceChildren(image)
+      })
+    }
+  })
+  function showPage(id) {
+    $('more').open = false
+    tab = id
+    selectedPlayer = null
+    $('search').value = ''
+    document.querySelector('main').scrollTop = 0
+    if (id === 'records') void loadRecords()
+    else paintLobby()
+    if (id === 'ongoing' || id === 'scores') void loadOverview()
+    if (catalog[id]) $('search').focus()
+    else if (id !== 'ongoing') $('home').focus()
+  }
+  function showGames() {
+    const games = $('games')
+    games.replaceChildren()
+    for (const [kind, game] of Object.entries(catalog)) {
+      const tile = button(game.name, () => selectedPlayer ? play({...selectedPlayer, kind}) : showPage(kind))
+      tile.className = 'game-tile'
+      tile.dataset.kind = kind
+      tile.dataset.initial = Array.from(game.name)[0]
+      games.append(tile)
+    }
   }
   async function loadRecords(more=false){
     if(!context||disposed||(more&&(historyBusy||!historyMore)))return
@@ -64,7 +102,7 @@
       overview=[...overview.filter(s=>!known.has(s.kind)),...good]
       overviewError=results.some(r=>r.status==='rejected');lastOverview=Date.now()
     }finally{
-      if(stamp===overviewSerial){overviewLoading=false;if(!current)paintLobby()}
+      if(stamp===overviewSerial){overviewLoading=false;if(!current && (tab==='ongoing'||tab==='scores'))paintLobby()}
     }
   }
   function targetQuery(t){return t.groupId?'groupId='+encodeURIComponent(t.groupId):'peerId='+encodeURIComponent(t.peerId)}
@@ -83,6 +121,9 @@
     const token=++detailSerial
     stop?.();stop=notify=undefined
     current={history:true}
+    $('pageTitle').textContent = '对局详情'
+    $('home').title = '返回战绩'
+    $('home').setAttribute('aria-label', '返回战绩')
     room.control('playing',null).catch(()=>{})
     $('round').hidden=$('home').hidden=false;$('lobby').hidden=true
     const shell=document.createElement('div');shell.className='history-detail'
@@ -128,11 +169,9 @@
   let detailSerial=0
   function recordList(list,items){
     for(const item of items){
-      const result=item.kind==='draw'?'猜画结束':summary(item)
-      const drawResult=[summary(item), Number.isFinite(item.eligibleCount)?(item.correctCount||0)+' / '+item.eligibleCount+' 人猜中':''].filter(Boolean).join(' · ')
-      const detail=[label(item), item.kind==='draw'?drawResult:detailText(item), date(item.updatedAt)].filter(Boolean).join(' · ')
-      const line=row(item,detail,result+' · '+catalog[item.kind].name)
-      line.append(button(item.kind==='gomoku'?'棋谱':'结算',()=>openHistory(item)))
+      const result = item.kind === 'draw' ? '「' + (item.term || '未记录') + '」' : summary(item)
+      const line = row(item, catalog[item.kind].name + ' · ' + date(item.updatedAt), result, () => openHistory(item))
+      line.title = item.kind === 'gomoku' ? '查看棋谱' : '查看结算'
       list.append(line)
     }
   }
@@ -144,11 +183,27 @@
   }
   function paintLobby(){
     if(!context)return
-    $('pending').hidden=tab!=='ongoing';$('records').hidden=tab!=='records';$('scores').hidden=tab!=='scores'
-    const active=overview.some(s=>s.active)
-    $('available').hidden=tab!=='play'&&(tab!=='ongoing'||active||notices.length>0)
-    pending()
-    if(!$('available').hidden)players()
+    const game = catalog[tab]
+    const home = tab === 'ongoing' && !selectedPlayer
+    $('more').hidden = !home
+    $('home').hidden = home
+    $('home').title = '返回游戏大厅'
+    $('home').setAttribute('aria-label', $('home').title)
+    $('pageTitle').textContent = selectedPlayer?.label || game?.name || ({records:'战绩', scores:'群排行'})[tab] || '小游戏'
+    $('games').hidden = tab !== 'ongoing'
+    if (tab === 'ongoing' && !$('games').childElementCount) showGames()
+    $('pending').hidden = !home
+    $('records').hidden = tab !== 'records'
+    $('scores').hidden = tab !== 'scores'
+    $('available').hidden = !game
+    observer?.disconnect()
+    if (home) pending()
+    if (game) {
+      const hint = game.group ? '搜索好友或群聊' : '搜索好友'
+      $('search').placeholder = hint
+      $('search').setAttribute('aria-label', hint)
+      players()
+    }
     if(tab==='records'){
       const root=$('records');root.replaceChildren()
       const bar=document.createElement('div');bar.className='game-filters'
@@ -190,23 +245,41 @@
     node.onclick = run
     return node
   }
-  function row(target, summary, ownTitle) {
-    const item = document.createElement('div')
+  function row(target, summary, action, run) {
+    const item = document.createElement('button')
+    item.type = 'button'
     item.className = 'game-row'
-    const copy = document.createElement('div')
+    item.onclick = run
+    const avatar = document.createElement('span')
+    avatar.className = 'game-avatar'
+    avatar.setAttribute('aria-hidden', 'true')
+    const title = target.label || label(target)
+    avatar.textContent = Array.from(title)[0]
+    if (target.peerId) {
+      avatar.dataset.peer = target.peerId
+      observer?.observe(avatar)
+    }
+    const copy = document.createElement('span')
     copy.className = 'game-row-copy'
     const name = document.createElement('strong')
     name.className = 'game-row-name'
-    name.textContent = ownTitle || label(target)
+    name.textContent = title
     const info = document.createElement('span')
     info.className = 'game-row-detail'
     info.textContent = summary
-    copy.append(name,info)
-    item.append(copy)
+    copy.append(name)
+    name.title = name.textContent
+    if (summary) copy.append(info)
+    item.append(avatar, copy)
+    if (action) {
+      const tail = document.createElement('span')
+      tail.className = 'game-status'
+      tail.textContent = action
+      item.append(tail)
+    }
     return item
   }
   function pending() {
-    $('home').textContent = notices.length ? '全部游戏 · ' + notices.length : '全部游戏'
     const list = $('pending')
     list.replaceChildren()
     if(!context)return
@@ -219,38 +292,36 @@
       candidates.push(r)
     }
     for(const n of notices){if(!seen.has(activeKey(n)))candidates.push({...n,turn:'mine'})}
-    const groups=[['mine','轮到你了'],['waiting','等待对方']]
-    for(const [turn,caption] of groups){
-      const active=candidates.filter(t=>t.turn===turn);if(!active.length)continue
-      const title=document.createElement('h2');title.className='pet-section-heading';title.textContent=caption;list.append(title)
-      for(const t of active){
-        const details=t.series==='ready'?'群赛准备中':t.series==='running'?'群赛 · 第 '+Math.max(1,t.seriesRound)+' 轮':t.kind==='gomoku'?(t.invited?'对局邀请':Number.isFinite(t.steps)?'第 '+t.steps+' 手':'五子棋'):(turn==='waiting'?'画已发送或已作答':Number.isFinite(t.steps)?'剩余 '+t.steps+' 次':'收到画题')
-        const item=row(t,details,catalog[t.kind].name+' · '+label(t))
-        item.append(button(turn==='waiting'?'查看':t.series?'进入群赛':t.kind==='draw'?'去猜画':t.invited?'查看邀请':'继续下棋',()=>play(t),turn==='mine'?'primary':'soft'));list.append(item)
-      }
+    if (candidates.length) {
+      const heading = document.createElement('h2')
+      heading.className = 'pet-section-heading'
+      heading.textContent = '进行中'
+      list.append(heading)
     }
-    const recent=history().slice(0,3)
-    if(recent.length){
-      const bar=document.createElement('div');bar.className='pet-section-bar'
-      const h=document.createElement('h2');h.className='pet-section-heading';h.textContent='最近对局'
-      const all=button('全部记录 ›',()=>chooseTab('records'));all.className+=' pet-section-action'
-      bar.append(h,all);list.append(bar);recordList(list,recent)
+    candidates.sort((a,b) => Number(b.turn === 'mine') - Number(a.turn === 'mine'))
+    for (const t of candidates) {
+      const mine = t.turn === 'mine'
+      const action = !mine ? '等待对方' : t.series ? '进入群赛' : t.kind === 'draw' ? '去猜画' : t.invited ? '查看邀请' : '轮到你'
+      const progress = t.series === 'ready' ? ' · 准备中' : t.series === 'running' ? ' · 第 ' + Math.max(1,t.seriesRound) + ' 轮' : ''
+      const item = row(t, catalog[t.kind].name + progress, action, () => play(t))
+      item.dataset.turn = t.turn
+      list.append(item)
     }
+    if (overviewError) list.append(button('重新读取对局', () => loadOverview(true)))
+    else if (!candidates.length) empty(list, lastOverview ? '暂无进行中的对局，选个游戏开始吧' : '正在读取对局…')
   }
   function players() {
     const list = $('players')
+    observer?.disconnect()
     list.replaceChildren()
     const query = $('search').value.trim().toLowerCase()
+    const kind = tab
     for (const player of context.players) {
+      if (player.groupId && !catalog[kind].group) continue
       if (!player.label?.toLowerCase().includes(query)) continue
-      const item = row(player, player.groupId ? '群聊' : '好友')
-      for (const [kind, game] of Object.entries(catalog)) {
-        if (player.groupId && !game.group) continue
-        item.append(button(game.name, () => play({ ...player, kind })))
-      }
-      list.append(item)
+      list.append(row(player, '', player.groupId ? '群聊' : '', () => play({ ...player, kind })))
     }
-    if (!list.childElementCount) list.textContent = query ? '没找到匹配的好友或群聊' : '暂无可玩的好友或群聊'
+    if (!list.childElementCount) empty(list, query ? '没有匹配的结果' : catalog[kind].group ? '暂无可玩的好友或群聊' : '暂无可玩的好友')
   }
   function play(target) {
     const game = catalog[target?.kind]
@@ -259,11 +330,17 @@
     stop?.()
     stop = notify = undefined
     current = target
+    $('more').open = false
+    $('more').hidden = true
     $('error').textContent = ''
     $('round').replaceChildren()
     $('round').hidden = $('home').hidden = !target
     $('lobby').hidden = Boolean(target)
-    document.querySelector('main').scrollTop = 0
+    if (target) {
+      observer?.disconnect()
+      $('pageTitle').textContent = game.name
+      document.querySelector('main').scrollTop = 0
+    }
     // Route target is not necessarily the round that was actually loaded.
     const entered=room.control('playing',target ? {...target,viewId} : null)
     entered.catch(fail)
@@ -283,7 +360,7 @@
     async function api(path, body) {
       const data = await room.request(path,body)
       if (initial && !body && path.includes('?')) {
-        if (target.gameId && target.gameId !== data.game?.id) throw Error('这局已结束或已换局，请从「全部游戏」查看当前对局。')
+        if (target.gameId && target.gameId !== data.game?.id) throw Error('这局已结束或已换局，请从「大厅」查看当前对局。')
         initial = false
       }
       return data
@@ -299,29 +376,48 @@
     const request = ++serial
     const next = await room.control('route')
     if (request !== serial) return
-    if(context?.owner!==next.owner){overview=[];scopedHistory=null;historyBusy=historyError=false;historyMore=null;++scopedSerial;filters.kind=filters.target=filters.date='';overviewSerial++;overviewLoading=false;lastOverview=0}
-    context = next
-    if(tab==='records')void loadRecords()
-    $('mute').checked = next.muted
-    if (next.target?.peerId && !next.target.kind) {
-      context.players = [next.target,...context.players.filter(p => !same(p,next.target))]
-      $('search').value = next.target.label
-      play(null)
-    } else {
-      $('search').value = ''
-      play(next.target)
+    if (context?.owner !== next.owner) {
+      overview = []
+      scopedHistory = historyMore = null
+      historyBusy = historyError = overviewLoading = overviewError = false
+      filters.kind = filters.target = filters.date = ''
+      ++scopedSerial
+      ++overviewSerial
+      lastOverview = 0
+      notices = []
+      $('players').replaceChildren()
+      $('records').replaceChildren()
+      $('scores').replaceChildren()
+      $('pending').replaceChildren()
     }
+    avatars.clear()
+    context = next
+    tab = 'ongoing'
+    selectedPlayer = next.target?.peerId && !next.target.kind ? next.target : null
+    $('search').value = ''
+    $('mute').checked = next.muted
+    play(selectedPlayer ? null : next.target)
   }
-  $('home').onclick = () => play(null)
-  document.querySelectorAll('[data-tab]').forEach(n=>n.onclick=()=>chooseTab(n.dataset.tab))
+  function back() {
+    if (current) play(null)
+    else if (tab !== 'ongoing' || selectedPlayer) showPage('ongoing')
+    else void room.control('close').catch(fail)
+  }
+  $('home').onclick = back
+  $('showRecords').onclick = () => showPage('records')
+  $('showScores').onclick = () => showPage('scores')
+  document.addEventListener('click', event => {
+    if (!$('more').contains(event.target)) $('more').open = false
+  })
   const refreshVisible=() => {
-    if(!document.hidden && context && !current && tab==='ongoing'){pending();void loadOverview(true)}
+    if(!document.hidden && context && !current && tab==='ongoing' && !selectedPlayer){observer?.disconnect();pending();void loadOverview(true)}
   }
   const lobbyTimer=setInterval(refreshVisible,15000)
   document.addEventListener('visibilitychange',refreshVisible)
   let disposed=false,unwire
   window.addEventListener?.('pagehide',()=>{
     disposed=true;++serial;++detailSerial;++overviewSerial;++scopedSerial
+    observer?.disconnect()
     clearInterval(lobbyTimer);document.removeEventListener('visibilitychange',refreshVisible)
     stop?.();stop=notify=undefined;unwire?.()
   },{once:true})
@@ -336,7 +432,8 @@
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.repeat || event.defaultPrevented || globalThis.petFeedback?.confirming()) return
     event.preventDefault?.()
-    if(!current){void room.control('close').catch(fail);return}
+    if ($('more').open) { $('more').open = false; $('more').querySelector('summary').focus(); return }
+    if (!current) { back(); return }
     const keep=$('round').querySelector?.('.pet-gomoku-keep-playing')
     if(keep&&!keep.disabled)keep.click()
     else play(null)
@@ -346,7 +443,7 @@
     const matches = n => current && n.kind === current.kind && same(n,current)
     const before = notices.find(matches)
     notices = items.filter(n => Object.hasOwn(catalog,n.kind))
-    if(!current&&!document.hidden){paintLobby();void loadOverview()}
+    if(!current&&!document.hidden && tab==='ongoing'){paintLobby();void loadOverview()}
     const after = notices.find(matches)
     if (after || before) notify?.(after || {})
   }, muted=>{

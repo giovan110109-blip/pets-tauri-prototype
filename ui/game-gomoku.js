@@ -309,7 +309,11 @@
       back.dataset.petBack=''
       back.setAttribute('aria-label','返回游戏列表')
       back.title='返回游戏列表'
-      head.append(reload,back)
+      if (titlebar) {
+        back.dataset.petNavLabel = ''
+        back.textContent = '返回'
+        head.append(back,reload)
+      } else head.append(reload,back)
       if (titlebar) {
         if (!head.isConnected) titlebar.append(head)
       } else panel.append(head)
@@ -335,11 +339,15 @@
       const waiting = showingGame?.status === 'active' && showingGame.turn !== you && !showingGame.invite
       const player = (label,color,active) => {
         const cell = node('div','pet-gomoku-player')
-        const name = node('span','',label + ' · ' + (color==='black'?'黑棋':'白棋'))
+        const piece = color === 'black' ? '黑' : '白'
+        const name = node('span','',label + ' · ' + (titlebar ? '执' + piece : piece + '棋'))
         name.title = name.textContent
         const copy = node('div','pet-gomoku-copy')
         copy.append(name)
         if (active) copy.append(status)
+        else if (titlebar && !pending && showingGame?.status === 'active' && !showingGame.invite) {
+          copy.append(node('small','','等待中'))
+        }
         cell.append(node('i','pet-gomoku-key pet-gomoku-stone--'+color),copy)
         return cell
       }

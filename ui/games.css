@@ -1,13 +1,72 @@
 body {
-  margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr);
+  grid-template-columns:minmax(0,1fr); margin: 0; height: 100dvh; display: grid; grid-template-rows: auto minmax(0,1fr);
   background: var(--pet-surface); --ink: var(--pet-text); --muted: var(--pet-muted);
   --line: var(--pet-line); --accent: var(--pet-accent); --soft: var(--pet-accent-soft);
 }
 label { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--pet-muted); }
 input[type=checkbox] { margin: 0; }
-.game-title-actions { display:flex; align-items:center; gap:8px; flex:none; margin-inline-start:auto; }
-.game-title-actions > :is(#home,label) { white-space:nowrap; flex:none; }
-.game-title-actions > label { min-height:var(--pet-control-height); }
+.game-titlebar:has(#home:not([hidden])) > .pet-titlebar-icon { display:none; }
+#more { position:relative; }
+#more summary {
+  display:grid; place-items:center; width:34px; height:34px; cursor:pointer;
+  list-style:none; letter-spacing:2px; border-radius:9px; color:var(--pet-muted);
+}
+#more summary::-webkit-details-marker { display:none; }
+.game-menu {
+  position:absolute; right:0; top:100%; z-index:5; padding:4px; width:160px;
+  border:1px solid var(--pet-line); border-radius:12px; background:var(--pet-field);
+  box-shadow:var(--pet-panel-shadow);
+}
+.game-menu :is(button,label) {
+  display:flex; justify-content:space-between; align-items:center; min-height:36px; width:100%;
+  box-sizing:border-box; padding:0 8px; border:0; border-radius:8px; background:transparent; cursor:pointer;
+  color:var(--pet-text); font:var(--pet-item-type);
+}
+#more summary:hover, .game-menu :is(button,label):hover, button.game-row:hover { background:var(--pet-canvas); }
+#games {
+  display:grid; grid-auto-rows:max-content; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px;
+  max-height:min(244px,44dvh); overflow:auto; margin-bottom:16px;
+}
+.game-tile {
+  display:grid; justify-items:center; align-content:center; gap:4px; padding:12px 4px;
+  background:var(--pet-canvas); border:none; border-radius:16px; color:var(--pet-text);
+  font:700 16px/1.4 var(--pet-font); cursor:pointer; overflow-wrap:anywhere;
+}
+.game-tile::before {
+  content:attr(data-initial); width:min(100%,24dvh,148px); aspect-ratio:1;
+  display:grid; place-items:center; border-radius:50%; font-size:20px;
+  color:var(--pet-accent); background:var(--pet-field);
+}
+.game-tile[data-kind="gomoku"] { background:var(--pet-accent-soft); }
+.game-tile[data-kind="draw"] { background:var(--pet-success-soft); }
+.game-tile:is([data-kind="gomoku"],[data-kind="draw"])::before {
+  content:''; border-radius:0; background:url(../assets/game-icons.png) left/200% auto no-repeat;
+}
+.game-tile[data-kind="draw"]::before { background-position:right; }
+.game-tile:hover { filter:brightness(.97); }
+#games:has(> :nth-child(3)) { grid-template-columns:repeat(auto-fit,minmax(min(120px,45%),1fr)); gap:8px; }
+#games:has(> :nth-child(3)) .game-tile { padding:8px 4px; font-size:13px; line-height:18px; }
+#games:has(> :nth-child(3)) .game-tile::before { width:clamp(32px,calc(22dvh - 44px),80px); }
+#games .game-tile:focus-visible, button.game-row:focus-visible { outline:2px solid var(--pet-focus); outline-offset:-2px; }
+#available { display:grid; grid-template-rows:auto minmax(0,1fr); max-height:calc(100dvh - 80px); }
+#players { overflow:auto; }
+button.game-row {
+  width:100%; border:0; background:transparent; text-align:left; cursor:pointer; padding:12px 4px;
+  border-bottom:1px solid var(--pet-line);
+}
+button.game-row::after {
+  content:''; width:7px; height:7px; flex:none; margin:0 4px; transform:rotate(45deg);
+  border-top:1.5px solid var(--pet-muted); border-right:1.5px solid var(--pet-muted);
+}
+.game-avatar {
+  display:grid; place-items:center; width:40px; height:40px; flex:none; border-radius:50%;
+  background:var(--pet-accent-soft); color:var(--pet-accent); font:var(--pet-item-type); overflow:hidden;
+}
+.game-avatar img { width:100%; height:100%; object-fit:cover; }
+.game-status { color:var(--pet-muted); font:var(--pet-detail-type); max-width:42%; overflow-wrap:anywhere; }
+[data-turn="mine"] .game-status { color:var(--pet-accent); font-weight:700; }
+#players .game-status { background:var(--pet-canvas); padding:2px 6px; border-radius:8px; }
+.game-row-name { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 @media(max-width:320px){
   .game-titlebar[data-window-titlebar] { height:auto; min-height:var(--pet-titlebar-height); flex-wrap:wrap; row-gap:2px; padding-block:4px; }
   .game-titlebar[data-window-titlebar] > .pet-window-title { flex:1 1 4em; }
@@ -19,7 +78,6 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 #error:empty { display: none; }
 #lobby h2:not(.pet-section-heading), .history-detail h2 { font:var(--pet-section-type); margin: 0 0 8px; }
 #search { width: 100%; margin-bottom: 8px; }
-#pending:not(:empty) { margin-bottom: 20px; }
 .game-row {
   display: flex; align-items: center; gap: 8px; padding: 10px 0;
   border-bottom: 1px solid var(--pet-line);
@@ -27,12 +85,9 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 .game-row-copy { flex:1 1 0%; min-width:0; display:grid; gap:4px; overflow-wrap:anywhere; }
 .game-row-name { font:var(--pet-item-type); color:var(--pet-text); }
 .game-row-detail { font:var(--pet-detail-type); color:var(--pet-muted); }
-.game-row > .pet-button { flex:none; }
-#pending .game-row { padding: 12px; background: var(--pet-canvas); border: none; border-radius: 12px; margin-bottom: 6px; }
 .pet-gomoku { padding: 0; }
 .pet-gomoku .pet-gomoku-button, .pet-draw button:not(.pet-draw-swatch) { min-height:var(--pet-control-height); font-size:12px; border-radius:var(--pet-radius-control); }
 .pet-gomoku-footer, .pet-draw-footer { position: sticky; bottom: 0; background: var(--pet-surface); padding: 6px 0; z-index: 3; }
-[data-draw-back] { display: none; }
 #round:has(.pet-gomoku) { padding: 8px 14px; }
 .game-titlebar .pet-gomoku-heading h2 { font-size: 15px; }
 .game-titlebar .pet-gomoku-heading label { white-space: nowrap; color: var(--pet-muted); }
@@ -41,19 +96,11 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 .pet-gomoku-board { width: min(100%, clamp(258px, 100dvh - 212px, 432px)); }
 @media (max-width: 369px) {
   .game-titlebar:has(.pet-gomoku-heading) { gap: 4px; padding-inline: 6px; }
-  .game-titlebar .pet-gomoku-heading label, .game-titlebar:has(.pet-gomoku-heading) .game-title-actions label { font-size: 11px; }
+  .game-titlebar .pet-gomoku-heading label { font-size: 11px; }
 }
 .pet-draw-palette, .pet-draw-row { flex-wrap: wrap; }
-@media (max-width: 380px) {
-  .game-row .pet-button { padding-inline: 8px; }
-  .game-tabs button { padding-inline: 2px; }
-}
-
-.game-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin-bottom:var(--pet-space-4); }
-#pending > :is(.pet-section-heading,.pet-section-bar):not(:first-child){margin-top:20px}
 #scores > h2:not(:first-child) { margin-top:20px; }
 .history-summary { font:var(--pet-item-type); overflow-wrap:anywhere; }
-#pending .game-row{border-radius:0;background:transparent;padding:8px 0;border-bottom:1px solid var(--line);margin:0}
 .game-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin-bottom:8px}
 .game-filters .pet-field{width:100%;box-sizing:border-box;min-width:0;min-height:34px;font-size:12px}
 @media(max-width:420px){.game-filters{grid-template-columns:repeat(2,minmax(0,1fr))}.game-filters [type=date]{grid-column:1/-1}}
@@ -76,18 +123,71 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 .game-titlebar :is(.pet-draw-heading,.pet-gomoku-heading) { display: contents; }
 .game-titlebar :is([data-draw-back],.pet-gomoku-heading [data-pet-back]) { display: inline-grid; order: -1; }
 .game-titlebar .pet-draw-heading h3 { font-size: 15px; }
-.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) .game-title-actions { order: 1; }
 .game-titlebar .pet-draw-heading .pet-button { order: 2; padding-inline: 8px; }
-.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute {
-  appearance: none; width: 28px; height: 16px; border-radius: 12px; background: var(--pet-outline); cursor: pointer;
-}
-.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute::before {
-  content: ""; display: block; margin: 2px; width: 12px; height: 12px; background: white; border-radius: 50%;
-}
-.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute:checked { background: var(--pet-accent); }
-.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute:checked::before { transform: translateX(12px); }
 #round:has(.pet-draw-studio) { padding: 12px; }
 @media (max-width: 390px) {
   .game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) > .pet-titlebar-icon { display: none; }
   .game-titlebar .pet-draw-heading .pet-button { font-size: 0; gap: 0; }
 }
+
+/* 独立对局沿用大厅图标，作画工具栏保留原布局。 */
+.game-titlebar:has(.pet-gomoku-heading,.pet-draw-guess-heading) > .pet-titlebar-icon { display:none; }
+.game-titlebar:has(.pet-gomoku-heading,.pet-draw-guess-heading)::before {
+  content:''; flex:none; width:38px; height:38px;
+  background:url(../assets/game-icons.png) left/200% auto no-repeat;
+}
+.game-titlebar:has(.pet-draw-guess-heading)::before { background-position:right; }
+.game-titlebar :is(.pet-gomoku-heading,.pet-draw-guess-heading) [data-pet-nav-label] { order:0; color:var(--pet-text); }
+.game-titlebar :is(.pet-gomoku-heading,.pet-draw-guess-heading) button:last-child {
+  display:inline-flex; align-items:center; gap:6px; background:transparent; color:var(--pet-text);
+  border:none; padding:0 6px; font:650 12px var(--pet-font); border-radius:var(--pet-radius-control);
+}
+.game-titlebar :is(.pet-gomoku-heading,.pet-draw-guess-heading) button:last-child::before { content:'↻'; font-size:18px; }
+.game-titlebar :is(.pet-gomoku-heading,.pet-draw-guess-heading) button:last-child:enabled:hover { background:var(--pet-canvas); }
+@media (max-width:369px) {
+  .game-titlebar:has(.pet-gomoku-heading)::before { width:26px; height:26px; }
+  .game-titlebar .pet-gomoku-heading button[data-pet-nav-label] { font-size:0; padding:0; gap:0; }
+}
+
+#round .pet-gomoku-players { background:var(--pet-accent-soft); border:none; margin-bottom:8px; }
+#round .pet-gomoku-status { background:transparent; padding:0; font-size:12px; }
+.pet-gomoku-copy small { color:var(--pet-muted); font-size:12px; }
+#round .pet-gomoku-key { flex-shrink:0; }
+#round .pet-gomoku-footer { gap:8px; padding:2px 0; }
+#round .pet-gomoku-footer .pet-gomoku-unselect { margin-left:auto; }
+#round .pet-gomoku-footer .pet-gomoku-primary { background:var(--pet-accent); }
+#round .pet-gomoku-footer .pet-gomoku-primary:enabled:hover { background:var(--pet-accent-hover); }
+#round .pet-gomoku-footer:has(.pet-gomoku-unselect) .pet-gomoku-primary { flex:0 1 31%; min-width:max-content; }
+@media (min-width:400px) {
+  #round .pet-gomoku-footer button { padding-inline:14px; font-size:13px; }
+}
+
+#round:has(.pet-draw-group-guess) { padding:10px 14px; }
+.pet-draw-group-guess > .pet-draw-between {
+  background:var(--pet-success-soft); border-radius:var(--pet-radius-card); padding:8px 12px;
+}
+.pet-draw-group-guess .pet-draw-term { font:var(--pet-section-type); }
+.pet-draw-group-guess .pet-draw-between strong { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; }
+.pet-draw-group-guess .pet-draw-between svg { vertical-align:middle; margin-right:6px; }
+.pet-draw-group-guess .pet-draw-between .pet-draw-badge {
+  padding:0; background:transparent; color:var(--pet-success); font-weight:700; font-size:12px;
+}
+.pet-draw-group-guess .pet-draw-board-preview { width:min(100%,clamp(180px, (100dvh - 336px) * 1.5, 450px)); }
+.pet-draw-group-guess .pet-draw-replay { gap:12px; flex-wrap:nowrap; }
+.pet-draw-group-guess .pet-draw-history { grid-template-columns:1fr auto; align-items:center; }
+.pet-draw-group-guess .pet-draw-history .pet-draw-muted { font-size:12px; }
+.pet-draw-group-guess .pet-draw-guesses { grid-column:1/-1; gap:0; }
+.pet-draw-group-guess li { align-items:center; gap:10px; font-size:13px; min-height:34px; }
+.pet-draw-number {
+  flex:none; width:20px; line-height:20px; text-align:center; font-size:12px; font-weight:650;
+  background:var(--pet-accent-soft); border-radius:50%;
+}
+.pet-draw-group-guess li .pet-draw-badge { margin-left:auto; font-weight:650; }
+.pet-draw-group-guess li .is-wrong::before { content:'✕ '; }
+.pet-draw-group-guess li .is-correct { background:var(--pet-success-soft); }
+.pet-draw-group-guess li .is-correct::before { content:'✓ '; }
+.pet-draw-group-guess .pet-draw-wait {
+  display:flex; align-items:center; gap:8px; padding:8px 12px; background:var(--pet-accent-soft);
+  border-radius:var(--pet-radius-card); font-size:13px; font-weight:650;
+}
+.pet-draw-wait::before { content:'⏳'; font-size:20px; }

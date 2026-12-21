@@ -17,7 +17,7 @@ for (const file of ['glass-heart.css', 'pet.css', 'pet.js', 'typing-bricks.js', 
   copyFileSync(here('../ui/' + file), here('dist/ui/' + file))
 }
 for (const file of ['spritesheet.webp', 'reminder-sprites.webp', 'reaction-sprites.webp', 'typing-sprites.webp',
-  'icon.png', 'brand/homepage-logo-compact.png']) {
+  'icon.png', 'game-icons.png', 'brand/homepage-logo-compact.png']) {
   copyFileSync(here('../assets/' + file), here('dist/assets/' + file))
 }
 cpSync(here('../assets/social-v1'), here('dist/assets/social-v1'), { recursive:true })

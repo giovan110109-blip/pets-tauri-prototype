@@ -85,7 +85,7 @@ test('games Escape cancels a top decision, backs out of a round, or closes only 
   const snippet=code.slice(code.lastIndexOf("  document.addEventListener('keydown'"),code.indexOf('  room.subscribe(route'))
   const calls=[];let escape,choice=null
   const ctx=vm.createContext({document:{addEventListener:(_,f)=>escape=f},petFeedback:{confirming:()=>false},
-    current:null,$:()=>({querySelector:()=>choice}),room:{control:async action=>calls.push(action)},play:x=>calls.push(x),fail:()=>{}})
+    current:null,back:()=>calls.push('close'),$:()=>({querySelector:()=>choice}),room:{control:async action=>calls.push(action)},play:x=>calls.push(x),fail:()=>{}})
   vm.runInContext(snippet,ctx)
   const key=extra=>escape({key:'Escape',preventDefault(){},...extra})
   key({isComposing:true});key({keyCode:229});key({repeat:true});assert.deepEqual(calls,[])

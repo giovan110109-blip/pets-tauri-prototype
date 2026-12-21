@@ -32,13 +32,11 @@ test('all registered windows are classified: shared custom controls or an explic
   assert.match(read('ui/bubble.html'),/知道了/)
   assert.match(read('ui/feedback-window.js'),/petFeedback.confirm/)
 })
-test('games labels opt into shared text back and keep both controls together at 280px',()=>{
-  const html=read('ui/games.html'), css=read('ui/games.css'), shared=read('ui/feedback.css')
-  assert.match(html,/<div class="game-title-actions">\s*<button[^>]*data-pet-back data-pet-nav-label[^>]*>全部游戏<\/button>\s*<label[^>]*><input[^>]*id="mute"/)
-  assert.match(css,/\.game-title-actions \{[^}]*align-items:center;[^}]*flex:none/)
-  assert.match(css,/\.game-title-actions > :is\(#home,label\) \{[^}]*white-space:nowrap;[^}]*flex:none/)
-  assert.match(css,/@media\(max-width:320px\)\{\s*\.game-titlebar[^}]+height:auto;[^}]+flex-wrap:wrap/)
-  assert.match(shared,/button\[data-pet-back\]\[data-pet-nav-label\] \{[^}]+grid-auto-flow: column;[^}]+width: auto/)
+test('games keeps the shared back button and moves secondary actions into one menu',()=>{
+  const html=read('ui/games.html')
+  assert.match(html,/data-pet-back id="home" aria-label="返回游戏大厅"/)
+  assert.doesNotMatch(html,/data-pet-tabs/)
+  assert.match(html,/<details id="more">[\s\S]*id="showRecords"[\s\S]*id="showScores"[\s\S]*class="pet-setting-switch" id="mute"[\s\S]*<\/details>/)
 })
 test('custom navigation uses one 34px style, a visible focus ring and a graphic that is not a text glyph',()=>{
   const css=read('ui/feedback.css')

@@ -6,6 +6,7 @@ const tick=()=>new Promise(resolve=>setImmediate(resolve))
 function scene(records,replay){
   class N{
     constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.value='';this.textContent=''}
+    focus(){}
     append(...n){this.children.push(...n)}
     replaceChildren(...n){this.children=n}
     setAttribute(k,v){this[k]=v}
@@ -37,22 +38,22 @@ function scene(records,replay){
   const flat=n=>[n,...n.children.flatMap(flat)]
   return {nodes,tabs,flat,calls}
 }
-test('original lobby tabs partition ready and waiting; old chess records open a read-only board',async()=>{
+test('lobby prioritizes ready rounds over waiting; old chess records open a read-only board',async()=>{
   const f=scene();await tick();await tick()
   const children=f.flat(f.nodes('pending'))
-  assert.ok(children.some(n=>n.textContent==='轮到你了'));assert.ok(children.some(n=>n.textContent==='等待对方'))
+  assert.ok(children.some(n=>n.textContent==='轮到你'));assert.ok(children.some(n=>n.textContent==='等待对方'))
   assert.equal(f.nodes('available').hidden,true)
-  f.tabs[2].onclick();assert.equal(f.nodes('records').hidden,false)
+  f.nodes('showRecords').onclick();assert.equal(f.nodes('records').hidden,false)
   const controls=f.flat(f.nodes('records'));assert.ok(controls.some(n=>n['aria-label']==='全部玩法'))
-  controls.find(n=>n.textContent==='棋谱').onclick();await tick()
+  controls.find(n=>n.title==='查看棋谱').onclick();await tick()
   assert.ok(f.flat(f.nodes('round')).some(n=>n['aria-label']==='已结算棋谱'))
   assert.ok(f.calls.some(c=>c.path==='gomoku/history?peerId=a&gameId=older'))
   assert.ok(f.calls.every(c=>c.body===undefined))
 })
 test('history uses explicit black/white styles and does not guess legacy unknown player IDs',async()=>{
  const line=Array.from({length:5},(_,x)=>({x,y:1,player:'b'}))
- const inspect=async replay=>{const f=scene(null,replay);await tick();f.tabs[2].onclick();await tick()
-   f.flat(f.nodes('records')).find(n=>n.textContent==='棋谱').onclick();await tick();return f.flat(f.nodes('round'))}
+ const inspect=async replay=>{const f=scene(null,replay);await tick();f.nodes('showRecords').onclick();await tick()
+   f.flat(f.nodes('records')).find(n=>n.title==='查看棋谱').onclick();await tick();return f.flat(f.nodes('round'))}
  const nodes=await inspect({blackId:'a',whiteId:'b',winner:'b',moves:[{x:2,y:2,player:'black'},...line],winningLine:line})
  assert.ok(nodes.some(n=>n.textContent==='历史对局 · 只读'))
  assert.equal(nodes.filter(n=>n.dataset.stone==='black').length,1)
@@ -70,12 +71,9 @@ test('history uses explicit black/white styles and does not guess legacy unknown
 test('game rows use separate item titles and lighter metadata so names do not inherit summary styling',async()=>{
  const f=scene();await tick();await tick();
  const pending=f.flat(f.nodes('pending'));
- const group=pending.find(n=>n.textContent==='等待对方');assert.equal(group.tag,'h2');assert.equal(group.className,'pet-section-heading')
- const titleBar=pending.find(n=>n.className==='pet-section-bar')
- assert.deepEqual(titleBar.children.map(n=>n.tag),['h2','button'])
- assert.equal(titleBar.children[0].textContent,'最近对局')
- assert.equal(titleBar.children[0].children.length,0)
- assert.match(titleBar.children[1].className,/pet-section-action/)
+ const group=pending.find(n=>n.textContent==='进行中');assert.equal(group.tag,'h2');assert.equal(group.className,'pet-section-heading')
+ assert.deepEqual(pending.filter(n=>n.tag==='button').map(n=>n.dataset.turn),['mine','waiting'])
+ assert.ok(!pending.some(n=>n.textContent==='最近对局'))
  const theme=fs.readFileSync(path.join(__dirname,'../ui/theme.css'),'utf8')
  assert.match(theme,/\.pet-section-bar \{[^}]*flex-wrap:wrap/)
  assert.match(theme,/\.pet-section-heading \{[^}]*min-inline-size:0;[^}]*font:700 16px[^}]*overflow-wrap:anywhere/)
@@ -102,7 +100,7 @@ test('history entry pages older results without resending actions; changing filt
     }
     throw Error(path)
   })
-  await tick();await tick();f.tabs[2].onclick();await tick()
+  await tick();await tick();f.nodes('showRecords').onclick();await tick()
   const el=()=>f.flat(f.nodes('records'))
   el().find(n=>n.textContent==='加载更早的战绩').onclick();await tick()
   assert.ok(deferred)
@@ -110,8 +108,8 @@ test('history entry pages older results without resending actions; changing filt
   assert.ok(el().find(n=>n.textContent==='战绩读取失败'))
   el().find(n=>n.textContent==='重新读取').onclick();await tick()
   deferred();await tick()
-  assert.equal(el().filter(n=>n.textContent==='棋谱').length,1)
-  el().find(n=>n.textContent==='棋谱').onclick();await tick()
+  assert.equal(el().filter(n=>n.title==='查看棋谱').length,1)
+  el().find(n=>n.title==='查看棋谱').onclick();await tick()
   assert.ok(f.calls.some(c=>c.path==='gomoku/history?peerId=a&gameId=filtered'))
   assert.ok(f.calls.every(c=>c.body===undefined))
 })
