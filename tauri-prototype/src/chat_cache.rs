@@ -87,7 +87,7 @@ fn valid_row(row:&Value)->bool{
 }
 fn clean_row(row:&Value)->Value {
     let mut out=safe_payload(row,&["id","conversationId","seq","sender","kind","text","createdAt","senderId","senderName",
-        "gameNotice","gameResult","gameOutcome","gameLeader","gameId","gameKind","clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole","replyTo","recalledAt"]);
+        "gameNotice","gameResult","gameOutcome","gameGuess","gameTerm","gameBoard","gameLeader","gameId","gameKind","clientId","confirmedAt","mentionIds","mentionAll","social","preset","reminderId","reminderRole","replyTo","recalledAt"]);
     if row["kind"]=="text"&&row["interaction"]=="knock"{out["interaction"]=json!("knock");}
     if row["kind"]=="text"&&row["interaction"]=="football"{
         out["interaction"]=json!("football");

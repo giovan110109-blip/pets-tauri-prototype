@@ -342,3 +342,21 @@ test('both friend acknowledgment buttons use a single exact read, gated on verif
   assert.doesNotMatch(helper,/readThrough/)
   assert.match(helper,/if read\["ok"\]!=true\{return fail[\s\S]*?Some\(&ids\)[\s\S]*?snapshot\.note_read/)
 })
+
+test('pending mirrors desktop games and unread chats and clears on chat read',async()=>{
+  const game={...invited,key:'game/draw/g/1',title:'你画我猜',category:'games',target:{kind:'draw'}}
+  const reminder={...invited,key:'message/reminder',title:'好友提醒',category:'reminders',status:'notice',read:true}
+  const data={items:[game,invited,reminder],attention:[game.key],unreadChats:1,unread:2}
+  const res={ok:true,open:{serial:7,page:'center'},data,unreadConversations:[{conversation:'direct',title:'小林',count:1}]}
+  const f=fixture(res)
+  await flush()
+  await f.click('待处理')
+  assert.match(f.text(),/小林.*你画我猜/)
+  assert.doesNotMatch(f.text(),/好友提醒|周末画室|收到了/)
+  f.setLatest({...res,data:{...data,unreadChats:0,unread:1},unreadConversations:[]})
+  f.emit();await flush()
+  assert.doesNotMatch(f.text(),/小林/)
+  assert.match(f.text(),/你画我猜/)
+  await f.click('全部')
+  assert.match(f.text(),/周末画室.*好友提醒/)
+})

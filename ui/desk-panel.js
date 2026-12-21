@@ -276,10 +276,14 @@
       const b=button(label,()=>{filter=id;main.scrollTop=0;render()})
       b.setAttribute('aria-pressed',String(id===filter));filters.append(b)
     }
+    if(filter==='pending'){
+      main.append(filters)
+      attentionView(d,latest?.unreadConversations||[])
+      return
+    }
     const global=filter==='all'||filter==='unread'
     const items=mergedMessages((d.items||[]).filter(i=>{
       if(filter==='unread')return i.read===false
-      if(filter==='pending')return i.status==='pending'
       if(filter==='system')return ['updates','summary'].includes(i.category)
       return filter==='all'||i.category===filter
     }))
@@ -287,11 +291,11 @@
     readAll.disabled=pending||!items.some(i=>i.read===false)
     readAll.title='仅标记通知记录，保留聊天未读和待办'
     readAll.className='link';main.append(filters)
-    if(!items.length)main.append(el('p','empty',filter==='pending'?'暂时没有待处理事项':latest?'暂时没有通知':'正在读取通知…'))
+    if(!items.length)main.append(el('p','empty',latest?'暂时没有通知':'正在读取通知…'))
     let first=true
     for(const day of ['今天','昨天','更早']){
       const bucket=items.filter(i=>dateGroup(i.at)===day);if(!bucket.length)continue
-      const sec=el('section');sec.append(head(day,first&&filter!=='pending'?readAll:undefined));first=false
+      const sec=el('section');sec.append(head(day,first?readAll:undefined));first=false
       for(const i of bucket)sec.append(record(i))
       main.append(sec)
     }

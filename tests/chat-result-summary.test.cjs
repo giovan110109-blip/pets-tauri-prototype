@@ -24,3 +24,17 @@ test('a delayed older draw response cannot replace the winning state or its vers
   assert.equal(context.applyGame({game:{id:'next',version:5,status:'active'}}),true)
   assert.equal(context.game.version,5)
 })
+
+test('direct draw cards show the submitted word from both perspectives and only reveal the term at settlement',()=>{
+  for (const [sender,label] of [['pet','我的答案'],['admin','对方的答案']]) {
+    const card={sender,gameKind:'draw',gameGuess:'猫厕所',gameTerm:'猫砂盆',text:'猜错了，还可以猜 2 次。'}
+    const miss=summary({...card,gameOutcome:'miss'})
+    assert.equal(miss.detail,label+'：猫厕所')
+    assert.match(miss.title,/还剩 2 次/)
+    for (const gameOutcome of ['sender','peer']) {
+      assert.equal(summary({...card,gameOutcome}).detail,label+'：猫厕所\n正确答案：猫砂盆')
+    }
+    assert.equal(summary({...card,gameOutcome:'group'}).detail,card.text)
+    assert.equal(summary({...card,gameOutcome:'peer',gameGuess:undefined}).detail,card.text)
+  }
+})

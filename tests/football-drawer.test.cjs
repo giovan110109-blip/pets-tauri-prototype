@@ -182,15 +182,16 @@ test('desktop overlay sends the ball past the pet window and the receiver sees i
   assert.equal(new Set(routes).size,4,"four distinct desktop flight paths")
 })
 
-test('successive kicks rotate through trajectories and use only a right-foot pose', async () => {
+test('successive kicks shuffle four trajectories and use only a right-foot pose', async () => {
   const vm = require('node:vm')
   const file = fs.readFileSync(join(__dirname,'../ui/pet.js'),'utf8')
   const section = file.slice(file.indexOf('const football = document.querySelector'), file.indexOf('window.pet.onContextGreeting'))
   let kick, contact, landed
   const args = [], poses = []
+  const math = Object.create(Math); math.random=()=>.65
   const ball = {hidden:true,animate(){ throw Error('desktop flight should be used') }}
   const nodes = {'#pet-football':{},'#pet-football-reply':{addEventListener(){}},'#pet-football-label':{},'#pet-football-flight':ball}
-  vm.runInNewContext(section, {lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,
+  vm.runInNewContext(section, {Math:math,lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,
     window:{pet:{onFootballKick:fn=>kick=fn,onFootballContact:fn=>contact=fn,onFootballLanded:fn=>landed=fn,
       playFootballOnDesktop:(...values)=>{args.push(values);return true}}},
     document:{querySelector:sel=>nodes[sel]},
@@ -206,7 +207,7 @@ test('successive kicks rotate through trajectories and use only a right-foot pos
     contact(i+1)
     landed(i+1)
   }
-  assert.deepEqual(args,[[false,0,undefined,1,false],[false,1,undefined,2,false],[false,2,undefined,3,false],[false,3,undefined,4,false],[false,0,undefined,5,false]])
+  assert.deepEqual(args,[[false,2,undefined,1,false],[false,1,undefined,2,false],[false,3,undefined,3,false],[false,0,undefined,4,false],[false,2,undefined,5,false]])
   assert.deepEqual(poses,Array.from({length:5},()=>['runRight',140]))
 })
 
@@ -231,21 +232,21 @@ test('a contact pose draws one stride frame and returns to idle without playing 
   assert.equal(resting,1)
 })
 
-test('only a grazing incoming ball plays three moving stars, then dismisses the effect', async () => {
+test('high passes and returns graze the head once and show orbiting stars; low or unlocated balls do not', async () => {
   const vm = require('node:vm')
   const file = fs.readFileSync(join(__dirname,'../ui/pet-visitor.js'),'utf8')
-  for (const [head, chance, shouldBump] of [[[418,530,25],.01,true],[[418,530,25],.9,false],[null,.01,false]]) {
+  const point=[418,530,25]
+  for (const [head,variant,returned,shouldBump] of [[point,3,false,true],[point,3,true,true],[point,1,true,false],[null,3,true,false]]) {
     let visit, next, bumps=0, finished=0, stars=[], ball=[]
     const ctx = {scale(){},clearRect(){},beginPath(){},ellipse(){},fill(){},save(){},restore(){},
       moveTo(x,y){stars.push([x,y])},lineTo(){},closePath(){},stroke(){},rotate(){},translate(x,y){ball.push([x,y])},drawImage(){}}
-    const math=Object.create(Math); math.random=()=>chance
     vm.runInNewContext(file,{
       window:{innerWidth:1200,innerHeight:800,pet:{onSocialVisit(fn){visit=fn},notifyFootballBump(){bumps++},finishSocialVisit(){finished++}}},
       document:{querySelector:()=>({getContext:()=>ctx})},Image:class {decode(){return Promise.resolve()}},
-      matchMedia:()=>({matches:false}),performance:{now:()=>0},Math:math,
+      matchMedia:()=>({matches:false}),performance:{now:()=>0},
       requestAnimationFrame(fn){next=fn;return 1},cancelAnimationFrame(){},
     })
-    await visit({football:true,incoming:true,head,targetX:460,targetY:650,ballSize:32})
+    await visit({football:true,incoming:true,head,variant,returned,targetX:460,targetY:650,ballSize:32})
     next(0); next(360);assert.equal(stars.length,0)
     next(400)
     assert.equal(bumps,shouldBump ? 1 : 0)
@@ -261,6 +262,11 @@ test('only a grazing incoming ball plays three moving stars, then dismisses the 
       stars=[]
     }
     next(1134)
+    if (shouldBump) {
+      assert.equal(stars.length,3)
+      stars=[]
+      next(1784)
+    }
     assert.equal(stars.length,0)
     assert.equal(finished,1)
     assert.equal(bumps,shouldBump ? 1 : 0)
@@ -272,6 +278,10 @@ test('the receiver exposes the reply ball only when its own overlay reports land
   const source = fs.readFileSync(join(__dirname,'../ui/pet.js'),'utf8')
   const section = source.slice(source.indexOf('const football = document.querySelector'), source.indexOf('window.pet.onContextGreeting'))
   const events = {}, overlay = [], gestures = []
+  const math = Object.create(Math)
+  math.random = () => .4
+  const pixels = new Uint8ClampedArray(40*40*4)
+  for (let y=4;y<36;y++) for (let x=12;x<28;x++) pixels[(y*40+x)*4+3]=255
   const reply = {classList:{toggle(){}},setAttribute(){}, addEventListener(_,fn){this.click=fn} }
   const wrapper = {}
   const player = {
@@ -280,12 +290,13 @@ test('the receiver exposes the reply ball only when its own overlay reports land
     playFootballOnDesktop: (...args)=>{overlay.push(args); return true},
     replyFootball: async()=>({ok:true,data:{id:'return'}}),
   }
-  vm.runInNewContext(section, {lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,
+  vm.runInNewContext(section, {Math:math,lowPower:false,canStartMotion:()=>true,RANK:{explicit:4},pressedPointer:undefined,
     window:{pet:player}, document:{querySelector:sel=>({
       '#pet-football':wrapper, '#pet-football-reply':reply,
       '#pet-football-flight':{animate(){throw Error('unexpected fallback')}}
     })[sel]}, isVisible:true, dragMotion:undefined, isTyping:false, isMusicActive:false,
-    canvas:{animate(...args){gestures.push(args)}}, canPlayIncomingAction:()=>true,
+    context:{getImageData:()=>({data:pixels})},
+    canvas:{width:40,height:40,offsetWidth:160,offsetHeight:160,offsetLeft:8,offsetTop:0,animate(...args){gestures.push(args)}}, canPlayIncomingAction:()=>true,
     incomingBuiltInSheet:()=>undefined, clearTimeout(){},setTimeout(){return 1},
     crypto:{randomUUID:()=>'test'},
   })
@@ -299,18 +310,19 @@ test('the receiver exposes the reply ball only when its own overlay reports land
   events.arrival({id:'second',conversationId:'friend',ttlMs:10_000,returned:true})
   events.arrival({id:'third',conversationId:'friend',ttlMs:10_000,returned:true})
   assert.equal(wrapper.hidden,true)
-  assert.deepEqual(overlay,[[true,0,undefined,1,false],[true,0,undefined,2,true]])
+  const withoutVariant = ([incoming,,head,revision,returned])=>[incoming,head,revision,returned]
+  assert.deepEqual(overlay.map(withoutVariant),[[true,undefined,1,false],[true,undefined,2,true]])
   events.land(2)
   await Promise.resolve()
   assert.equal(wrapper.hidden,true,'a newer ball waits for its own animation instead of appearing')
-  assert.deepEqual(overlay.at(-1),[true,0,undefined,3,true])
+  assert.deepEqual(withoutVariant(overlay.at(-1)),[true,undefined,3,true])
   assert.equal(overlay.length,3,'all three incoming balls get a full animation')
   events.land(2)
   assert.equal(wrapper.hidden,true,'stale completion cannot skip the last ball')
   events.land(3)
   assert.equal(wrapper.hidden,false)
   await reply.click()
-  assert.deepEqual(overlay.at(-1),[false,0,undefined,4,false])
+  assert.deepEqual(withoutVariant(overlay.at(-1)),[false,undefined,4,false])
   events.contact(1)
   assert.equal(gestures.length,0)
   events.arrival({id:'fourth',conversationId:'friend',ttlMs:10_000,returned:true})
@@ -318,8 +330,12 @@ test('the receiver exposes the reply ball only when its own overlay reports land
   events.contact(4)
   assert.equal(gestures.length,1)
   events.land(4)
-  assert.deepEqual(overlay.at(-1),[true,0,undefined,5,true])
+  const high = overlay.find(args=>args[0] && args[1]===3)
+  assert.equal(high[4],true,'return passes can hit the head')
+  assert.deepEqual(Array.from(high[2]),[86,40,30])
+  assert.equal(high[3],5)
   assert.equal(gestures[0][1].duration,140)
+  assert.deepEqual(overlay.filter(args=>args[0]).map(args=>args[1]).sort(),[0,1,2,3])
 })
 
 test('chat keeps only the one card per conversation across different football rallies without hiding other messages', () => {
@@ -367,7 +383,7 @@ test('returned ball enters off-screen and visibly rolls on the ground before lan
     document:{querySelector:()=>({getContext:()=>ctx})}, Image:class { decode(){return Promise.resolve()} },
     matchMedia:()=>({matches:false}),requestAnimationFrame(fn){next=fn;return 1},cancelAnimationFrame(){},
   })
-  await visit({football:true,incoming:true,returned:true,targetX:950,targetY:650,ballSize:32})
+  await visit({football:true,incoming:true,returned:true,variant:0,targetX:950,targetY:650,ballSize:32})
   for (const ms of [80,180,380,680,1160]) next(ms)
   assert.deepEqual(steps[0],[1216,650,0])
   assert.equal(steps.at(-1)[0],950)

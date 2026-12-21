@@ -32,8 +32,17 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 .pet-gomoku { padding: 0; }
 .pet-gomoku .pet-gomoku-button, .pet-draw button:not(.pet-draw-swatch) { min-height:var(--pet-control-height); font-size:12px; border-radius:var(--pet-radius-control); }
 .pet-gomoku-footer, .pet-draw-footer { position: sticky; bottom: 0; background: var(--pet-surface); padding: 6px 0; z-index: 3; }
-.pet-gomoku-heading button:last-child, [data-draw-back] { display: none; }
-.pet-gomoku-board { width: min(100%, clamp(258px, 100dvh - 240px, 432px)); }
+[data-draw-back] { display: none; }
+#round:has(.pet-gomoku) { padding: 8px 14px; }
+.game-titlebar .pet-gomoku-heading h2 { font-size: 15px; }
+.game-titlebar .pet-gomoku-heading label { white-space: nowrap; color: var(--pet-muted); }
+.game-titlebar .pet-gomoku-heading input { margin: 0; accent-color: var(--pet-accent); }
+.game-titlebar .pet-gomoku-button { color: var(--pet-muted); background: transparent; border: 0; font-size: 12px; min-height: 34px; cursor: pointer; }
+.pet-gomoku-board { width: min(100%, clamp(258px, 100dvh - 212px, 432px)); }
+@media (max-width: 369px) {
+  .game-titlebar:has(.pet-gomoku-heading) { gap: 4px; padding-inline: 6px; }
+  .game-titlebar .pet-gomoku-heading label, .game-titlebar:has(.pet-gomoku-heading) .game-title-actions label { font-size: 11px; }
+}
 .pet-draw-palette, .pet-draw-row { flex-wrap: wrap; }
 @media (max-width: 380px) {
   .game-row .pet-button { padding-inline: 8px; }
@@ -61,3 +70,24 @@ main { min-width: 0; min-height: 0; overflow: auto; }
 .archive-board span[data-stone='white']::after{background:#fffdf6;border:1px solid #aa8966}
 .archive-board span[data-line]::before{content:'';position:absolute;left:17%;right:17%;bottom:0;border-bottom:2px solid #b14730;z-index:1}
 .archive-board span[data-last]::after{outline:2px solid #b14730;outline-offset:1px}
+
+.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) { min-width: 0; flex-wrap: nowrap; }
+.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) > .pet-window-title { display: none; }
+.game-titlebar :is(.pet-draw-heading,.pet-gomoku-heading) { display: contents; }
+.game-titlebar :is([data-draw-back],.pet-gomoku-heading [data-pet-back]) { display: inline-grid; order: -1; }
+.game-titlebar .pet-draw-heading h3 { font-size: 15px; }
+.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) .game-title-actions { order: 1; }
+.game-titlebar .pet-draw-heading .pet-button { order: 2; padding-inline: 8px; }
+.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute {
+  appearance: none; width: 28px; height: 16px; border-radius: 12px; background: var(--pet-outline); cursor: pointer;
+}
+.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute::before {
+  content: ""; display: block; margin: 2px; width: 12px; height: 12px; background: white; border-radius: 50%;
+}
+.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute:checked { background: var(--pet-accent); }
+.game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) #mute:checked::before { transform: translateX(12px); }
+#round:has(.pet-draw-studio) { padding: 12px; }
+@media (max-width: 390px) {
+  .game-titlebar:has(.pet-draw-heading,.pet-gomoku-heading) > .pet-titlebar-icon { display: none; }
+  .game-titlebar .pet-draw-heading .pet-button { font-size: 0; gap: 0; }
+}

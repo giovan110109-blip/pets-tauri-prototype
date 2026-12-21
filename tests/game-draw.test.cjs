@@ -114,6 +114,11 @@ async function testRunner() {
     }
     stroke()
     check(alpha.getImageData(180, 80, 1, 1).data[3] > 0, 'canvas pixels changed')
+    click('预览')
+    check(root.querySelector('.pet-draw-topics').hidden && root.querySelector('.pet-draw-palette').hidden,'preview hides editing tools')
+    stroke()
+    click('继续编辑')
+    check(!root.querySelector('.pet-draw-palette').hidden && root.scrollWidth <= 300,'narrow editor restored')
     click('撤销')
     check(alpha.getImageData(180, 80, 1, 1).data[3] === 0, 'undo removes ink')
     stroke()

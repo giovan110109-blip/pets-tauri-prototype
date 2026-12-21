@@ -2,22 +2,41 @@
 .pet-gomoku :is(h2,p) { margin:0; }
 .pet-gomoku-heading,.pet-gomoku-players,.pet-gomoku-strip,.pet-gomoku-footer { display:flex; align-items:center; gap:6px; }
 .pet-gomoku-heading h2 { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; }
-.pet-gomoku-players { margin:8px 0 5px; }
-.pet-gomoku-player { flex:1; display:flex; align-items:center; gap:5px; min-width:0; padding:5px; border:1px solid var(--line,#ebded3); border-radius:8px; }
-.pet-gomoku-player > span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
-.pet-gomoku-player:last-child { justify-content:flex-end; }
-.pet-gomoku-key { width:13px; height:13px; border-radius:50%; flex:none; }
-.pet-gomoku-strip { justify-content:space-between; margin-block:5px; min-height:22px; color:var(--muted,#716055); font-size:11px; }
-.pet-gomoku-status { color:var(--accent,#a53620); }
-.pet-gomoku-board { display:grid; grid-template-columns:13px minmax(0,1fr); grid-template-rows:13px minmax(0,1fr); width:min(100%,432px); margin:auto; padding:4px; border:1px solid #c18d62; border-radius:9px; background:linear-gradient(135deg,#f9e1b8,#eebf7d); color:#4d2f1c; }
+.pet-gomoku-players {
+  justify-content:space-between; min-height:60px; padding:7px 10px; margin-bottom:9px;
+  background:linear-gradient(108deg,#fff0dc,#fff8ee 60%,var(--pet-surface));
+  border:1px solid #f1d6b8; border-radius:var(--pet-radius-card);
+}
+.pet-gomoku-player { flex:1; display:flex; align-items:center; gap:7px; min-width:0; }
+.pet-gomoku-copy { display:grid; min-width:0; gap:3px; }
+.pet-gomoku-copy span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-weight:650; font-size:13px; }
+.pet-gomoku-player:last-child { flex-direction:row-reverse; text-align:end; }
+.pet-gomoku-player:last-child .pet-gomoku-status { justify-self:end; }
+.pet-gomoku-key { width:25px; height:25px; border-radius:50%; flex:none; box-shadow:0 2px 3px #49230245; }
+.pet-gomoku-record { text-align:center; color:var(--pet-muted); font-size:11px; }
+.pet-gomoku-record b { display:block; margin-top:3px; color:var(--pet-text); font-size:12px; }
+.pet-gomoku-strip { flex-wrap:wrap; justify-content:space-between; margin-top:8px; min-height:21px; color:var(--pet-muted); font-size:12px; }
+.pet-gomoku-last::before { content:''; display:inline-block; width:6px; height:6px; border-radius:50%; margin:0 5px 2px 0; background:#d95321; }
+.pet-gomoku-strip strong { margin-left:auto; color:var(--pet-accent); }
+.pet-gomoku-status { color:var(--pet-accent); }
+.pet-gomoku-player .pet-gomoku-status { justify-self:start; padding:2px 7px; background:#ffdfbe; border-radius:12px; font-size:11px; }
+.pet-gomoku-board,.pet-gomoku-snapshot {
+  background:repeating-linear-gradient(93deg,transparent 0 4px,#ad5d1306 5px,transparent 7px 11px),linear-gradient(125deg,#ffe3ad,#f7cf92 60%,#edbb78);
+  border:1px solid #c89555; border-radius:12px; color:#754720;
+}
+.pet-gomoku-board {
+  display:grid; grid-template-columns:14px minmax(0,1fr); grid-template-rows:14px minmax(0,1fr);
+  width:min(100%,432px); margin:auto; padding:7px 11px 11px 7px;
+  box-shadow:inset 0 0 0 3px #ffebc044,0 3px 0 #c89258,0 5px 10px #7e49151c;
+}
 .pet-gomoku-letters { grid-area:1/2/2/3; display:grid; grid-template-columns:repeat(15,minmax(0,1fr)); }
 .pet-gomoku-numbers { grid-area:2/1/3/2; display:grid; grid-template-rows:repeat(15,minmax(0,1fr)); }
-.pet-gomoku :is(.pet-gomoku-letters,.pet-gomoku-numbers) > span { display:grid; place-items:center; line-height:1; font-size:8px; }
+.pet-gomoku :is(.pet-gomoku-letters,.pet-gomoku-numbers) > span { display:grid; place-items:center; line-height:1; font-size:10px; }
 .pet-gomoku-grid { grid-area:2/2/3/3; display:grid; grid-template-columns:repeat(15,minmax(0,1fr)); grid-template-rows:repeat(15,minmax(0,1fr)); aspect-ratio:1/1; }
 .pet-gomoku-grid .pet-gomoku-spot { position:relative; display:grid; place-items:center; appearance:none; min-width:0; min-height:0; padding:0; border:0; border-radius:0; background:transparent; aspect-ratio:1/1; isolation:isolate; }
 .pet-gomoku-grid .pet-gomoku-spot[aria-disabled=true] { cursor:default; }
 .pet-gomoku-grid .pet-gomoku-spot:focus-visible { outline:2px solid #6f351d; outline-offset:-1px; z-index:2; }
-.pet-gomoku-spot::before,.pet-gomoku-spot::after { position:absolute; content:''; background:#986b47; pointer-events:none; }
+.pet-gomoku-spot::before,.pet-gomoku-spot::after { position:absolute; content:''; background:#a57344; pointer-events:none; }
 .pet-gomoku-spot::before { inset:50% 0 auto; height:1px; }
 .pet-gomoku-spot::after { inset:0 auto 0 50%; width:1px; }
 .pet-gomoku-spot.edge-left::before { left:50%; }
@@ -25,18 +44,18 @@
 .pet-gomoku-spot.edge-top::after { top:50%; }
 .pet-gomoku-spot.edge-bottom::after { bottom:calc(50% - 1px); }
 .pet-gomoku-grid .pet-gomoku-spot[aria-disabled=false]:hover { background:#fff4; }
-.pet-gomoku-star { position:absolute; z-index:1; width:22%; aspect-ratio:1; border-radius:50%; background:#986b47; }
-.pet-gomoku-stone { position:absolute; z-index:1; width:80%; aspect-ratio:1; border-radius:50%; box-shadow:0 1px 2px #28180b70; pointer-events:none; }
+.pet-gomoku-star { position:absolute; z-index:1; width:22%; aspect-ratio:1; border-radius:50%; background:#a57344; }
+.pet-gomoku-stone { position:absolute; z-index:1; width:90%; aspect-ratio:1; border-radius:50%; box-shadow:0 1px 2px #28180b70; pointer-events:none; }
 .pet-gomoku-stone--black { background:radial-gradient(circle at 34% 24%,#626271,#211e26 75%); border:1px solid #242128; }
 .pet-gomoku-stone--white { background:radial-gradient(circle at 32% 23%,#fff,#e8ded0 73%); border:1px solid #a88f72; }
-.pet-gomoku-stone--latest { outline:2px solid #9e401d; outline-offset:0; }
+.pet-gomoku-stone--latest { box-shadow:0 1px 3px #49230255; }
 .pet-gomoku-stone--latest::before { position:absolute; content:''; inset:34%; background:#cf6139; border-radius:100%; }
-.pet-gomoku-stone--draft { opacity:.62; outline:2px dashed #7e3d22; }
+.pet-gomoku-stone--draft { opacity:.68; outline:2px dashed #ac3405; outline-offset:1px; }
 .pet-gomoku-stone--winning { outline:2px solid #2d7153; }
-.pet-gomoku-footer { flex-wrap:wrap; margin-top:8px; }
+.pet-gomoku-footer { flex-wrap:wrap; margin-top:3px; }
 .pet-gomoku-caption { flex:1 1 105px; color:var(--muted,#716055); font-size:11px; }
-.pet-gomoku .pet-gomoku-button { background:var(--pet-accent-soft); color:var(--pet-text); border:1px solid var(--pet-line); border-radius:var(--pet-radius-control); min-height:var(--pet-control-height); padding:3px 8px; white-space:nowrap; font-weight:650; font-size:12px; }
-.pet-gomoku .pet-gomoku-primary { background:var(--pet-accent); color:var(--pet-on-accent); border-color:transparent; }
+.pet-gomoku .pet-gomoku-button { background:var(--pet-field); color:var(--pet-text); border:1px solid var(--pet-outline); border-radius:var(--pet-radius-control); min-height:var(--pet-control-height); padding:3px 8px; white-space:nowrap; font-weight:650; font-size:12px; }
+.pet-gomoku .pet-gomoku-primary { flex:1 0 auto; background:linear-gradient(110deg,#d76020,var(--pet-accent)); color:var(--pet-on-accent); border-color:transparent; }
 .pet-gomoku .pet-gomoku-primary:enabled:hover { background:var(--pet-accent-hover); }
 .pet-gomoku .pet-gomoku-button:disabled { opacity:.48; }
 .pet-gomoku .pet-gomoku-error { margin-top:5px; color:var(--pet-danger); font-size:12px; overflow-wrap:anywhere; }
@@ -45,3 +64,16 @@
 
 .pet-gomoku-end-panel { display:flex; flex-wrap:wrap; justify-content:flex-end; align-items:center; gap:6px; margin-top:8px; padding:8px; background:var(--pet-canvas,#f8f2eb); border:1px solid var(--pet-line,#eee4dc); border-radius:9px; }
 .pet-gomoku-end-panel p { flex:1 0 100%; margin:0; font-size:12px; }
+
+.pet-gomoku-footer .pet-gomoku-unselect { order:1; }
+.pet-gomoku-footer .pet-gomoku-primary { order:2; }
+.pet-gomoku-footer .pet-gomoku-primary:enabled::before { content:'✓'; margin-right:6px; }
+.pet-gomoku-end { border-color:#f4d6c8; }
+@media (max-width:390px) {
+  .pet-gomoku-key { width:16px; height:16px; }
+  .pet-gomoku-players { padding:6px; }
+  .pet-gomoku-player { gap:4px; }
+  .pet-gomoku-record b { font-size:11px; }
+  .pet-gomoku-copy span { font-size:12px; }
+  .pet-gomoku-strip { font-size:11px; }
+}

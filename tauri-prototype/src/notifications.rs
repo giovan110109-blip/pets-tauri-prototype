@@ -27,6 +27,10 @@ impl Item{
     fn conversation(&self)->Option<&str>{
         self.target["mode"].as_str()?.strip_prefix("message/")?.rsplit_once('/').map(|(conv,_)|conv)
     }
+    fn badge_unread(&self,t:i64)->bool{
+        self.unread(t) && (self.key.starts_with("game/") && self.current(t) ||
+            self.key.starts_with("message/") && matches!(self.category.as_str(),"messages"|"interactions"))
+    }
     fn unread(&self,t:i64)->bool{!self.read && (self.status=="notice" || self.current(t))}
     fn finish(&mut self,status:&str){self.status=status.into();self.read=true;}
     fn current(&self,t:i64)->bool{self.status=="pending"&&self.expires.is_none_or(|end|end>t)}
@@ -109,9 +113,19 @@ impl Saved{
         self.record(Item::new(format!("summary/{t}"),"summary","免打扰已结束".into(),msg.clone(),t,Value::Null));
         Some(msg)
     }
+    #[cfg(test)]
     fn counts(&self,t:i64)->(usize,usize){
         let (other,games)=self.pending_actions(t);
         (self.items.iter().filter(|x|x.unread(t)).count(),other+games.len())
+    }
+    fn record_local(&mut self,id:&str,title:&str,popup:bool){
+        let key=format!("reminder/{id}");
+        // A snoozed occurrence reuses its ID when it fires again.
+        self.items.retain(|i|i.key!=key);
+        let mut row=Item::new(key,"reminders",title.chars().take(60).collect(),
+            if popup{"本机提醒"}else{"静默期间的本机提醒"}.into(),now(),Value::Null);
+        row.read=true;
+        self.record_with_popup(row,Some(popup));
     }
     fn reconcile_local(&mut self,shown:&BTreeSet<String>)->bool{
         let mut changed=false;
@@ -143,6 +157,17 @@ impl Saved{
             }
         }
     }
+    fn apply_chat_read(&mut self,conv:&str,id:&str,seq:Option<u64>,batch:Option<&[Value]>,all:bool)->BTreeSet<String>{
+        if let Some(batch)=batch.filter(|_|!all) {
+            let exact=batch.iter().filter_map(Value::as_str).map(str::to_owned).collect::<BTreeSet<_>>();
+            for item in &mut self.items {
+                if item.conversation()==Some(conv) && item.key.strip_prefix("message/").is_some_and(|mid|exact.contains(mid)){
+                    item.read=true;
+                }
+            }
+            exact
+        } else {self.read_through(conv,id,seq,all)}
+    }
     fn read_through(&mut self,conv:&str,id:&str,seq:Option<u64>,all:bool)->BTreeSet<String>{
         let mut cleared=BTreeSet::new();
         for item in self.items.iter_mut().filter(|i|i.conversation()==Some(conv)&&i.category!="games"){
@@ -162,6 +187,7 @@ impl Saved{
             if i.key.strip_prefix("message/").is_some_and(|old|old<id){i.finish("handled");}
         }
     }
+    #[cfg(test)]
     fn pending_actions(&self,t:i64)->(usize,BTreeSet<String>){
         let mut other=0;
         let mut games=BTreeSet::new();
@@ -181,13 +207,14 @@ impl Saved{
         rows
     }
     fn envelope_rows(&self,t:i64)->BTreeMap<String,&Item>{
-        // Local timer occurrences still belong in the reminder window and notification center.
-        self.desktop_rows(t).into_iter().filter(|(_,row)|!row.key.starts_with("reminder/")).collect()
+        self.desktop_rows(t).into_iter().filter(|(_,row)|row.current(t) &&
+            (row.key.starts_with("game/") || row.category=="interactions" && row.badge_unread(t))).collect()
     }
     fn desktop_counts(&self,t:i64)->Value{
-        let (other,games)=self.pending_actions(t);
         let rows=self.envelope_rows(t);
-        json!({"ok":true,"unread":self.items.iter().filter(|x|x.unread(t)).count(),
+        let games=rows.keys().filter_map(|key|key.strip_prefix("game/")).collect::<Vec<_>>();
+        let other=rows.len()-games.len();
+        json!({"ok":true,"unread":self.items.iter().filter(|x|x.badge_unread(t)).count(),
             "pending":other+games.len(),"pendingOther":other,"pendingGameKeys":games,
             "reminderCount":rows.len(),"soleReminder":(rows.len()==1).then(||rows.values().next().unwrap().key.as_str())})
     }
@@ -247,7 +274,7 @@ pub(crate) fn release_checked(app:&AppHandle,owner:&str,token:&str,version:Optio
 }
 fn omit_action_duplicates(chats:&mut Vec<Value>,saved:&Saved,t:i64){
     // Only subtract unread message IDs that also have a live action in this conversation.
-    let actions=saved.items.iter().filter(|i|i.current(t)&&i.category=="interactions")
+    let actions=saved.items.iter().filter(|i|i.current(t)&&i.category=="interactions"&&i.badge_unread(t))
         .filter_map(|i|Some((i.conversation()?,i.key.strip_prefix("message/")?))).collect::<BTreeSet<_>>();
     chats.retain_mut(|row|{
         let Some(conv)=row["conversation"].as_str() else{return true};
@@ -279,6 +306,7 @@ fn desktop_payload(app:&AppHandle,owner:&str,token:&str)->Value{
     let mut counts=app.state::<Center>().change(owner,false,|s|s.desktop_counts(now())).unwrap_or_else(|_|Saved::default().desktop_counts(now()));
     let (_,exact)=app.state::<crate::chat_sync::Snapshot>().unread_summary(token);
     let chats=desktop_chats(app,owner,token).len();
+    counts["pending"]=json!(counts["reminderCount"].as_u64().unwrap_or(0)+chats as u64);
     counts["unreadChats"]=json!(chats);counts["unreadChatsExact"]=json!(exact);
     counts
 }
@@ -357,17 +385,9 @@ pub(crate) fn consume_game(app:&AppHandle,owner:&str,token:&str,kind:&str,id:&st
 pub fn read_chat(app:&AppHandle,owner:&str,token:&str,conv:&str,id:&str,seq:Option<u64>,batch:Option<&[Value]>,data:&Value){
     let all=data["ordinaryUnreadCount"]==0 || data["unread"]==false;
     let ids=app.state::<Center>().change(owner,true,|s|{
-        if let Some(batch)=batch {
-            let exact=batch.iter().filter_map(Value::as_str).map(str::to_owned).collect::<BTreeSet<_>>();
-            for item in &mut s.items {
-                if item.conversation()==Some(conv) && item.key.strip_prefix("message/").is_some_and(|mid|exact.contains(mid)){
-                    item.read=true;
-                }
-            }
-            exact
-        } else {s.read_through(conv,id,seq,all)}
+        s.apply_chat_read(conv,id,seq,batch,all)
     }).unwrap_or_default();
-    crate::bubble::prune(app,token,|kind,c,mid,_|kind=="message" && c==Some(conv) && ((batch.is_none() && (all||mid==id))||ids.contains(mid)));
+    crate::bubble::prune(app,token,|kind,c,mid,_|kind=="message" && c==Some(conv) && (all||(batch.is_none()&&mid==id)||ids.contains(mid)));
 }
 /// Receipt and read state are distinct. Retry is safe because the receipt is idempotent.
 pub(crate) async fn confirm_received(app:&AppHandle,owner:&str,token:&str,conv:&str,id:&str)->Value{
@@ -522,6 +542,7 @@ pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value],s
                 if latest&&row["footballReplied"]!=true{item=item.pending(None);}
                 else{item.finish("handled");}
             }
+            if category=="reminders"{item.read=true;}
             state.record(item);
         }
         for i in &mut state.items{
@@ -537,15 +558,13 @@ pub fn incoming(app:&AppHandle,owner:&str,token:&str,data:&Value,rows:&[Value],s
     }
 }
 pub fn reminder(app:&AppHandle,owner:&str,id:&str,title:&str,popup:bool){
-    let key=format!("reminder/{id}");
-    let _=app.state::<Center>().change(owner,true,|s|{
-        // A postponed occurrence can become due again with the same stable ID.
-        s.items.retain(|i|i.key!=key || i.current(now()) || i.status!="handled");
-        let row=Item::new(key,"reminders",title.chars().take(60).collect(),
-            if popup{"本机提醒"}else{"静默期间的本机提醒"}.into(),now(),Value::Null);
-        s.record_with_popup(if popup{row.pending(None)}else{let mut row=row;row.read=true;row},Some(popup));
-    });
+    let _=app.state::<Center>().change(owner,true,|s|s.record_local(id,title,popup));
     changed(app);
+}
+pub(crate) fn retire_local_reminders(app:&AppHandle,owner:&str,token:&str){
+    if !current(app,owner,token){return;}
+    let updated=app.state::<Center>().change(owner,true,|s|s.reconcile_local(&BTreeSet::new())).unwrap_or(false);
+    if updated{changed(app);}
 }
 pub(crate) fn reconcile_reminders(app:&AppHandle,owner:&str,token:&str){
     if !current(app,owner,token){return;}
@@ -722,12 +741,12 @@ fn display(app:&AppHandle,owner:&str,token:&str)->Value{
     let dir=app.state::<crate::chat_sync::Snapshot>().cached_directory(token).unwrap_or_default();
     let chats=desktop_chats(app,owner,token);
     let data=app.state::<Center>().change(owner,false,|s|{
-        let (unread,pending)=s.counts(t);
+        let unread=s.items.iter().filter(|i|i.badge_unread(t)).count();
         let mut items=s.items.iter().cloned().collect::<Vec<_>>();
-        for i in &mut items{if !i.unread(t){i.read=true;}if i.status=="pending"&&i.expires.is_some_and(|v|v<=t){i.finish("expired");}}
+        for i in &mut items{if !i.badge_unread(t){i.read=true;}if i.status=="pending"&&i.expires.is_some_and(|v|v<=t){i.finish("expired");}}
         items.sort_by_key(|i|std::cmp::Reverse(i.at));
-        let attention=s.desktop_rows(t).into_values().map(|row|row.key.as_str()).collect::<Vec<_>>();
-        json!({"items":items,"attention":attention,"unread":unread,"unreadChats":chats.len(),"pending":pending,"gameMuted":s.game_muted,"quietUntil":s.quiet_until,"quietTargets":s.quiet_targets,"policy":s.policy,"supportsPresentation":cfg!(target_os="windows")})
+        let attention=s.envelope_rows(t).into_values().map(|row|row.key.as_str()).collect::<Vec<_>>();
+        json!({"items":items,"attention":attention,"unread":unread,"unreadChats":chats.len(),"pending":attention.len()+chats.len(),"gameMuted":s.game_muted,"quietUntil":s.quiet_until,"quietTargets":s.quiet_targets,"policy":s.policy,"supportsPresentation":cfg!(target_os="windows")})
     }).unwrap_or_default();
     let previews=dir["previews"].as_array();
     let mut peers=dir["friendships"].as_array().into_iter().flatten().filter_map(|r| {
@@ -992,6 +1011,27 @@ mod tests{
             json!({"mode":format!("message/{conv}/{id}"),"seq":seq,"canReply":true}))
     }
     #[test]
+    fn only_live_games_and_unread_chat_messages_light_badges(){
+        let mut s=Saved::default();let t=now();
+        s.record(friend(t));
+        for (key,category) in [("message/reminder","reminders"),("message/result","games"),("update/1","updates"),("summary/1","summary")]{
+            s.record(Item::new(key.into(),category,String::new(),String::new(),t,Value::Null));
+        }
+        let mut photo=incoming_message("a","1",0).pending(None);
+        photo.category="interactions".into();photo.target["interaction"]=json!("photo");
+        s.record(photo);
+        s.record(incoming_message("a","2",0));
+        assert_eq!(s.desktop_counts(t)["unread"],2);
+        s.apply_chat_read("a","",None,Some(&[json!("2")]),false);
+        assert_eq!(s.desktop_counts(t)["unread"],1);
+        s.apply_chat_read("a","",None,Some(&[json!("2")]),true);
+        assert_eq!(s.desktop_counts(t)["unread"],0);
+        assert!(s.envelope_rows(t).is_empty());
+        assert!(s.items.iter().any(|i|i.key=="message/1"&&i.current(t)));
+        s.record(Item::new("game/draw/x/1".into(),"games",String::new(),String::new(),t,Value::Null).pending(None));
+        assert_eq!(s.desktop_counts(t)["soleReminder"],"game/draw/x/1");
+    }
+    #[test]
     fn partial_read_respects_group_sequence_and_never_clears_another_chat(){
         let mut s=Saved::default();
         let group=format!("pet-group:{GROUP}");
@@ -1036,8 +1076,16 @@ mod tests{
         s.read_through("a","3",None,true);
         assert_eq!(s.counts(now()),(1,2));
         assert_eq!(s.desktop_rows(now()).len(),2);
+        assert_eq!(s.desktop_counts(now())["soleReminder"],"message/2");
+        s.read_through("b","2",None,true);
+        assert_eq!(s.desktop_counts(now())["reminderCount"],0);
+        assert_eq!(s.desktop_rows(now()).len(),2);
+        // Reading the notification alone cannot hide a server-side unread chat.
+        let mut chats=vec![json!({"conversation":"a","count":1,"latestId":"3"})];
+        omit_action_duplicates(&mut chats,&s,now());
+        assert_eq!(chats.len(),1);
         s.retire_ball("a","4");
-        assert_eq!(s.counts(now()),(1,1));
+        assert_eq!(s.counts(now()),(0,1));
     }
     #[test]
     fn actionable_interaction_subtracts_only_itself_from_mixed_unread(){
@@ -1172,7 +1220,7 @@ mod release_notice_tests{
 
 #[cfg(test)]
 #[test]
-fn desktop_pending_keys_merge_game_versions_without_merging_friends_or_expired_items(){
+fn desktop_pending_keys_merge_game_versions_and_exclude_friends_and_expired_items(){
     let t=now();
     let mut s=Saved::default();
     for key in ["game/gomoku/abc/1","game/gomoku/abc/2","game/draw/abc/2","friend/alice","friend/bob"]{
@@ -1186,9 +1234,9 @@ fn desktop_pending_keys_merge_game_versions_without_merging_friends_or_expired_i
     s.record(Item::new("reminder/today".into(),"reminders",String::new(),String::new(),t,Value::Null));
     s.record(Item::new("message/chat".into(),"messages",String::new(),String::new(),t,Value::Null));
     let counts=s.desktop_counts(t);
-    assert_eq!(counts["reminderCount"],4);
-    assert_eq!(counts["pending"],4);
-    assert_eq!(counts["pendingOther"],2);
+    assert_eq!(counts["reminderCount"],2);
+    assert_eq!(counts["pending"],2);
+    assert_eq!(counts["pendingOther"],0);
     assert_eq!(counts["pendingGameKeys"],json!(["draw/abc","gomoku/abc"]));
 }
 
@@ -1209,6 +1257,23 @@ fn consumed_round_only_retires_its_action_and_preserves_other_games(){
     assert_eq!(s.desktop_rows(t).len(),1);
 }
 
+
+#[cfg(test)]
+#[test]
+fn local_popups_are_history_only_from_the_start(){
+    let mut s=Saved::default();let t=now();
+    s.record_local("fixed/water/1","该喝水了",true);
+    s.record_local("fixed/eyes/1","让眼睛休息一下",true);
+    s.record_local("fixed/water/1","再次喝水",true);
+    s.record_local("custom/walk/1","走路",false);
+    assert_eq!(s.items.len(),3);
+    assert_eq!(s.items[1].title,"再次喝水");
+    assert!(s.items.iter().all(|i|i.read && i.status=="notice"));
+    assert_eq!(s.counts(t),(0,0));
+    assert!(s.desktop_rows(t).is_empty());
+    s.record(Item::new("message/friend".into(),"reminders","好友提醒".into(),String::new(),t,Value::Null));
+    assert_eq!(s.desktop_counts(t)["unread"],0);
+}
 
 #[cfg(test)]
 #[test]
@@ -1244,5 +1309,5 @@ fn local_timer_occurrences_stay_in_history_but_never_count_for_the_pet_envelope(
     assert_eq!(s.desktop_counts(t)["reminderCount"],1);
     assert_eq!(s.desktop_counts(t)["soleReminder"],"game/draw/one/1");
     s.record(Item::new("friend/alice".into(),"pending","好友请求".into(),String::new(),t,Value::Null).pending(None));
-    assert_eq!(s.desktop_counts(t)["reminderCount"],2);
+    assert_eq!(s.desktop_counts(t)["reminderCount"],1);
 }

@@ -292,7 +292,7 @@
       owner:context.owner, canInvite:context.canInvite, standalone:true,onRoundVisible,
       refresh:()=>loadOverview(true),close: () => play(null), onNotice: fn => { notify = fn } })
     // Mounted games have their own back control; history and failed mounts use the titlebar back.
-    $('home').hidden=Boolean($('round').querySelector?.('[data-pet-back]'))
+    $('home').hidden=Boolean($('round').querySelector?.('[data-pet-back]') || document.querySelector('.game-titlebar .pet-gomoku-heading'))
   }
   async function route() {
     if(disposed)return

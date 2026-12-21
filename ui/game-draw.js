@@ -30,6 +30,38 @@
     if (run) b.addEventListener('click', run)
     return b
   }
+  const icons = {
+    book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+    stats:'M3 20h18M6 16V9m6 7V4m6 12v-5',
+    shuffle:'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3q2 0 4-3m4-6q2-3 4-3h3m-3-3 3 3-3 3',
+    pen:'m3 21 5-1L21 7l-4-4L4 16zM14 6l4 4M4 16l4 4',
+    erase:'m3 14 11-11 7 7-10 11H9zM8 9l7 7m-4 5h10',
+    undo:'M9 4 3 10l6 6M3 10h12a5 5 0 0 1 0 10h-3',
+    redo:'m15 4 6 6-6 6m6-6H9a5 5 0 0 0 0 10h3',
+    clear:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+    hint:'M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9zM10 21h4',
+    preview:'M2 12Q12-4 22 12 12 28 2 12zM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+    send:'m2 10 20-8-8 20-3-9zM11 13 22 2',
+    gallery:'M3 3h18v18H3zM3 17l6-6 5 5 3-3 4 4M17 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0',
+  }
+  function decorate(el, name, iconOnly = false) {
+    const ns = 'http://www.w3.org/2000/svg'
+    const svg = document.createElementNS(ns,'svg')
+    svg.setAttribute('viewBox','0 0 24 24')
+    svg.setAttribute('aria-hidden','true')
+    svg.classList.add('pet-draw-icon')
+    const path = document.createElementNS(ns,'path')
+    path.setAttribute('d',icons[name])
+    svg.append(path)
+    if (iconOnly) {
+      el.title = el.textContent
+      el.setAttribute('aria-label',el.title)
+      el.dataset.icon = name
+      el.replaceChildren($('span','pet-draw-sr',el.title))
+    }
+    el.prepend(svg)
+    return el
+  }
   function pointCount(strokes) {
     return strokes.reduce((n, s) => n + s.points.length, 0)
   }
@@ -186,7 +218,10 @@
       if (replayId) window.cancelAnimationFrame(replayId)
       replayId = 0
     }
+    const titlebar = standalone && document.querySelector('.game-titlebar')
+    let studioHeader
     function cleanup() {
+      studioHeader?.remove()
       disposed = true
       decision?.abort()
       clearInterval(inviteTimer)
@@ -234,6 +269,7 @@
       }
     }
     function base(title, hint) {
+      studioHeader?.remove()
       haltReplay()
       const header = $('div', 'pet-draw-heading')
       const back = button('', () => { cleanup(); close?.() })
@@ -275,7 +311,11 @@
       if(Array.isArray(stats))promptStats=stats.slice(-48).filter(s=>typeof s?.key==='string'&&Array.isArray(s.sample)).map(s=>({key:s.key,sample:s.sample.slice(-120)}))
     } catch {}
     function pickTerms(keep) {
-      const pool = terms.filter(t => (!category || t.category === category) && (!difficulty || (t.difficulty||'normal')===difficulty) && t.id !== draft.termId)
+      const pool = terms.filter(t => (!category || t.category === category) && (!difficulty || (t.difficulty||'normal')===difficulty))
+      if (keep || pool.length > 3) {
+        const index = pool.findIndex(t => t.id === draft.termId)
+        if (index >= 0) pool.splice(index,1)
+      }
       const fresh = pool.filter(t => !recent.includes(t.id))
       options = keep ? terms.filter(t => t.id === draft.termId) : []
       while (options.length < 3 && pool.length) {
@@ -285,7 +325,10 @@
         pool.splice(pool.indexOf(next),1)
         options.push(next)
       }
-      if (!options.length) return
+      if (!options.length) {
+        if (!keep) draft.termId = ''
+        return
+      }
       const newChoices=options.filter(t=>!keep||t.id!==draft.termId)
       if(newChoices.length){
         promptStats=recordPromptBatch(promptStats,(category||'全部')+'/'+(difficulty||'all'),newChoices.map(t=>t.id))
@@ -397,11 +440,19 @@
     }
     function compose() {
       const { body, header } = base('画给' + label)
-      if (directMulti && game) header.append(button('看画作',()=>{writing=false;render();void sync(true)}))
-      const term = draft.termId==='custom' ? {label:draft.customTerm||'自定义'} : terms.find(t => t.id === draft.termId)
-      const row = $('div', 'pet-draw-row pet-draw-between')
-      row.append($('strong', 'pet-draw-term', '题目：' + (term?.label || '')))
-      const choices = $('div', 'pet-draw-row')
+      body.classList.add('pet-draw-studio')
+      if (directMulti && game) header.append(decorate(button('看画作',()=>{
+        if (!pending) { writing=false; render(); void sync(true) }
+      }),'gallery'))
+      if (titlebar) {
+        studioHeader = header
+        titlebar.append(header)
+      }
+      const panel = $('section','pet-draw-topics')
+      const row = $('div','pet-draw-row pet-draw-filters')
+      row.append(decorate($('strong','pet-draw-term','选题'),'book'))
+      const choices = $('div','pet-draw-row pet-draw-choices')
+      const actions = $('div','pet-draw-row pet-draw-topic-actions')
       function shuffle() {
         pickTerms(Boolean(draft.strokes.length)||draft.termId==='custom')
         render()
@@ -425,13 +476,15 @@
         const o=$('option','',n);o.value=v;level.append(o)
       }
       level.value=difficulty;level.onchange=()=>{difficulty=level.value;shuffle()};row.append(level)
-      if (terms.length > 3) row.append(button('换一批',shuffle))
-      row.append(button('自定义',()=>{
-        if(draft.termId==='custom')return
+      if (terms.length > 3) actions.append(decorate(button('换一批',shuffle),'shuffle'))
+      const customButton = button('自定义',()=>{
+        if(draft.termId==='custom')return wrapper.querySelector('.pet-draw-custom')?.focus()
         if(draft.strokes.length)undoDraft=draft
         draft={...blank(),termId:'custom'};redoStrokes=[];saveDraft();render()
         wrapper.querySelector('.pet-draw-custom')?.focus()
-      }))
+      })
+      customButton.setAttribute('aria-pressed',String(draft.termId==='custom'))
+      actions.append(decorate(customButton,'pen'))
       for (const next of options) {
         const chosen = next.id === draft.termId
         const choice = button(next.label, () => {
@@ -445,16 +498,23 @@
         choice.setAttribute('aria-pressed',String(chosen))
         choices.append(choice)
       }
-      body.append(row,choices)
+      const topics = $('div','pet-draw-row pet-draw-options')
+      topics.append(choices,actions)
+      panel.append(row,topics)
+      body.append(panel)
       const summary=repeatStats(promptStats.find(s=>s.key===(category||'全部')+'/'+(difficulty||'all'))?.sample||[])
-      if(summary.shown && showStats)body.append($('p','pet-draw-muted','最近 '+summary.shown+' 个候选 · 重复 '+Math.round(100*summary.repeated/summary.shown)+'%'))
-      row.append(button(showStats?'收起统计':'题库统计',()=>{showStats=!showStats;render()}))
-
+      const stats = button(showStats?'收起统计':'题库统计',()=>{showStats=!showStats;render()})
+      stats.title = stats.textContent
+      stats.setAttribute('aria-expanded',String(showStats))
+      row.append(decorate(stats,'stats'))
+      if (showStats) panel.append($('p','pet-draw-muted',summary.shown
+        ? '最近 '+summary.shown+' 个候选 · 重复 '+Math.round(100*summary.repeated/summary.shown)+'%' : '当前筛选暂无记录'))
+      if (!choices.childElementCount) choices.append($('span','pet-draw-muted','暂无匹配题目'))
       if(draft.termId==='custom'){
         const custom=$('input','pet-field pet-draw-custom');custom.placeholder='自定义题目';custom.maxLength=24
         custom.value=draft.customTerm||'';custom.setAttribute('aria-label','自定义题目')
         custom.oninput=()=>{draft.customTerm=custom.value;saveDraft();update()}
-        body.append(custom)
+        panel.append(custom)
       }
       const { canvas, ctx } = getCanvas(body, true)
       if (!ctx) { note('画板无法加载。', true); return }
@@ -464,8 +524,9 @@
       const toolbar = $('div', 'pet-draw-row pet-draw-palette')
       function toolState() {
         for (const [c, b] of colorButtons) b.setAttribute('aria-pressed', String(!erase && brush === c))
-        brushBtn.textContent = width === 4 ? '细笔' : '粗笔'
-        brushBtn.setAttribute('aria-pressed', String(!erase && width === 9))
+        brushBtn.lastChild.textContent = width === 4 ? '细笔' : '粗笔'
+        brushBtn.title = erase ? '使用画笔' : width === 4 ? '切换粗笔' : '切换细笔'
+        brushBtn.setAttribute('aria-pressed', String(!erase))
         eraseBtn.setAttribute('aria-pressed', String(erase))
       }
       colorButtons = PALETTE.map(([name, color]) => {
@@ -477,8 +538,9 @@
         toolbar.append(b)
         return [color, b]
       })
-      brushBtn = button('细笔', () => { width = width === 4 ? 9 : 4; erase = false; toolState() })
+      brushBtn = button('细笔', () => { if (!erase) width = width === 4 ? 9 : 4; erase = false; toolState() })
       eraseBtn = button('橡皮', () => { erase = !erase; toolState() })
+      eraseBtn.title = '橡皮'
       const undo = button('撤销', () => {
         if (active != null) return
         if (!draft.strokes.length && undoDraft) {
@@ -502,13 +564,20 @@
         const s=redoStrokes.pop();draft.strokes.push(s);totalPoints+=s.points.length
         paint(ctx,draft.strokes);saveDraft();update()
       })
-      toolbar.append(brushBtn, eraseBtn, undo,redo)
+      toolbar.append(decorate(brushBtn,'pen'),decorate(eraseBtn,'erase'),
+        decorate(undo,'undo',true),decorate(redo,'redo',true))
       body.append(toolbar)
       const hint=$('input','pet-field pet-draw-hint');hint.placeholder='给对方的提示（可选）';hint.maxLength=48
       hint.value=draft.hint||'';hint.setAttribute('aria-label','可选提示')
       hint.hidden=!hint.value
       hint.oninput=()=>{draft.hint=hint.value;saveDraft()}
-      body.append(button('添加提示',()=>{hint.hidden=!hint.hidden;if(!hint.hidden)hint.focus()}),hint)
+      const addHint = button('添加提示',()=>{
+        hint.hidden=!hint.hidden
+        addHint.setAttribute('aria-expanded',String(!hint.hidden))
+        if (!hint.hidden) hint.focus()
+      })
+      addHint.setAttribute('aria-expanded',String(!hint.hidden))
+      body.append(hint)
       const footer = $('div', 'pet-draw-row pet-draw-footer')
       const clear = button('清空', () => {
         if (active != null) return
@@ -552,16 +621,20 @@
       send.classList.add('pet-draw-fill')
       const preview=button('预览',()=>{
         const next=canvas.classList.toggle('preview-only')
-        preview.textContent=next?'继续编辑':'预览'
-        toolState()
+        preview.lastChild.textContent=next?'继续编辑':'预览'
+        preview.setAttribute('aria-pressed',String(next))
+        panel.hidden=toolbar.hidden=addHint.hidden=next
+        hint.readOnly=next
+        hint.hidden=next ? !hint.value.trim() : addHint.getAttribute('aria-expanded')!=='true'
       })
-      footer.append(clear,preview,send)
+      toolbar.append(decorate(clear,'clear',true))
+      footer.append(decorate(addHint,'hint'),decorate(preview,'preview'),decorate(send,'send'))
       body.append(footer)
       function update() {
         clear.disabled = !draft.strokes.length
         undo.disabled = clear.disabled && !undoDraft
         redo.disabled=!redoStrokes.length
-        send.disabled = !draft.strokes.some(s => !s.erase) || draft.termId==='custom'&&!draft.customTerm?.trim()
+        send.disabled = !draft.termId || !draft.strokes.some(s => !s.erase) || draft.termId==='custom'&&!draft.customTerm?.trim()
       }
       function point(e) {
         const r = canvas.getBoundingClientRect()

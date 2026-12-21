@@ -54,12 +54,22 @@ function fixture() {
         await route()
         notify([{...player,kind:'gomoku',gameId:'new',version:3}])
         click('继续下棋'); await wait()
+        const {resultBoard} = window.PetGomoku
+        check(!resultBoard({moves:[15,15],line:[]}) && !resultBoard({moves:[225],line:[]}), 'reject invalid snapshots')
+        const result = resultBoard({moves:[0,15,1,16,2,17,3,18,4],line:[0,1,2,3,4]},'你赢了','黑棋获胜')
+        document.body.append(result)
+        result.querySelector('button').click()
+        const review = document.querySelector('.pet-gomoku-review')
+        const pixel = review.querySelector('canvas').getContext('2d').getImageData(120,40,1,1).data
+        check(review.open && pixel[0] > 230 && pixel[1] < 150 && writes.length===1,'read-only review highlights the winning line')
+        review.querySelector('button').click()
+        result.remove()
         document.querySelector('.pet-gomoku-spot').click(); await wait()
         check(writes[1]?.path === 'gomoku/move' && writes[1].body.version === 3,'direct move')
         game = null
         notify([])
-        document.querySelector('#round [data-pet-back]').click(); click('你画我猜'); await wait()
-        const choices = () => [...document.querySelectorAll('.pet-draw-main > .pet-draw-row:nth-child(2) button')].map(b=>b.textContent)
+        document.querySelector('.pet-gomoku-heading [data-pet-back]').click(); click('你画我猜'); await wait()
+        const choices = () => [...document.querySelectorAll('.pet-draw-choices button')].map(b=>b.textContent)
         const previous = choices()
         click('换一批')
         check(previous.length === 3 && choices().every(v=>!previous.includes(v)),'fresh batch')
@@ -71,7 +81,7 @@ function fixture() {
         const rect = canvas.getBoundingClientRect()
         for (const type of ['pointerdown','pointerup']) canvas.dispatchEvent(new PointerEvent(type,{pointerId:2,button:0,clientX:rect.x+20,clientY:rect.y+20}))
         click('清空'); click('撤销')
-        document.querySelector('#round [data-pet-back]').click(); click('你画我猜'); await wait()
+        document.querySelector('[data-draw-back]').click(); click('你画我猜'); await wait()
         check(document.body.textContent.includes('已恢复'),'draft')
         check(document.querySelector('main').scrollWidth<=320,'overflow')
         document.body.dataset.result='PASS'

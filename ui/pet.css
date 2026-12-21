@@ -381,6 +381,11 @@ canvas:active {
 #pet-football-reply img { display: block; width: 100%; height: 100%; pointer-events: none; filter: drop-shadow(1px 3px 1.5px #141c2366); }
 #pet-football-reply:hover:not(:disabled), #pet-football-reply:focus-visible { background: #b0c6a8a1; outline: 2px solid #476b4e; outline-offset: -2px; }
 #pet-football-reply:disabled { cursor: wait; opacity: .65; }
+#pet-football-stars {
+  position: absolute; z-index: 14; pointer-events: none; opacity: 0; margin: -12px 0 0 -38px;
+  width: 76px; text-align: center; color: #ffe691; text-shadow: 0 1px 2px #82461d;
+  font: 22px/24px system-ui; white-space: nowrap;
+}
 #pet-football-flight { position: absolute; z-index: 13; width: 35px; height: 35px; left: 111px; top: 119px; pointer-events: none; }
 
 /* Decorative and click-through: stay within the scaled desktop-pet view. */

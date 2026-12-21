@@ -80,10 +80,12 @@ function refreshFootballCards() {
     if (!latest || compareMessages(message, latest) > 0) latest = message
     if (message.sender === 'pet' && message.footballReplyTo) replied.add(message.footballReplyTo)
   }
-  for (const { message, row, footballButton, footballStatus } of messages.values()) {
+  for (const entry of messages.values()) {
+    const { message, row, footballButton, footballStatus } = entry
     if (!isFootball(message)) continue
     // One football status per conversation, even for unrelated rallies.
     row.hidden = message !== latest
+    entry.footballRow = messages.get(latest.id).row
     if (!footballButton) continue
     const done = message.footballReplied === true || replied.has(message.id)
     const allowed = !mode && selected?.canSend && !isGroup(selected) && friends?.footballVersion === 1
@@ -106,8 +108,14 @@ function gameResultSummary(message) {
   }
   else if (outcome === 'closed') result = '提前揭晓 · 不计胜负'
   else result = '本局结果'
-  const detail=String(message.text || '')
-  return {title:result + ' · ' + name,detail}
+  const answers = []
+  if (message.gameKind === 'draw' && message.gameGuess &&
+      (outcome === 'miss' || (['sender','peer'].includes(outcome) && message.gameTerm))) {
+    answers.push([mine ? '我的答案' : '对方的答案',message.gameGuess])
+    if (outcome !== 'miss') answers.push(['正确答案',message.gameTerm])
+  }
+  const detail = answers.length ? answers.map(pair=>pair.join('：')).join('\n') : String(message.text || '')
+  return {title:result + ' · ' + name,detail,answers}
 }
 
 // Older servers send fixed reminder copy without a game ID. The button only
@@ -249,11 +257,12 @@ function rememberPosition() {
 function restoreAnchor() {
   const anchor=pendingAnchor
   if(!anchor || mode || anchor.key!==workspaceKey()) return false
-  const row=messages.get(anchor.id)?.row
+  const entry=messages.get(anchor.id)
+  const row=entry?.footballRow ?? entry?.row
   if(!row || row.hidden) return false
   conversation.scrollTop += row.getBoundingClientRect().top-conversation.getBoundingClientRect().top-anchor.offset
   if(anchor.explicit) {
-    if(messages.get(anchor.id)?.message?.recalledAt)showStatus('对方已撤回这条消息。')
+    if(entry.message?.recalledAt)showStatus('对方已撤回这条消息。')
     row.classList.add('notification-target')
     setTimeout(()=>row.classList.remove('notification-target'),1500)
   }
@@ -649,12 +658,32 @@ function addMessages(items, position, animateReactions = false) {
       const headline = document.createElement('strong')
       const summary=gameResultSummary(message)
       headline.textContent = summary.title
-      content.textContent = summary.detail
+      if (summary.answers.length) {
+        content.classList.add('draw-answers')
+        content.replaceChildren()
+        for (const [label,answer] of summary.answers) {
+          const caption = document.createElement('span')
+          caption.textContent = label + '：'
+          const value = document.createElement('b')
+          value.textContent = answer
+          content.append(caption,value)
+        }
+      } else content.textContent = summary.detail
       const outcome = message.gameOutcome
       const decisive = outcome === 'sender' || outcome === 'peer'
       if (decisive) bubble.dataset.result = (outcome === 'sender') === (message.sender === 'pet') ? 'won' : 'lost'
       else if (outcome === 'group' && message.gameLeader) bubble.dataset.result = 'rank'
-      bubble.append(headline,content,time)
+      const board = message.gameKind === 'gomoku' && !group && message.gameBoard &&
+        window.PetGomoku?.resultBoard(message.gameBoard,summary.title,summary.detail)
+      if (board) {
+        bubble.classList.add('gomoku-result')
+        const caption = document.createElement('div')
+        caption.className = 'gomoku-caption'
+        caption.append('五子棋',time)
+        headline.textContent = summary.title.split(' · ')[0]
+        content.textContent = summary.detail.replace(/^五子棋 · /,'')
+        bubble.append(caption,headline,content,board)
+      } else bubble.append(headline,content,time)
     } else if (message.kind === 'reminder') {
       bubble.classList.add('reminder-card')
       const heading = document.createElement('div')
@@ -867,7 +896,9 @@ async function markRead() {
   const viewport = conversation.getBoundingClientRect()
   const ids = []
   let latest
-  for (const { message, row } of messages.values()) {
+  for (const { message, row: originalRow, footballRow } of messages.values()) {
+    // Only exact reads can acknowledge folded passes without advancing past unseen text.
+    const row = exactRead && footballRow ? footballRow : originalRow
     if (row.hidden || message.recalledAt || message.sender !== 'admin' || cachedOnly.has(message.id)) continue
     if (exactRead ? visibleReads.has(message.id) : lastRead && compareMessages(message, lastRead) <= 0) continue
     const bounds = row.getBoundingClientRect()
@@ -994,8 +1025,11 @@ async function loadHistory(before, passive = false, fresh = false) {
       if (exactRead || firstUnreadOnOpen) legacyJump = false
     }
     if(!before&&typeof firstUnreadOnOpen!=='undefined'&&firstUnreadOnOpen&&!restoreConversation){
+      // Reserve the unread button's height before scrolling to the target.
+      updateUnreadJump()
       firstUnreadOnOpen=false
       if(!pendingAnchor&&typeof firstUnread==='string'){
+        if (messages.get(firstUnread)?.footballRow) cachedOnly.delete(firstUnread)
         pendingAnchor={id:firstUnread,key:workspaceKey(),offset:8,explicit:true}
       }
     }
@@ -1040,6 +1074,7 @@ async function loadHistory(before, passive = false, fresh = false) {
           return
         }
         if(pendingAnchor===anchor&&exact?.ok){
+          for (const row of exact.data.messages) cachedOnly.delete(row.id)
           addMessages(exact.data.messages,'earlier')
           restoreAnchor()
         }
@@ -1378,7 +1413,7 @@ function renderList() {
   const requests = !onlyUnread && !groups && !search ? incomingFriendRequests() : []
   const invitations = !onlyUnread && !groups && !search ? (friends?.groupInvitations || []).filter(i => i.status === 'pending') : []
   const signature = JSON.stringify([tab,onlyUnread, selected?.conversationId, search, requests, invitations, Boolean(friends), Array.isArray(friends?.groups), entries.map((entry) =>
-    [entry, unread.get(entry.conversationId), mentionedUnread.has(entry.conversationId), seenPreviews.get(entry.conversationId)])])
+    [entry, window.pet.chatPin?.(entry.conversationId), unread.get(entry.conversationId), mentionedUnread.has(entry.conversationId), seenPreviews.get(entry.conversationId)])])
   if (listSignature === signature) return
   listSignature = signature
   const list = document.querySelector('#conversation-items')
@@ -1409,7 +1444,7 @@ function renderList() {
     const copy = document.createElement('span')
     copy.className = 'identity-copy'
     const name = document.createElement('strong')
-    name.textContent = (window.pet.chatPin?.(entry.conversationId)?'置顶 · ':'')+conversationName(entry)
+    name.textContent = conversationName(entry)
     const preview = document.createElement('small')
     const result=message?.gameResult ? gameResultSummary(message) : undefined
     preview.textContent = message?.recalledAt?'消息已撤回':result ? result.title + ' · ' + result.detail : message
@@ -1437,6 +1472,7 @@ function renderList() {
     aside.append(badge)
     const control = button('', () => openConversation(conversations().find((row) => row.conversationId === entry.conversationId) ?? entry))
     control.className = 'directory-entry'
+    if (window.pet.chatPin?.(entry.conversationId)) control.classList.add('pinned')
     control.setAttribute('aria-current',String(entry.conversationId===selected?.conversationId))
     control.append(group ? groupAvatar(entry) : person(entry.peer).firstElementChild, copy, aside)
     list.append(control)

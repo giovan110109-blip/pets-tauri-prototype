@@ -42,8 +42,11 @@
       </nav>
     <section id="chat-list" class="directory" aria-labelledby="directory-title">
       <div class="directory-header">
-        <div class="contacts-bar"><h2 id="directory-title">最近聊天</h2><button id="only-unread" class="pill" type="button" aria-pressed="false">未读</button><button id="group-create" class="pill" type="button" hidden><span aria-hidden="true">＋</span> 创建群聊</button></div>
-        <label class="search-box"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4"/><path d="m12 12 4 4"/></svg><input id="conversation-search" type="search" autocomplete="off" aria-label="搜索会话" placeholder="搜索会话"></label>
+        <div class="contacts-bar"><h2 id="directory-title">最近聊天</h2><button id="group-create" class="pill" type="button" hidden><span aria-hidden="true">＋</span> 创建群聊</button></div>
+        <div class="conversation-filters">
+          <label class="search-box"><svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="4"/><path d="m12 12 4 4"/></svg><input id="conversation-search" type="search" autocomplete="off" aria-label="搜索会话" placeholder="搜索会话"></label>
+          <button id="only-unread" class="pill" type="button" aria-pressed="false">未读</button>
+        </div>
       </div>
       <div class="pet-window-body">
         <details id="group-invitations" hidden>

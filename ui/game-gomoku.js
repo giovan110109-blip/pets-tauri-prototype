@@ -24,6 +24,8 @@
     mounted.get(root)?.()
     const panel = node('section', 'pet-gomoku')
     root.replaceChildren(panel)
+    const titlebar = standalone && document.querySelector('.game-titlebar')
+    const head = node('div','pet-gomoku-heading')
     let done = false, pending = false, loaded = false, error = '', game = null
     let selected = null, nextRound = false, endTarget = null
     let quick = Boolean(standalone)
@@ -43,6 +45,7 @@
     const uri = 'gomoku?peerId=' + encodeURIComponent(target.peerId)
     function cleanup() {
       done = true
+      if (titlebar) head.remove()
       clearInterval(timer)
       document.removeEventListener("visibilitychange", resume)
       if (mounted.get(root) === cleanup) mounted.delete(root)
@@ -284,8 +287,7 @@
       if (!inScope()) return
       const focused = document.activeElement?.dataset?.coordinate
       panel.replaceChildren()
-      const head = node('header','pet-gomoku-heading')
-      head.append(node('h2','', '和'+targetLabel+'的五子棋'))
+      head.replaceChildren(node('h2','',titlebar ? '五子棋' : '和'+targetLabel+'的五子棋'))
       const reload = button('刷新','pet-gomoku-button',load)
       reload.disabled = pending
       if (standalone) {
@@ -308,7 +310,9 @@
       back.setAttribute('aria-label','返回游戏列表')
       back.title='返回游戏列表'
       head.append(reload,back)
-      panel.append(head)
+      if (titlebar) {
+        if (!head.isConnected) titlebar.append(head)
+      } else panel.append(head)
       if (!loaded) {
         const p = node('p','pet-gomoku-status',pending?'正在加载棋局…':error || '还未加载棋局')
         p.setAttribute('role',error?'alert':'status')
@@ -317,17 +321,6 @@
       }
       const showingGame = nextRound ? null : game
       const you = showingGame?.you === 'white' ? 'white' : 'black'
-      const players = node('div','pet-gomoku-players')
-      for (const [label,color] of [['我',you],[targetLabel,you === 'black' ? 'white' : 'black']]) {
-        const cell = node('div','pet-gomoku-player')
-        cell.append(node('i','pet-gomoku-key pet-gomoku-stone--'+color),node('span','',label+' · '+(color==='black'?'黑棋':'白棋')))
-        players.append(cell)
-      }
-      panel.append(players)
-      if (showingGame?.record && showingGame.status !== 'active') {
-        const {wins,losses,draws} = showingGame.record
-        panel.append(node('p','pet-gomoku-caption', '双方战绩 · 我 ' + wins + ' 胜 ' + losses + ' 负 ' + draws + ' 平'))
-      }
       const {shell,opponentLast} = drawBoard()
       let turn = !showingGame ? '你执黑，先下一子' : showingGame.status === 'expired' ? '邀请已超时'
         : showingGame.status === 'declined' ? ((showingGame.guestFirst ? you === 'black' : you === 'white') ? '你已拒绝邀请' : '好友已拒绝邀请')
@@ -336,13 +329,35 @@
         : showingGame.status === 'won' ? (showingGame.winner === you ? '你赢了' : '好友赢了')
           : showingGame.turn === you ? '轮到你了' : '等好友落子'
       if (pending) turn = '正在同步棋局…'
-      const strip = node('div','pet-gomoku-strip')
+      const players = node('div','pet-gomoku-players')
       const status = node('strong','pet-gomoku-status',turn)
       status.setAttribute('role','status')
-      strip.append(status)
+      const waiting = showingGame?.status === 'active' && showingGame.turn !== you && !showingGame.invite
+      const player = (label,color,active) => {
+        const cell = node('div','pet-gomoku-player')
+        const name = node('span','',label + ' · ' + (color==='black'?'黑棋':'白棋'))
+        name.title = name.textContent
+        const copy = node('div','pet-gomoku-copy')
+        copy.append(name)
+        if (active) copy.append(status)
+        cell.append(node('i','pet-gomoku-key pet-gomoku-stone--'+color),copy)
+        return cell
+      }
+      players.append(player('我',you,!waiting))
+      if (showingGame?.record) {
+        const {wins,losses,draws} = showingGame.record
+        const record = node('div','pet-gomoku-record')
+        record.append(node('span','','双方战绩'),node('b','',wins+' 胜 '+losses+' 负 '+draws+' 平'))
+        record.title = '我的战绩 · '+record.lastChild.textContent
+        players.append(record)
+      }
+      players.append(player(targetLabel,you==='black'?'white':'black',waiting))
+      const strip = node('div','pet-gomoku-strip')
       if (showingGame?.invite) strip.append(node('span','pet-gomoku-invite-clock'))
-      if (opponentLast) strip.append(node('span','', '好友最新一手 · '+coordinate(opponentLast.x,opponentLast.y)))
-      panel.append(strip,shell)
+      if (opponentLast) strip.append(node('span','pet-gomoku-last','好友最新一手 · '+coordinate(opponentLast.x,opponentLast.y)))
+      if (selected) strip.append(node('strong','', '已选 '+coordinate(selected.x,selected.y)+' · 尚未落子'))
+      else if (!strip.childElementCount) strip.append(node('span','','15 × 15 · 先连成五子获胜'))
+      panel.append(players,shell,strip)
       if (error) {
         const p = node('p','pet-gomoku-error',error)
         p.setAttribute('role','alert')
@@ -350,7 +365,6 @@
       }
       const foot = node('footer','pet-gomoku-footer')
       const ended = showingGame && showingGame.status !== 'active'
-      foot.append(node('span','pet-gomoku-caption',selected ? '已选 '+coordinate(selected.x,selected.y)+' · 尚未落子' : '15 × 15 · 先连成五子获胜'))
       if(showingGame?.offer){
         const {type,mine}=showingGame.offer
         const title={rematch:'交换先手再战',undo:'撤回最后一手',draw:'和棋'}[type]
@@ -381,7 +395,7 @@
         }
         const confirm = button(showingGame?.invite ? '应邀并落子' : showingGame ? '确认落子' : '落子并邀请', 'pet-gomoku-button pet-gomoku-primary pet-gomoku-invite-action',()=>send())
         confirm.disabled = !playable() || !selected
-        if (selected) foot.append(button('取消选择','pet-gomoku-button',()=>{selected=null;render()}))
+        if (selected) foot.append(button('取消选择','pet-gomoku-button pet-gomoku-unselect',()=>{selected=null;render()}))
         if (showingGame?.invite?.canDecline) {
           const decline = button('拒绝邀请','pet-gomoku-button pet-gomoku-invite-action',()=>closeInvite(true))
           decline.disabled = pending
@@ -400,7 +414,7 @@
           })
           end.dataset.tone = 'danger'
           end.disabled = pending
-          foot.append(end)
+          foot.prepend(end)
         }
         if (!standalone || selected || showingGame?.invite || (!showingGame && !canInvite)) foot.append(confirm)
       }
@@ -450,5 +464,69 @@
     void load()
     return cleanup
   }
-  window.PetGomoku = Object.freeze({mount})
+  function resultBoard(board, title, detail) {
+    const {moves,line} = board || {}
+    const valid = n => Number.isInteger(n) && n >= 0 && n < SIZE * SIZE
+    if (!Array.isArray(moves) || moves.length > SIZE * SIZE || !moves.every(valid) ||
+        new Set(moves).size !== moves.length || !Array.isArray(line) || line.length > SIZE ||
+        !line.every(n => moves.includes(n))) return
+    const canvas = node('canvas','pet-gomoku-snapshot')
+    canvas.width = canvas.height = 640
+    canvas.setAttribute('role','img')
+    canvas.setAttribute('aria-label','终局棋盘 · '+detail)
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    const x = n => (n % SIZE + 1) * 40
+    const y = n => (Math.floor(n / SIZE) + 1) * 40
+    ctx.strokeStyle = '#a57344'
+    ctx.lineWidth = 1.5
+    ctx.beginPath()
+    for (let i=40;i<=600;i+=40) {
+      ctx.moveTo(40,i); ctx.lineTo(600,i)
+      ctx.moveTo(i,40); ctx.lineTo(i,600)
+    }
+    ctx.stroke()
+    function dot(n,r,fill) {
+      ctx.fillStyle = fill
+      ctx.beginPath()
+      ctx.arc(x(n),y(n),r,0,Math.PI*2)
+      ctx.fill()
+    }
+    for (const n of [48,56,112,168,176]) dot(n,4,'#794c2b')
+    moves.forEach((n,index) => {
+      const stone = ctx.createRadialGradient(x(n)-6,y(n)-8,1,x(n),y(n),19)
+      stone.addColorStop(0,index%2 ? '#fff' : '#64636a')
+      stone.addColorStop(1,index%2 ? '#eee5d7' : '#171519')
+      dot(n,19,'#8d6747')
+      dot(n,18,stone)
+    })
+    if (line.length >= 5) {
+      ctx.beginPath()
+      ctx.moveTo(x(line[0]),y(line[0]))
+      ctx.lineTo(x(line.at(-1)),y(line.at(-1)))
+      ctx.lineWidth = 6
+      ctx.lineCap = 'round'
+      ctx.strokeStyle = '#f76b22'
+      ctx.stroke()
+    }
+    // Trim only empty outer rows in the thumbnail. The review always shows all intersections.
+    if (moves.every(n => n >= 45 && n < 180)) canvas.classList.add('compact')
+    const card = node('div','pet-gomoku-summary')
+    const view = button('查看对局','pet-button',()=>{
+      const dialog = node('dialog','pet-gomoku-review')
+      dialog.setAttribute('aria-label','五子棋终局')
+      const close = button('关闭','pet-button',()=>dialog.close())
+      const full = canvas.cloneNode()
+      full.getContext('2d').drawImage(canvas,0,0)
+      dialog.append(node('strong','',title),node('p','',detail),full,close)
+      dialog.onclose = () => dialog.remove()
+      dialog.onkeydown = e => { if (e.key === 'Escape') e.stopPropagation() }
+      document.body.append(dialog)
+      dialog.showModal()
+    })
+    view.dataset.tone = 'outline'
+    card.append(canvas,view)
+    return card
+  }
+  window.PetGomoku = Object.freeze({mount,resultBoard})
 })()

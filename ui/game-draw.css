@@ -83,3 +83,72 @@
 
 .pet-draw-direct-actions { flex-wrap: wrap; }
 .pet-draw-direct-actions select { flex: 1 1 130px; width: 0; min-width: 0; }
+
+.pet-draw-icon {
+  flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor;
+  stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8;
+}
+.pet-draw-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.pet-draw-studio { container: studio / inline-size; grid-template-columns: minmax(0,1fr); gap: 12px; }
+.pet-draw-studio .pet-draw-row { flex-wrap: wrap; }
+.pet-draw-topics, .pet-draw-palette {
+  padding: 6px 8px; border: 1px solid var(--pet-line); border-radius: var(--draw-radius);
+  background: var(--pet-field); box-shadow: 0 3px 8px #80401e09;
+}
+.pet-draw-topics {
+  display: grid; gap: 6px; min-width: 0;
+  background: linear-gradient(115deg, color-mix(in srgb,var(--pet-accent-soft) 68%,var(--pet-surface)),var(--pet-surface));
+  border-color: color-mix(in srgb,var(--pet-accent) 22%,var(--pet-line));
+}
+.pet-draw-filters { padding-bottom: 6px; border-bottom: 1px solid var(--pet-line); }
+.pet-draw-filters strong { display: flex; align-items: center; gap: 4px; }
+.pet-draw-filters .pet-draw-category { flex: 1 1 90px; font-size: 12px; border-color: var(--pet-line); }
+.pet-draw-filters .pet-draw-icon { color: var(--pet-accent); }
+.pet-draw-topic-actions { margin-inline-start: auto; }
+.pet-draw-studio .pet-button[data-tone="outline"] { background: var(--pet-field); border-color: var(--pet-outline); }
+.pet-draw-studio :is(.pet-draw-palette,.pet-draw-filters) .pet-button[data-tone="outline"]:not([aria-pressed="true"],.pet-draw-swatch) {
+  border-color: transparent; background: transparent; padding-inline: 5px;
+}
+.pet-draw-studio .pet-button[data-tone="outline"]:not(.pet-draw-swatch,[aria-pressed="true"]):hover:enabled { background: var(--pet-canvas); }
+.pet-draw-studio .pet-button[aria-pressed="true"]:not(.pet-draw-swatch) {
+  background: var(--pet-accent-soft); color: var(--pet-accent); border-color: var(--pet-outline);
+}
+.pet-draw-studio .pet-draw-choices button[aria-pressed="true"]:disabled,
+.pet-draw-studio .pet-draw-fill[data-tone="primary"]:enabled {
+  background: linear-gradient(110deg,color-mix(in srgb,var(--pet-accent) 65%,#ff952e),var(--pet-accent));
+  color: var(--pet-on-accent); border-color: transparent;
+}
+.pet-draw-choices .pet-button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.pet-draw-choices button[aria-pressed="true"]::before {
+  content: ""; width: 9px; height: 5px; border: solid currentColor; border-width: 0 0 2px 2px; transform: translateY(-1px) rotate(-45deg);
+}
+.pet-draw-studio .pet-draw-board {
+  border-color: var(--pet-outline);
+  background: radial-gradient(#dcad8899 .7px,transparent .9px) 0 0 / 12px 12px,var(--pet-field);
+  box-shadow: 0 4px 10px #80401e0d;
+}
+.pet-draw-studio canvas { border-radius: inherit; }
+.pet-draw-studio .pet-draw-board:has(.preview-only) { background: var(--pet-field); }
+.pet-draw-studio .pet-draw-palette { gap: 5px; }
+.pet-draw-studio .pet-draw-swatch[data-tone] {
+  width: 22px; min-height: 22px; margin-inline: 2px; background: var(--draw-color);
+}
+.pet-draw-studio .pet-draw-swatch[data-tone][aria-pressed="true"] { outline: 2px solid var(--draw-color); }
+.pet-draw-studio .pet-draw-palette .pet-button[data-icon] { width: 30px; color: var(--pet-text); }
+.pet-draw-studio .pet-draw-footer { gap: 8px; padding: 0; }
+.pet-draw-studio .pet-draw-fill { font-size: 14px; }
+.pet-draw-studio .pet-draw-fill:hover:enabled { filter: brightness(.93); }
+@container studio (max-width: 405px) {
+  .pet-draw-filters strong { display: none; }
+  .pet-draw-choices { flex: 1 0 100%; }
+  .pet-draw-choices button { flex: 1; }
+  .pet-draw-topic-actions { margin: 0; }
+  .pet-draw-palette .pet-button[aria-pressed]:not(.pet-draw-swatch) { font-size: 0; gap: 0; width: 30px; }
+}
+@container studio (max-width: 350px) {
+  .pet-draw-studio .pet-draw-filters .pet-draw-button { font-size: 0; gap: 0; }
+  .pet-draw-studio .pet-draw-palette { gap: 3px; }
+  .pet-draw-palette .pet-draw-swatch[data-tone] { width: 18px; min-height: 18px; }
+  .pet-draw-studio .pet-draw-palette .pet-button[data-icon] { width: 26px; }
+  .pet-draw-studio .pet-draw-footer .pet-button { padding-inline: 6px; }
+}

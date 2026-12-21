@@ -7,7 +7,8 @@ use sha2::{Digest,Sha256};
 use std::{collections::{BTreeMap,BTreeSet},fs,io::Write,path::PathBuf,sync::Mutex,time::Duration};
 use tauri::{AppHandle,Emitter,Manager,WebviewUrl,WebviewWindow,WebviewWindowBuilder};
 const MIN:i64=60_000;
-const CATCH:i64=15*MIN;
+const POPUP_TTL:i64=15*MIN;
+const POLL_MS:i64=5_000;
 const WEEK:i64=7*24*60*MIN;
 const AGENDA_RETENTION:i64=2*24*60*MIN;
 const MAX:usize=27;
@@ -109,16 +110,17 @@ struct State{
     #[serde(default)] snoozed:BTreeMap<String,i64>,
     #[serde(default)] outcomes:BTreeMap<String,Occurrence>,
     #[serde(default)] skipped:BTreeMap<String,SkipMark>,
-    #[serde(default)] checked_at:i64,
     #[serde(default)] added_rules:BTreeMap<String,i64>,
     #[serde(default)] context:context::Settings,
     #[serde(default)] context_history:context::History,
 }
 impl Default for State{
-    fn default()->Self{Self{rules:starter(),shown:BTreeMap::new(),snoozed:BTreeMap::new(),outcomes:BTreeMap::new(),skipped:BTreeMap::new(),checked_at:0,effective:0,added_rules:BTreeMap::new(),context:context::Settings::default(),context_history:context::History::default()}}
+    fn default()->Self{Self{rules:starter(),shown:BTreeMap::new(),snoozed:BTreeMap::new(),outcomes:BTreeMap::new(),skipped:BTreeMap::new(),effective:0,added_rules:BTreeMap::new(),context:context::Settings::default(),context_history:context::History::default()}}
 }
 #[derive(Clone)]
 struct Due{rule:Rule,key:String,at:i64,expires:i64}
+// Sleep can suspend the scheduler before the platform reports the lock event.
+fn interrupted(last:i64,now:i64)->bool{!(0..=2*POLL_MS).contains(&(now-last))}
 fn floor(t:i64)->i64{t.div_euclid(MIN)*MIN}
 fn ceil(t:i64)->i64{floor(t+MIN-1)}
 fn date_key<T:TimeZone>(tz:&T,t:i64)->Option<String>{
@@ -152,7 +154,7 @@ fn scheduled<T:TimeZone>(state:&State,tz:&T,from:i64,now:i64)->Vec<Due>{
             };
             let key=format!("{day}/{}/{clock}",rule.id);
             if matches&&seen.insert(key.clone()){
-                all.push(Due{rule:rule.clone(),key,at:stamp,expires:stamp+CATCH});
+                all.push(Due{rule:rule.clone(),key,at:stamp,expires:stamp+POPUP_TTL});
             }
         }
     }
@@ -161,20 +163,20 @@ fn scheduled<T:TimeZone>(state:&State,tz:&T,from:i64,now:i64)->Vec<Due>{
             let Some(stamp)=when(at)else{continue;};
             let key=format!("once/{}/{at}",rule.id);
             if (from..=now).contains(&stamp)&&seen.insert(key.clone()){
-                all.push(Due{rule:rule.clone(),key,at:stamp,expires:stamp+CATCH});
+                all.push(Due{rule:rule.clone(),key,at:stamp,expires:stamp+POPUP_TTL});
             }
         }
     }
     all.sort_by_key(|r|r.at);all
 }
 fn due<T:TimeZone>(state:&State,tz:&T,now:i64,last:i64)->Vec<Due>{
-    let from=floor(last.min(now)).max(ceil(now-CATCH)).max(ceil(state.effective));
+    let from=floor(last).max(ceil(state.effective));
     let mut all=scheduled(state,tz,from,now);
-    all.retain(|row|!before_addition(state,row)&&!state.shown.contains_key(&row.key)&&!skipped(state,tz,&row.rule.id,row.at));
+    all.retain(|row|row.at>=last&&!before_addition(state,row)&&!state.shown.contains_key(&row.key)&&!skipped(state,tz,&row.rule.id,row.at));
     for (key, &at) in &state.snoozed {
-        if at>now || now-at>CATCH || rule_id(key).is_some_and(|id|skipped(state,tz,id,at)){continue;}
+        if at>now || at<last || rule_id(key).is_some_and(|id|skipped(state,tz,id,at)){continue;}
         let Some(rule)=state.rules.iter().find(|r|r.enabled && Some(r.id.as_str())==key.split('/').nth(1))else{continue};
-        all.push(Due{rule:rule.clone(),key:key.clone(),at,expires:at+CATCH});
+        all.push(Due{rule:rule.clone(),key:key.clone(),at,expires:at+POPUP_TTL});
     }
     all.sort_by_key(|r|r.at);all
 }
@@ -217,7 +219,7 @@ fn agenda<T:TimeZone>(state:&State,tz:&T,t:i64)->Vec<Value>{
             else if let Some(r)=record{(r.at,r.status.as_str())}
             else if skipped(state,tz,&row.rule.id,row.at){(row.at,"skipped")}
             else if state.shown.contains_key(&row.key){(row.at,"shown")}
-            else if row.at<t-CATCH{(row.at,"missed")}else{(row.at,"waiting")};
+            else if row.at<t-POLL_MS{(row.at,"missed")}else{(row.at,"waiting")};
         rows.insert(row.key.clone(),json!({"key":row.key,"ruleId":row.rule.id,"title":row.rule.title,"at":at,"status":status,"original":row.at}));
     }
     for (key,record) in &state.outcomes{
@@ -375,31 +377,19 @@ impl Timers{
         }
         Some(cue)
     }
-    // If the machine wakes after the catch-up window, retain the missed items in
-    // today's timeline and emit at most one aggregate reminder.
-    fn wake_summary<T:TimeZone>(&self,owner:&str,tz:&T,t:i64)->Result<usize,String>{
+    // Regular missed occurrences are derived by agenda. Only snoozes have a stored deadline.
+    fn resume(&self,owner:&str,t:i64)->Result<(),String>{
         let mut lock=self.lock.lock().unwrap();
         let mut state=self.load(owner,&mut lock)?;
-        if floor(state.checked_at)==floor(t){return Ok(0);}
-        let start=ceil(state.checked_at.max(t-WEEK).max(state.effective));
-        let mut count=0;
-        if state.checked_at>0&&start<t-CATCH{
-            for r in scheduled(&state,tz,start,t-CATCH-1){
-                if !before_addition(&state,&r)&&!state.shown.contains_key(&r.key)&&!skipped(&state,tz,&r.rule.id,r.at){
-                    state.shown.insert(r.key.clone(),r.at);
-                    state.outcomes.insert(r.key,Occurrence{at:r.at,status:"missed".into()});count+=1;
-                }
-            }
-        }
-        let expired=state.snoozed.iter().filter(|(_,at)|**at<t-CATCH).map(|(k,at)|(k.clone(),*at)).collect::<Vec<_>>();
+        let expired=state.snoozed.iter().filter(|(_,at)|**at<=t).map(|(k,at)|(k.clone(),*at)).collect::<Vec<_>>();
         for (key,at) in expired{
-            state.snoozed.remove(&key);state.outcomes.insert(key,Occurrence{at,status:"missed".into()});count+=1;
+            state.snoozed.remove(&key);
+            state.outcomes.insert(key,Occurrence{at,status:"missed".into()});
         }
-        state.checked_at=t;
-        let day=date_key(tz,t);state.skipped.retain(|_,mark|Some(&mark.day)==day.as_ref());
+        let day=date_key(&Local,t);state.skipped.retain(|_,mark|Some(&mark.day)==day.as_ref());
         state.shown.retain(|_,at|*at>=t-WEEK);
         state.outcomes.retain(|_,row|row.at>=t-AGENDA_RETENTION);
-        self.persist(owner,state,&mut lock)?;Ok(count)
+        self.persist(owner,state,&mut lock)
     }
     #[cfg(test)]
     fn claim<T:TimeZone>(&self,owner:&str,tz:&T,now:i64,last:i64,still_current:impl Fn()->bool)->Result<Vec<Due>,String>{
@@ -458,18 +448,19 @@ pub async fn run(app:AppHandle){
     loop{
         let now=Utc::now().timestamp_millis();
         if let Some((owner,token,_))=session(&app){
-            if former.as_deref()!=Some(&token){crate::notifications::reconcile_reminders(&app,&owner,&token);}
-            let end=if former.as_deref()==Some(&token){last}else{now-CATCH};
-            if let Ok(count)=timers.wake_summary(&owner,&Local,now){
-                if count>0 && session(&app).is_some_and(|v|v.0==owner&&v.1==token){
-                    bubble::local(&app,&token,format!("summary/{now}"),"错过的提醒".into(),
-                        format!("有 {count} 条提醒已过期，可在「今日提醒」查看。"),String::new(),None,None,Duration::from_secs(20),None);
-                }
-            }
+            let asleep=crate::system_state::is_asleep(&app);
+            let reset=former.as_deref()!=Some(&token)||interrupted(last,now);
             let mut fixed_due=false;
             let (desk_focus,other_quiet,local_exempt)=crate::notifications::local_quiet(&app,&owner,now);
             let focused=desk_focus||timers.focus_until(&owner).is_some_and(|until|until>now);
-            if let Ok(rows)=timers.claim_for(&owner,&Local,now,end,||session(&app).is_some_and(|v|v.0==owner&&v.1==token),
+            if asleep||reset{
+                if !asleep||former.is_some(){
+                    bubble::prune(&app,&token,|kind,_,_,_|matches!(kind,"scheduled"|"daily"));
+                    crate::notifications::retire_local_reminders(&app,&owner,&token);
+                }
+                if !asleep{let _=timers.resume(&owner,now);}
+                last=now;
+            }else if let Ok(rows)=timers.claim_for(&owner,&Local,now,last+1,||session(&app).is_some_and(|v|v.0==owner&&v.1==token),
                 |rule|rule.allows_popup(focused,other_quiet,local_exempt)){
                 fixed_due=!rows.is_empty();
                 for (item,popup) in rows {
@@ -482,10 +473,10 @@ pub async fn run(app:AppHandle){
                 }
                 last=now;
             }
-            contextual(&app,&timers,&owner,&token,now,fixed_due);
-            former=Some(token);
+            contextual(&app,&timers,&owner,&token,now,fixed_due||reset||asleep);
+            former=(!asleep).then_some(token);
         }else{former=None;last=now;*timers.context.lock().unwrap()=Default::default();}
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::time::sleep(Duration::from_millis(POLL_MS as u64)).await;
     }
 }
 pub fn open(app:&AppHandle)->tauri::Result<()>{open_at(app,None)}
@@ -592,15 +583,15 @@ mod tests{
     fn local_1040()->i64{
         Local.with_ymd_and_hms(2026,2,4,10,40,0).earliest().unwrap().timestamp_millis()
     }
-    fn seeded(at:i64)->State{
+    fn seeded()->State{
         let mut state=State::default();state.rules.truncate(1);
         state.rules[0].schedule=Schedule::Fixed{days:(0..7).collect(),times:vec!["10:40".into(),"11:40".into()]};
-        state.checked_at=at-MIN;state
+        state
     }
     #[test]
     fn postpone_undo_completion_and_tomorrow_cadence_share_one_ledger(){
         let tmp=tempfile::tempdir().unwrap();let root=Some(tmp.path().into());let db=Timers::new(root.clone());
-        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";let at=local_1040();let state=seeded(at);
+        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";let at=local_1040();let state=seeded();
         db.persist(owner,state,&mut db.lock.lock().unwrap()).unwrap();
         let first=db.claim(owner,&Local,at,at,||true).unwrap().pop().unwrap();
         db.snooze(owner,&first.key,at+10*MIN).unwrap();
@@ -620,20 +611,37 @@ mod tests{
         assert_eq!(db.claim(owner,&Local,at+24*60*MIN,at+24*60*MIN,||true).unwrap().len(),1);
     }
     #[test]
-    fn wake_summary_aggregates_expired_and_deduplicates_after_restart(){
+    fn resuming_in_the_same_minute_does_not_replay_fixed_or_snoozed_reminders(){
+        let at=local_1040();
+        let mut state=seeded();
+        let key=format!("once/{}/old",state.rules[0].id);
+        state.snoozed.insert(key,at+1_000);
+        assert!(due(&state,&Local,at+8_000,at+3_000).is_empty());
+        assert_eq!(due(&state,&Local,at+60*MIN+2_000,at+60*MIN-3_000).len(),1);
+    }
+    #[test]
+    fn restart_skips_missed_reminders_and_preserves_future_snoozes(){
         let tmp=tempfile::tempdir().unwrap();let root=Some(tmp.path().into());let db=Timers::new(root.clone());
-        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";let at=local_1040();let state=seeded(at);
+        let owner="aaaaaaaaaaaaaaaaaaaaaaaa";let at=local_1040();let mut state=seeded();
+        let old=format!("once/{}/old",state.rules[0].id);
+        let future=format!("once/{}/future",state.rules[0].id);
+        state.snoozed.insert(old.clone(),at+MIN);
+        state.snoozed.insert(future.clone(),at+90*MIN);
         db.persist(owner,state,&mut db.lock.lock().unwrap()).unwrap();
-        assert_eq!(db.wake_summary(owner,&Local,at+80*MIN).unwrap(),2);
+        assert!(interrupted(at,at+61*MIN));
+        assert!(!interrupted(at,at+POLL_MS));
+        db.resume(owner,at+61*MIN).unwrap();
         let restart=Timers::new(root);
-        assert_eq!(restart.wake_summary(owner,&Local,at+81*MIN).unwrap(),0);
+        restart.resume(owner,at+61*MIN+1).unwrap();
         let saved=restart.load(owner,&mut restart.lock.lock().unwrap()).unwrap();
-        assert_eq!(agenda(&saved,&Local,at+81*MIN).iter().filter(|r|r["status"]=="missed").count(),2);
+        assert_eq!(saved.outcomes[&old].status,"missed");
+        assert_eq!(agenda(&saved,&Local,at+61*MIN).iter().filter(|r|r["status"]=="missed").count(),3);
+        assert_eq!(restart.claim(owner,&Local,at+90*MIN,at+90*MIN-1,||true).unwrap()[0].key,future);
     }
     #[test]
     fn snooze_coincident_with_regular_occurrence_only_displays_once(){
         let db=Timers::new(None);let owner="aaaaaaaaaaaaaaaaaaaaaaaa";let at=local_1040();
-        db.persist(owner,seeded(at),&mut db.lock.lock().unwrap()).unwrap();
+        db.persist(owner,seeded(),&mut db.lock.lock().unwrap()).unwrap();
         let first=db.claim(owner,&Local,at,at,||true).unwrap().pop().unwrap();
         db.snooze(owner,&first.key,at+60*MIN).unwrap();
         assert_eq!(db.claim(owner,&Local,at+60*MIN,at+60*MIN,||true).unwrap().len(),1);
@@ -680,7 +688,7 @@ mod tests{
         let dir=tempfile::tempdir().unwrap();let root=Some(dir.path().to_path_buf());
         let db=Timers::new(root.clone());let owner="aaaaaaaaaaaaaaaaaaaaaaaa";
         let other="bbbbbbbbbbbbbbbbbbbbbbbb";let at=local_1040();
-        let mut legacy=serde_json::to_value(seeded(at)).unwrap();
+        let mut legacy=serde_json::to_value(seeded()).unwrap();
         let fields=legacy["rules"][0].as_object_mut().unwrap();
         fields.remove("snoozeMinutes");fields.remove("remindDuringFocus");
         let mut state:State=serde_json::from_value(legacy).unwrap();
@@ -716,7 +724,7 @@ mod tests{
     #[test]
     fn marking_snoozed_reminder_done_cancels_only_that_occurrence(){
         let db=Timers::new(None);let owner="aaaaaaaaaaaaaaaaaaaaaaaa";let at=local_1040();
-        db.persist(owner,seeded(at),&mut db.lock.lock().unwrap()).unwrap();
+        db.persist(owner,seeded(),&mut db.lock.lock().unwrap()).unwrap();
         let first=db.claim(owner,&Local,at,at,||true).unwrap().remove(0);
         db.snooze(owner,&first.key,at+10*MIN).unwrap();
         db.occurrence(owner,"done",&first.key,at+MIN).unwrap();

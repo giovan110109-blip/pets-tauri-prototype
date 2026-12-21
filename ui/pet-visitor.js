@@ -51,24 +51,23 @@
     // All kicks leave to the right. The ball returns from the right and lands by the pet.
     const edge = width + size / 2
     const incoming = event.incoming === true
-    const returned = incoming && event.returned === true
-    // Low skimmer, normal bounce, double bounce, and high arc, in rotation.
+    const rolling = incoming && event.returned === true && event.variant === 0
+    // Low skimmer, normal bounce, double bounce, and high arc. The pet picks a fresh order for each set of four.
     const profiles = [
       { speed: 1.9, lands: [.34,.52], heights: [.32,.08] },
       { speed: 1.45, lands: [.63,.83], heights: [1.25,.34] },
       { speed: 1.62, lands: [.40,.64,.82], heights: [.9,.48,.20] },
       { speed: 1.18, lands: [.78,.94], heights: [1.85,.16] },
     ]
-    const profile = incoming ? { speed: 1.4, lands: [.54,.83], heights: [1.2,.37] }
-      : profiles[event.variant] || profiles[0]
-    const lift = incoming ? 1 : .93 + Math.random() * .14
+    const profile = profiles[event.variant] || profiles[1]
+    const lift = .88 + Math.random() * .24
     const [headX,headY,headR] = Array.isArray(event.head) ? event.head : []
     const hitX = headX + headR + size * .42
     const hitY = headY - Math.min(3, size * .1)
     const canGraze = incoming && [headX, headY, headR].every(Number.isFinite) && headR >= 4 &&
       headY > size * .58 && hitY < y - size && hitX < width - size / 2
-    const graze = !returned && canGraze && Math.random() < .25
-    const impactMs = 400, starsMs = 700
+    const graze = canGraze && event.variant === 3
+    const impactMs = 400, starsMs = 1350
     const duration = incoming ? 1080 : 920
     const visibleMs = graze ? Math.max(duration, impactMs + starsMs) : duration
     function bounceAt(t) {
@@ -85,15 +84,15 @@
     }
     function drawDizzyStars(age) {
       const p = age / starsMs
-      const orbitY = Math.max(14, headY - headR * .63 - size * .46)
+      const orbitY = Math.max(18 + headR * .35, headY - headR * .63 - size * .46)
       const radius = headR + size * .33
       ctx.save()
       ctx.globalAlpha = Math.min(1, p * 14 + .12, (1 - p) * 3.1)
       for (let n = 0; n < 3; n++) {
-        const angle = Math.PI * p + n * Math.PI * 2 / 3
+        const angle = Math.PI * 3 * p + n * Math.PI * 2 / 3
         const cx = headX + Math.cos(angle) * radius
         const cy = orbitY + Math.sin(angle) * radius * .23 - Math.cos(angle) * radius * .12 - p * 3
-        const star = Math.min(11, size * .23) * [1,.76,.60][n] * (.86 + Math.sin(angle + .9) * .14 + .12)
+        const star = Math.min(14, size * .32) * [1,.88,.74][n] * (.86 + Math.sin(angle + .9) * .14 + .12)
         ctx.beginPath()
         for (let i = 0; i < 8; i++) {
           const a = i * Math.PI / 4 - Math.PI / 2 + p * .35
@@ -104,7 +103,7 @@
         ctx.closePath()
         ctx.fillStyle = '#ffe691'
         ctx.strokeStyle = '#b0793b'
-        ctx.lineWidth = .95
+        ctx.lineWidth = 1.35
         ctx.fill()
         ctx.stroke()
       }
@@ -126,12 +125,12 @@
         bumped = true
         window.pet.notifyFootballBump?.()
       }
-      const progress = 1 - (1 - t) ** (returned ? 1.65 : profile.speed)
+      const progress = 1 - (1 - t) ** (rolling ? 1.65 : profile.speed)
       let px = incoming ? edge + (x - edge) * progress : x + (edge - x) * progress
       const localT = incoming ? Math.max(0, (t - .24) / .76) : t
       // Give a pet parked near the right edge a visible approach too.
-      let bounce = returned ? 0 : incoming && t < .24
-        ? Math.min(size * 1.6, Math.max(0, y - size / 2)) * (1 - t / .24) ** 1.5
+      let bounce = rolling ? 0 : incoming && t < .24
+        ? Math.min(size * profile.heights[0] * lift, Math.max(0, y - size / 2)) * (1 - t / .24) ** 1.5
         : bounceAt(localT)
       if (graze) {
         if (elapsed <= impactMs) {

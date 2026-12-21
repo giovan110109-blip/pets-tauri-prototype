@@ -14,7 +14,11 @@ test('message target marker has no red outline, while invitation targets retain 
   assert.match(rules[0], /^\s*\[data-request-id\]\.notification-target\s*\{/)
 })
 
-test('unread entry reads only visible messages, then an exact notification jumps within the same chat', {skip: !fs.existsSync(chrome)}, () => {
+for (const [football, title] of [
+  [false, 'unread entry reads only visible messages, then an exact notification jumps within the same chat'],
+  ['mixed', 'cached first pass jumps to the incoming return without reading offscreen text'],
+  ['returned', 'first unread pass targets the latest football card and clears incoming passes after a return']
+]) test(title, {skip: !fs.existsSync(chrome)}, () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'pets-unread-'))
   try {
     const page = join(dir, 'index.html')
@@ -22,7 +26,7 @@ test('unread entry reads only visible messages, then an exact notification jumps
     const html = fs.readFileSync(join(__dirname,'../ui/chat.html'),'utf8')
       .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, '')
       .replace(/^.*build\/chat-controls.*$/gm, '')
-      .replace('<head>', `<head><base href="${base}"><script>(${fixture.toString()})()</script>
+      .replace('<head>', `<head><base href="${base}"><script>(${fixture.toString()})(${JSON.stringify(football)})</script>
         <script src="../tauri-prototype/chat-bridge.js"></script>`)
     fs.writeFileSync(page, html)
     const result = spawnSync(chrome, ['--headless','--no-first-run','--disable-background-networking','--window-size=420,520',
@@ -32,16 +36,28 @@ test('unread entry reads only visible messages, then an exact notification jumps
   } finally { fs.rmSync(dir,{recursive:true,force:true}) }
 })
 
-function fixture() {
+function fixture(football) {
   const self = 'a'.repeat(24), peer = 'b'.repeat(24)
   const conversationId = 'pet-friends:'+self+':'+peer
   const rows = Array.from({length:30}, (_,i) => ({
     conversationId, id:(i+1).toString(16).padStart(24,'0'), sender:'admin', kind:'text',
     text:'内容-'+(i+1)+'。', createdAt:new Date(Date.now()-(30-i)*1000).toISOString()
   }))
+  if (football==='mixed') {
+    rows[0].interaction=rows.at(-1).interaction='football'
+    rows.at(-1).footballReplyTo=rows[0].id
+  } else if (football) {
+    rows.splice(4)
+    rows.forEach((row,i)=>{
+      row.interaction='football'
+      if (i%2) row.sender='pet'
+      if (i) row.footballReplyTo=rows[i-1].id
+    })
+  }
+  const incoming = rows.filter(row=>row.sender==='admin')
   const directory = {selfId:self,requests:[],groups:[],friendships:[
     {id:self+':'+peer,conversationId,canSend:true,status:'active',peer:{id:peer,nickname:'好友'}}
-  ],conversations:[{conversationId,unread:true,ordinaryUnreadCount:30,unreadCount:30}]}
+  ],conversations:[{conversationId,unread:true,ordinaryUnreadCount:incoming.length,unreadCount:incoming.length}]}
   const exact = new Set()
   const reads = [], errors = [], listeners = {}
   document.hasFocus = () => true
@@ -60,11 +76,13 @@ function fixture() {
         case 'workspaceOwner': return {ok:true,owner:self}
         case 'directoryCached':
         case 'directory': return {ok:true,data:directory}
-        case 'history': return {ok:true,data:{more:false,exactRead:true,firstUnread:rows.find(r=>!exact.has(r.id))?.id,messages:rows}}
+        case 'historyCached': return football==='mixed' ? {ok:true,data:{messages:[rows[0]]}} : {ok:false}
+        case 'history': return {ok:true,data:{more:football==='mixed',exactRead:true,
+          firstUnread:incoming.find(r=>!exact.has(r.id))?.id,messages:football==='mixed'?rows.slice(1):rows}}
         case 'read': {
           if (!args.payload.readIds) errors.push('cumulative read')
           for (const id of args.payload.readIds||[]) exact.add(id)
-          const remaining = 30-exact.size
+          const remaining = incoming.length-exact.size
           reads.push(...(args.payload.readIds||[]))
           return {ok:true,data:{exactRead:true,unread:remaining>0,ordinaryUnreadCount:remaining,unreadCount:remaining}}
         }
@@ -76,6 +94,19 @@ function fixture() {
     const highlighted = () => Array.from(document.querySelectorAll('.notification-target'),el=>el.textContent).join(',')
     const last = rows.at(-1)
     const first = highlighted()
+    if (football==='mixed') {
+      const ok = first.includes('好友把球踢回来了') && exact.has(rows[0].id) && exact.has(last.id) &&
+        !exact.has(rows[1].id) && !document.querySelector('#first-unread').hidden
+      document.body.dataset.check = ok && !errors.length ? 'PASS' : [first,reads,errors].join('|')
+      return
+    }
+    if (football) {
+      const ok = first.includes('你把球踢回去了') && incoming.every(row=>exact.has(row.id)) &&
+        reads.length===incoming.length && document.querySelector('#first-unread').hidden &&
+        !document.body.textContent.includes('未找到这条消息')
+      document.body.dataset.check = ok && !errors.length ? 'PASS' : [first,reads,errors].join('|')
+      return
+    }
     const partial = reads.length>0 && !reads.includes(last.id)
     listeners['prototype-chat-mode']?.({payload:'message/'+conversationId+'/'+last.id})
     setTimeout(()=>{

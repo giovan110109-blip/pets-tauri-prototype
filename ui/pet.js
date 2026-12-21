@@ -869,6 +869,10 @@ function clearFootball() {
   footballTurns.clear()
   footballAnimated.clear()
   footballQueue.length = 0
+  footballPaths.incoming.length = footballPaths.outgoing.length = 0
+  clearTimeout(footballImpactTimer)
+  footballSway?.cancel()
+  footballStars?.cancel()
   clearTimeout(footballTransitTimer)
   footballTransit = undefined
   footballFlightRevision++
@@ -877,7 +881,13 @@ function clearFootball() {
   if (footballFlight) footballFlight.hidden = true
   paintFootball()
 }
-let footballKickIndex = 0
+// Draw each trajectory once per shuffled set, independently for arrivals and kicks.
+const footballPaths = { incoming: [], outgoing: [] }
+function footballVariant(incoming) {
+  const pool = incoming ? footballPaths.incoming : footballPaths.outgoing
+  if (!pool.length) pool.push(0,1,2,3)
+  return pool.splice(Math.floor(Math.random() * pool.length),1)[0]
+}
 function showFootballContact() {
   if (reduceFootballMotion()||!canStartMotion(RANK.explicit)||dragMotion||pressedPointer!==undefined)return
   const motion = 'runRight'
@@ -902,13 +912,17 @@ function settleFootball(revision) {
 window.pet.onFootballLanded?.(revision => {
   if (!footballTransit?.local) settleFootball(revision)
 })
-window.pet.onFootballBump?.(() => {
-  if (reduceFootballMotion()||lowPower||!canPlayIncomingAction()) return
-  canvas.animate?.([
-    { transform: 'translateX(0)' }, { transform: 'translateX(-2px)', offset: .25 },
-    { transform: 'translateX(0)' },
-  ], { duration: 155, easing: 'ease-out' })
-})
+let footballImpactTimer, footballSway, footballStars
+function showFootballBump() {
+  if (reduceFootballMotion() || lowPower || !canPlayIncomingAction()) return
+  footballSway?.cancel()
+  footballSway = canvas.animate?.([
+    { transform: 'none' }, { transform: 'translate(-5px,3px) rotate(-9deg)', offset: .08 },
+    { transform: 'rotate(7deg)', offset: .26 }, { transform: 'rotate(-5deg)', offset: .48 },
+    { transform: 'rotate(3deg)', offset: .70 }, { transform: 'none' },
+  ], { duration: 1100, easing: 'ease-out' })
+}
+window.pet.onFootballBump?.(showFootballBump)
 function footballHead() {
   // Locate the top of the current role, not a fixed coordinate shared by every sprite.
   try {
@@ -927,7 +941,7 @@ function footballHead() {
     }
     if (top < 0 || bottom - top < height * .3) return
     const extent = bottom - top
-    const y = Math.round(top + extent * .12)
+    const y = Math.round(top + extent * .18)
     let first = width, last = 0
     for (let j = Math.max(top,y - 3); j <= y + 3; j++) row(j, x => {
       first = Math.min(first,x); last = Math.max(last,x)
@@ -958,35 +972,57 @@ function advanceFootball() {
 }
 async function playFootballFlight(transit) {
   const { incoming, returned, revision } = transit
-  const variant = incoming ? 0 : footballKickIndex++ % 4
+  const variant = footballVariant(incoming)
+  const head = incoming && variant === 3 ? footballHead() : undefined
   if (window.pet.playFootballOnDesktop) {
-    footballTransitTimer = setTimeout(() => playFootballFallback(transit, variant), 5400)
+    footballTransitTimer = setTimeout(() => playFootballFallback(transit, variant, head), 5400)
     let opened = false
-    try { opened = await window.pet.playFootballOnDesktop(incoming, variant, incoming && !returned ? footballHead() : undefined, revision, returned) } catch {}
+    try { opened = await window.pet.playFootballOnDesktop(incoming, variant, head, revision, returned) } catch {}
     if (opened || footballTransit !== transit || !isVisible) return
     clearTimeout(footballTransitTimer)
   }
-  playFootballFallback(transit, variant)
+  playFootballFallback(transit, variant, head)
 }
-function playFootballFallback(transit, variant) {
+function playFootballFallback(transit, variant, head) {
   if (footballTransit !== transit || !isVisible || transit.local) return
   transit.local = true
   const { incoming, returned, revision } = transit
   if (!incoming) showFootballContact()
-  const ease = { duration: incoming ? 650 : 490, delay: 0 }
+  const ease = { duration: incoming ? (head ? 1080 : 650) : 490, delay: 0 }
   footballFlight.hidden = false
   const [peak, landing, rebound] = [[8,.44,0],[33,.70,8],[24,.52,15],[47,.86,3]][variant]
-  const animation = footballFlight.animate(incoming ? (returned ? [
-    { transform: 'translateX(65px) rotate(213deg)', offset: 0 },
-    { transform: 'translateX(27px) rotate(88deg)', offset: .39 },
-    { transform: 'translateX(7px) rotate(23deg)', offset: .73 },
-    { transform: 'translateX(0) rotate(0)', offset: 1 },
-  ] : [
-    { transform: 'translate(39px,-33px) rotate(-170deg)', opacity: .2, offset: 0 },
-    { transform: 'translate(19px,0) rotate(-55deg)', opacity: 1, offset: .49 },
-    { transform: 'translate(11px,-8px) rotate(-29deg)', opacity: 1, offset: .67 },
-    { transform: 'translate(0,0) rotate(0)', opacity: 1, offset: 1 },
-  ]) : [
+  const lift = returned && variant === 0 ? 0 : peak
+  let arrival = [
+    { transform: 'translate(65px,-'+lift+'px) rotate(213deg)', offset: 0 },
+    { transform: 'translate(27px,0) rotate(88deg)', offset: landing },
+    { transform: 'translate(12px,-'+rebound+'px) rotate(38deg)', offset: (1+landing)/2 },
+    { transform: 'translate(0,0) rotate(0)', offset: 1 },
+  ]
+  if (head) {
+    const [x,y,r] = head
+    const hitX = Math.min(29,x+r+14-128.5), hitY = y-136.5
+    arrival = [
+      { transform: 'translate(65px,-50px) rotate(220deg)' },
+      { transform: 'translate('+hitX+'px,'+hitY+'px) rotate(80deg)', offset: 400/1080 },
+      { transform: 'translate(20px,0) rotate(60deg)', offset: .79 },
+      { transform: 'translate(10px,-9px) rotate(30deg)', offset: .9 },
+      { transform: 'translate(0,0) rotate(0)' },
+    ]
+    footballImpactTimer = setTimeout(() => {
+      if (footballTransit !== transit) return
+      showFootballBump()
+      const stars = document.querySelector('#pet-football-stars')
+      stars.style.left = x+'px'
+      stars.style.top = Math.max(15,y-r-10)+'px'
+      footballStars?.cancel()
+      footballStars = stars.animate([
+        {opacity:0,transform:'rotate(-12deg)'}, {opacity:1,transform:'rotate(12deg)',offset:.2},
+        {opacity:1,transform:'rotate(-12deg)',offset:.5}, {opacity:1,transform:'rotate(12deg)',offset:.8},
+        {opacity:0,transform:'rotate(-12deg)'},
+      ],1350)
+    },400)
+  }
+  const animation = footballFlight.animate(incoming ? arrival : [
     { transform: 'translate(0,0) rotate(0)', opacity: 1, offset: 0 },
     { transform: 'translate(' + 47 * landing * .52 + 'px,-' + peak + 'px) rotate(130deg)', opacity: 1, offset: landing * .52 },
     { transform: 'translate(' + 47 * landing + 'px,0) rotate(245deg)', opacity: 1, offset: landing },

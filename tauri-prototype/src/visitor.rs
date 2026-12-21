@@ -318,7 +318,7 @@ fn football_overlay(pet:&WebviewWindow,incoming:bool,variant:u8,head:Option<[f64
 pub async fn visitor_control(window:WebviewWindow,action:String,football_variant:Option<u8>,football_head:Option<[f64;3]>,football_revision:Option<u32>,football_returned:Option<bool>)->Value{
     if window.label()=="pet"{
         return match action.as_str(){
-            "football-in"=>json!(football_overlay(&window,true,0,football_head,football_revision,football_returned.unwrap_or(false))),
+            "football-in"=>json!(football_overlay(&window,true,football_variant.unwrap_or(1),football_head,football_revision,football_returned.unwrap_or(false))),
             "football-out"=>json!(football_overlay(&window,false,football_variant.unwrap_or(0),None,football_revision,false)),
             _=>Value::Null,
         };
