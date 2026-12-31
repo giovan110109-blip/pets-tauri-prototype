@@ -552,3 +552,6 @@ body:not(.wide-chat) .chat-shell[data-active-chat=true] .chat-side .view-switche
 .pet-gomoku-review { max-width: min(480px,100dvh - 130px); background: var(--pet-surface); }
 .pet-gomoku-review::backdrop { background: #33241955; }
 .pet-gomoku-review .pet-button { margin-top: 8px; width: 100%; }
+
+#chat-extension-rooms:not([hidden]) {padding:4px 12px;max-height:54px;overflow:auto}
+#chat-extension-rooms button {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

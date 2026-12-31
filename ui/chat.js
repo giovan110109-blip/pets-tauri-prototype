@@ -34,6 +34,49 @@ const quickSettings = document.querySelector('#quick-settings')
 const heart = document.querySelector('#chat-heart')
 const knock = document.querySelector('#knock')
 const socialOpen = document.querySelector('#social-open')
+let pluginRealms=false, pluginScope='', pluginGeneration=0, pluginBusy=false, pluginRows=[], pluginLastCheck=0
+const pluginCards=document.querySelector('#chat-extension-rooms')
+function clearPluginRooms(scope=''){
+  pluginScope=scope;++pluginGeneration;pluginBusy=false;pluginRows=[];pluginLastCheck=0
+  if(pluginCards){pluginCards.replaceChildren();pluginCards.hidden=true}
+}
+function renderPluginRooms(){
+  if(!pluginCards)return
+  pluginCards.replaceChildren();pluginCards.hidden=!pluginRows.length
+  if(!pluginRows.length)return
+  const open=document.createElement('button');open.type='button';open.className='pet-button'
+  const incoming=pluginRows.filter(r=>r.status==='invited'&&r.selfSeat===1)
+  const row=incoming[0]||pluginRows[0]
+  open.textContent=pluginRows.length===1 ? row.name+' · '+(incoming.length?'查看邀请':row.status==='active'?(row.mode==='shared-care'?'共同养护':'继续对局'):'等待好友') :
+    '小游戏 · '+(incoming.length?incoming.length+' 个邀请':pluginRows.length+' 个对局')
+  open.onclick=()=>{if(!mode&&selected?.peer?.id===pluginScope&&selected.canSend)
+    window.pet.openGames({kind:'plugin',peerId:pluginScope,...(pluginRows.length===1?{roomId:row.id}:{})}).catch(()=>showStatus('未能打开小游戏'))}
+  pluginCards.append(open)
+}
+function syncPluginRooms(peer){
+  if(!pluginCards)return
+  const scope=pluginRealms && typeof peer==='string' ? peer : ''
+  if(scope!==pluginScope)clearPluginRooms(scope)
+  if(!scope||document.hidden||pluginBusy||Date.now()-pluginLastCheck<7000)return
+  const rev=pluginGeneration;pluginBusy=true;pluginLastCheck=Date.now()
+  window.pet.plugin('rooms',{peerId:scope}).then(data=>{
+    if(pluginGeneration!==rev||!Array.isArray(data?.rooms))return
+    pluginRows=data.rooms.filter(r=>r.peerId===scope&&['invited','active'].includes(r.status)&&window.PetGamePlugins.roomId(r.id))
+    renderPluginRooms()
+  }).catch(()=>{}).finally(()=>{if(pluginGeneration===rev)pluginBusy=false})
+}
+let pluginAccountGeneration=0
+function enableChatPlugins(){
+  if(!pluginCards||!window.pet.plugin)return
+  const rev=++pluginAccountGeneration
+  window.pet.plugin('enabled').then(on=>on&&window.pet.plugin('catalog')).then(data=>{
+    if(rev!==pluginAccountGeneration)return
+    pluginRealms=Array.isArray(data?.games)
+    syncPluginRooms(!mode&&selected?.canSend&&!isGroup(selected)?selected.peer?.id:null)
+  }).catch(()=>{})
+}
+const pluginTick=pluginCards?setInterval(()=>syncPluginRooms(!mode&&selected?.canSend&&!isGroup(selected)?selected.peer?.id:null),9000):null
+window.addEventListener?.('pagehide',()=>{clearInterval(pluginTick);++pluginAccountGeneration;clearPluginRooms()},{once:true})
 let socialVersion
 async function openSocialRecord(id,quick) {
   const entry = selected
@@ -63,7 +106,20 @@ async function openSocialRecord(id,quick) {
     social.open(entry.conversationId,label,photoVersion,'',target,true,quick)
   } else if(quick) showStatus('该好友暂不可使用此互动。')
   else if (id) social.openRecord(entry.conversationId, id, label, photoVersion, target)
-  else social.toggleDrawer({ id: entry.conversationId, name: label, photoVersion, games: target, socialEnabled: version === 1, footballEnabled, onFootball: () => void beginFootball(entry) })
+  else social.toggleDrawer({ id: entry.conversationId, name: label, photoVersion, games: target, socialEnabled: version === 1, plugins:typeof pluginRealms!=='undefined'&&pluginRealms, footballEnabled, onFootball: () => void beginFootball(entry) })
+}
+async function replayVisit(entry,id,control) {
+  if (!entry?.conversationId || selected?.conversationId !== entry.conversationId || isGroup(selected) || control.disabled) return
+  control.disabled = true
+  try {
+    if (typeof window.pet.socialPlayVisit !== 'function') throw new Error('互动暂不可用，请稍后再试。')
+    const result = await window.pet.socialPlayVisit(entry.conversationId,id)
+    if (result === false || result?.ok === false) throw new Error(result?.message || '桌宠现在不方便播放')
+  } catch (err) {
+    if (selected?.conversationId === entry.conversationId) showStatus(err?.message || '串门暂时不能播放，请稍后再试。')
+  } finally {
+    control.disabled = false
+  }
 }
 function isFootball(message) {
   return message?.kind === 'text' && message.interaction === 'football'
@@ -704,7 +760,10 @@ function addMessages(items, position, animateReactions = false) {
       details.type = 'button'
       details.className = 'reminder-confirm-button social-message-open'
       details.textContent = message.social === 'visit' ? '看串门' : '查看合照'
-      details.addEventListener('click', () => void openSocialRecord(message.id))
+      const entry = selected
+      details.addEventListener('click', () => message.social === 'visit'
+        ? void replayVisit(entry,message.id,details)
+        : void openSocialRecord(message.id))
       bubble.append(details)
     }
     const gameAction = gameReminderAction(message)
@@ -1752,6 +1811,7 @@ function updateView() {
     }
   }
   const activeGroup = inChat && isGroup(selected)
+  syncPluginRooms(inChat && !activeGroup && selected?.canSend ? selected.peer?.id : null)
   const groupTab = tab === 'groups' || (!wide() && activeGroup)
   chatsOpen.setAttribute('aria-pressed', String(!contacts && !groupTab))
   contactsOpen.setAttribute('aria-pressed', String(contacts))
@@ -1822,6 +1882,7 @@ async function refreshFriends(fresh = false) {
   const wasKnown = Boolean(friends)
   const { previews, conversations: lastConversations, ...directory } = result.data
   friends = directory
+  if(!wasKnown || fresh)enableChatPlugins()
   if (fresh && pollRevision === friendPollRevision) pendingRequestIds = undefined
   rememberPreviews(previews ?? [])
   if (Array.isArray(lastConversations)) {

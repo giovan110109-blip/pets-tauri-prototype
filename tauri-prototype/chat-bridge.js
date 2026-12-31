@@ -163,6 +163,11 @@
       })
     },
     onChatConversations: callback => subscribe('prototype-chat-conversations',([items,requests]) => callback(items,requests)),
+    plugin: async (op,args) => {
+      const reply = await invoke('game_plugin_request',{op,args})
+      if(!reply?.ok)throw Object.assign(new Error(reply?.message || '扩展游戏暂不可用'),{status:reply?.status})
+      return reply.data
+    },
     openGames: target => invoke('game_room',{action:'open',target}),
     gameRequest: (path,body) => invoke('pet_game_request',{path,body}),
     onDrawProgress: callback => subscribe('prototype-draw-progress',callback),

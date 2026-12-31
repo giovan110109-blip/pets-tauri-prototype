@@ -7,6 +7,11 @@
     return result.data
   }
   window.gameRoom = {
+    plugin: async (op,args) => {
+      const reply = await invoke('game_plugin_request',{op,args})
+      if(!reply?.ok)throw Object.assign(new Error(reply?.message || '扩展游戏暂不可用'),{status:reply?.status})
+      return reply.data
+    },
     control: (action, target) => invoke('game_room', { action, target }),
     request(path, body) {
       // Only merge concurrent reads. An action is never merged or retried.

@@ -1,0 +1,35 @@
+{
+  "type": "object",
+  "properties": {
+    "columns": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 12
+    },
+    "rows": {
+      "type": "integer",
+      "minimum": 4,
+      "maximum": 12
+    },
+    "connect": {
+      "type": "integer",
+      "minimum": 3,
+      "maximum": 12
+    },
+    "turnSeconds": {
+      "type": "integer",
+      "minimum": 15,
+      "maximum": 300
+    }
+  },
+  "required": [
+    "columns",
+    "rows",
+    "connect",
+    "turnSeconds"
+  ],
+  "additionalProperties": false,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "connect-n@1 配置",
+  "$comment": "connect 还须 ≤ min(rows,columns)。此 schema 不是平台通用协议。"
+}

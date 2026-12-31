@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "shared-care@1 配置",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "species",
+    "growthTarget",
+    "cooldownSeconds"
+  ],
+  "properties": {
+    "species": {
+      "enum": [
+        "tree",
+        "flower",
+        "pet"
+      ]
+    },
+    "growthTarget": {
+      "type": "integer",
+      "minimum": 2,
+      "maximum": 200
+    },
+    "cooldownSeconds": {
+      "type": "integer",
+      "minimum": 5,
+      "maximum": 86400
+    }
+  }
+}

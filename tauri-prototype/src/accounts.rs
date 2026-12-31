@@ -232,6 +232,18 @@ impl Accounts {
 
     pub(crate) async fn request(&self, method: Method, path: &str, token: Option<&str>,
         body: Option<Value>, image: Option<(String, Vec<u8>)>) -> Result<Value> {
+        self.request_with_limit(method,path,token,body,image,MIB).await
+    }
+
+    #[cfg(all(target_os="macos",debug_assertions))]
+    pub(crate) async fn local_plugin_room_bundle(&self, id:&str, token:&str) -> Result<Value> {
+        if !crate::local_plugin_window::enabled(self) || id.len()!=40 || !id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+            return Err(Failure::invalid("无效的本机游戏包请求。"));
+        }
+        self.request_with_limit(Method::GET,&format!("/api/pets/game-plugins/rooms/{id}/bundle"),Some(token),None,None,21*MIB).await
+    }
+
+    async fn request_with_limit(&self, method:Method,path:&str,token:Option<&str>,body:Option<Value>,image:Option<(String,Vec<u8>)>,limit:usize)->Result<Value>{
         let url = self.origin.join(path).map_err(|_| Failure::network())?;
         let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
         let mut call = self.http.request(method, url)
@@ -247,7 +259,7 @@ impl Accounts {
         let status = response.status();
         let retry_header=response.headers().get(reqwest::header::RETRY_AFTER)
             .and_then(|value|value.to_str().ok()).and_then(|value|value.parse::<u64>().ok());
-        let bytes = bounded(response, MIB).await?;
+        let bytes = bounded(response, limit).await?;
         let payload = serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null);
         if !status.is_success() || payload["success"] != true {
             let retry_after=if status.as_u16()==429 {

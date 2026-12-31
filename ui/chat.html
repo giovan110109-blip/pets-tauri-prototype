@@ -23,6 +23,7 @@
   <script src="pet-social.js" defer></script>
   <script src="chat-presence.js" defer></script>
   <script src="chat-mentions.js" defer></script>
+  <script src="game-plugins.js" defer></script>
   <script src="chat.js" defer></script>
   <link rel="stylesheet" href="feedback.css">
 </head>
@@ -87,6 +88,7 @@
       <button id="chat-find-message" class="icon-button" type="button" hidden>搜索</button>
       <button id="group-manage" class="icon-button" type="button" aria-label="群设置" title="群设置" hidden>⋯</button>
     </div>
+    <div id="chat-extension-rooms" hidden></div>
     <section id="conversation" aria-label="聊天记录" hidden>
       <wa-button id="reload" type="button" appearance="plain" size="s" hidden>重连并刷新</wa-button>
       <wa-button id="previous" type="button" appearance="plain" size="s" hidden>查看更早消息</wa-button>

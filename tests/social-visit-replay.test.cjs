@@ -60,3 +60,36 @@ test('看串门 replays the received record in its private conversation, without
   ])
   assert.equal(doc.body.querySelector('.pet-social-note').textContent,'串门正在播放')
 })
+
+test('chat bubble 看串门 directly replays both sent and received visits, not the record dialog', async () => {
+  const source=fs.readFileSync(require.resolve('../ui/chat.js'),'utf8')
+  const helper=source.slice(source.indexOf('async function replayVisit('),source.indexOf('function isFootball('))
+  const handler=source.slice(source.indexOf("    if (!group && (message.social === 'visit' || message.social === 'photo'))"),source.indexOf('    const gameAction = gameReminderAction(message)'))
+  const selected={conversationId:'pet-friends:'+'a'.repeat(24)+':'+'b'.repeat(24)}
+  const calls=[],opened=[],status=[],buttons=[]
+  const ctx=vm.createContext({selected,group:false,message:null,isGroup:()=>false,
+    window:{pet:{socialPlayVisit:async (...args)=>{calls.push(args);return {ok:true}}}},
+    showStatus:s=>status.push(s),openSocialRecord:id=>opened.push(id),
+    document:{createElement:()=>({disabled:false,addEventListener(type,fn){this.click=fn}})},
+    bubble:{append:b=>buttons.push(b)}})
+  vm.runInContext(helper,ctx)
+  for(const sender of ['pet','admin']){
+    ctx.message={id:sender==='pet'?'c'.repeat(24):'d'.repeat(24),sender,social:'visit'}
+    vm.runInContext(handler,ctx)
+    assert.equal(buttons.at(-1).textContent,'看串门')
+    ctx.selected={...selected} // directory refresh can replace the entry without changing the conversation
+    buttons.at(-1).click()
+    await new Promise(setImmediate)
+  }
+  assert.deepEqual(calls,[[selected.conversationId,'c'.repeat(24)],[selected.conversationId,'d'.repeat(24)]])
+  assert.deepEqual(opened,[])
+  assert.deepEqual(status,[])
+  ctx.message={id:'e'.repeat(24),social:'photo'}
+  vm.runInContext(handler,ctx)
+  buttons.at(-1).click()
+  assert.deepEqual(opened,['e'.repeat(24)])
+  ctx.window.pet.socialPlayVisit=async()=>({ok:false,message:'暂时不可重播'})
+  await ctx.replayVisit(selected,'c'.repeat(24),buttons[0])
+  assert.equal(buttons[0].disabled,false)
+  assert.deepEqual(status,['暂时不可重播'])
+})

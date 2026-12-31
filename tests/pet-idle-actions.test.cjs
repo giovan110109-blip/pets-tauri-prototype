@@ -21,7 +21,7 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
   const node = {
     width: 208, height: 208, setAttribute() {}, addEventListener() {},
     classList: { remove: (name) => classNames.delete(name), add: (name) => classNames.add(name) },
-    getContext: () => ({ clearRect() {}, drawImage: (image, ...args) => { frames.push(image.src); boxes.push(args) } }),
+    getContext: () => ({ save() {}, restore() {}, clearRect() {}, drawImage: (image, ...args) => { frames.push(image.src); boxes.push(args) } }),
   }
   const sprite = {
     ...node,
@@ -51,7 +51,8 @@ function fixture({random = 0.999, loadAction, ids = ['custom-1'], captureThrows 
     },
   }
   const box = vm.createContext({
-    document: { querySelector: (selector) => selector === '#sprite' ? sprite : selector === '#incoming-heart-effect' ? heartEffect : selector === '#incoming-text-effect' ? textEffect : selector === '#pet-desk-pending' ? messageNotice : node }, window: { pet, addEventListener: (event, fn) => outside.set(event, fn) }, Image,
+    requestAnimationFrame: fn => box.setTimeout(fn, 16),
+    document: { createElement: () => ({getContext: () => ({drawImage() {}})}), querySelector: (selector) => selector === '#sprite' ? sprite : selector === '#incoming-heart-effect' ? heartEffect : selector === '#incoming-text-effect' ? textEffect : selector === '#pet-desk-pending' ? messageNotice : node }, window: { pet, addEventListener: (event, fn) => outside.set(event, fn) }, Image,
     queueMicrotask,
     Math: Object.assign(Object.create(Math), { random: () => random }),
     performance: { now: () => time },
@@ -536,4 +537,48 @@ test('three distinct rapid knocks queue each reaction, while a repeated id is no
   next()
   next()
   assert.deepEqual(played,ids)
+})
+
+test('idle breath stops on input, low power and hide; interrupted fade cannot overwrite typing', async () => {
+  const f = fixture()
+  const role = f.role('gentle')
+  role.motions.think = {...role.motions.wave, sheet:'think.webp'}
+  f.callbacks.role(role)
+  assert.ok(f.classNames.has('breathing'))
+  f.read("play('think')")
+  assert.ok(!f.classNames.has('breathing'))
+  await f.advance(16)
+  f.callbacks.typing(true)
+  const count = f.frames.length
+  await f.advance(80)
+  assert.equal(f.frames.length, count)
+  assert.equal(f.read('currentMotion'), 'typing')
+  f.callbacks.typing(false)
+  f.callbacks.desktopSystem({lowPower:true})
+  assert.ok(!f.classNames.has('breathing'))
+  f.callbacks.desktopSystem({lowPower:false})
+  assert.ok(f.classNames.has('breathing'))
+  f.callbacks.visibility(false)
+  assert.ok(!f.classNames.has('breathing'))
+})
+
+test('frame clock compensates for late callbacks without a catch-up burst', async () => {
+  const f = fixture()
+  const remaining = f.read('frameClock()')
+  assert.equal(remaining(100), 100)
+  await f.advance(112)
+  assert.equal(remaining(100), 88)
+  await f.advance(500)
+  assert.equal(remaining(100), 75)
+})
+
+test('repeat playback reuses one small image and clears it on hide', async () => {
+  const f = fixture()
+  const play = () => f.read("playLocalAction({imageUrl:'sheet',frameWidth:32,frameHeight:32,frameCount:2,frameMs:100})")
+  await play()
+  await f.advance(200)
+  await play()
+  assert.equal(f.images.filter(image => image.src === 'sheet').length, 1)
+  f.callbacks.visibility(false)
+  assert.equal(f.read('cachedActionImage'), undefined)
 })

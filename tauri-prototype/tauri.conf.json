@@ -12,7 +12,7 @@
       "alwaysOnTop": true, "resizable": false, "skipTaskbar": true, "focus": false, "acceptFirstMouse": true
     }],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'none'; form-action 'none'"
+      "csp": "default-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; frame-src https://game-plugins.invalid; object-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "plugins": {

@@ -77,6 +77,14 @@ if (crossWin) {
 if (packaging && !plan && env.PETS_TAURI_API_ORIGIN) throw Error('请取消 PETS_TAURI_API_ORIGIN 后再打测试包。')
 run(process.execPath, [join(root, 'prepare-frontend.mjs')])
 if (!packaging) {
+  const localPlugin = mode==='dev' && env.GIOVAN_GAME_PLUGIN_LOCAL_MAC==='1'
+  if(localPlugin){
+    const localAPI=new URL(env.PETS_TAURI_API_ORIGIN??'')
+    if(process.platform!=='darwin'|| localAPI.protocol!=='http:' || !['127.0.0.1','[::1]'].includes(localAPI.hostname) ||
+      localAPI.username||localAPI.password||localAPI.pathname!=='/'||localAPI.search||localAPI.hash)
+      throw Error('Mac 扩展游戏联调只允许无凭据的本机回环测试后端。')
+  }
+  if (mode === 'dev' && process.platform === 'darwin') env.GIOVAN_SOURCE_WINDOW = '1'
   run(cargo, [mode === 'dev' ? 'run' : 'check', ...flags])
 } else {
   const cli = plan ? '@tauri-apps/cli/tauri.js' : require.resolve('@tauri-apps/cli/tauri.js')

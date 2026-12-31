@@ -26,6 +26,18 @@ canvas {
   width: auto;
 }
 
+@media (prefers-reduced-motion: no-preference) {
+  #sprite.breathing {
+    transform-origin: 50% 92%;
+    animation: idle-breath 3.2s ease-in-out infinite;
+  }
+}
+
+@keyframes idle-breath {
+  0%, 100% { scale: 1 1; }
+  50% { scale: 1 1.008; }
+}
+
 canvas:active {
   cursor: grabbing;
 }

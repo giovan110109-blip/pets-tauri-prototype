@@ -4,6 +4,19 @@ fn main() {
     println!("cargo:rerun-if-changed=native/system_output_audio.m");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         compile_system_audio();
+        println!("cargo:rerun-if-env-changed=GIOVAN_SOURCE_WINDOW");
+        println!("cargo:rerun-if-changed=local-plugin/Window.swift");
+        println!("cargo:rustc-check-cfg=cfg(source_window)");
+        if std::env::var("PROFILE").as_deref() == Ok("debug")
+            && std::env::var("GIOVAN_SOURCE_WINDOW").as_deref() == Ok("1")
+        {
+            let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+            let status = std::process::Command::new("/usr/bin/xcrun")
+                .args(["--sdk", "macosx", "swiftc", "local-plugin/Window.swift", "-o"])
+                .arg(out.join("GameWindow")).status().expect("compile GameWindow");
+            assert!(status.success(), "could not build isolated GameWindow");
+            println!("cargo:rustc-cfg=source_window");
+        }
     }
     tauri_build::build()
 }

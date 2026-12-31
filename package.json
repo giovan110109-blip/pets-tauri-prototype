@@ -6,6 +6,7 @@
     "test": "node --test --test-concurrency=2 tests/*.test.cjs",
     "test:native": "cargo test --offline --manifest-path tauri-prototype/Cargo.toml",
     "test:all": "npm test && npm run test:native",
+    "test:plugin:mac": "node tests/game-plugin-mac-fixture/run.cjs",
     "start": "node tauri-prototype/run.mjs dev",
     "dev": "node tauri-prototype/run.mjs dev",
     "check": "node tauri-prototype/run.mjs check",

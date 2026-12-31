@@ -3,9 +3,10 @@ const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path')
 const {test}=require('node:test'),assert=require('node:assert/strict')
 const source=fs.readFileSync(path.join(__dirname,'../ui/games.js'),'utf8')
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
-function scene(records,replay){
+function scene(records,replay,plugin){
   class N{
     constructor(tag){this.tag=tag;this.children=[];this.dataset={};this.value='';this.textContent=''}
+    async decode(){}
     focus(){}
     append(...n){this.children.push(...n)}
     replaceChildren(...n){this.children=n}
@@ -18,7 +19,7 @@ function scene(records,replay){
   const game={id:'new',version:4,turn:'mine',updatedAt:date,steps:9}
   const h={id:'older',updatedAt:date,status:'won',you:'black',winner:'black',steps:12}
   const dom={getElementById:nodes,createElement:t=>new N(t),querySelector:()=>nodes('main'),querySelectorAll:()=>tabs,addEventListener(){}}
-  const room={
+  const room={plugin,
     control:async action=>action==='route'?{players:[a,b],owner:'x'}:null,
     request:async(path,body)=>{
       calls.push({path,body})
@@ -33,7 +34,7 @@ function scene(records,replay){
     },
     subscribe:async(route,notify)=>{await route();notify([])}
   }
-  const win={gameRoom:room,PetGomoku:{mount(){throw Error('history must not mount a live board')}},PetDrawGame:{}}
+  const win={PetGamePlugins:globalThis.PetGamePlugins,gameRoom:room,PetGomoku:{mount(){throw Error('history must not mount a live board')}},PetDrawGame:{}}
   vm.runInNewContext(source,{window:win,document:dom,setInterval(){},performance:{now:()=>0}})
   const flat=n=>[n,...n.children.flatMap(flat)]
   return {nodes,tabs,flat,calls}
@@ -112,4 +113,39 @@ test('history entry pages older results without resending actions; changing filt
   el().find(n=>n.title==='查看棋谱').onclick();await tick()
   assert.ok(f.calls.some(c=>c.path==='gomoku/history?peerId=a&gameId=filtered'))
   assert.ok(f.calls.every(c=>c.body===undefined))
+})
+
+test('listed bundle games follow built-ins in one grid with trusted art or initial',async()=>{
+  require('../ui/game-plugins.js')
+  const base={hostApi:1,version:'1.0.0'}
+  const calls=[]
+  const src='data:image/png;base64,'+fs.readFileSync(path.join(__dirname,'../docs/game-plugin-kit/examples/four-in-a-row/assets/cover.png')).toString('base64')
+  const f=scene(null,null,async (op,args)=>op==='cover'?(calls.push(args),args.id==='other-game'?src:'https://example.org/image.png'):op==='availability'?{playable:false,reason:'platform'}:{
+    assetTransport:'bundle',games:[
+      {...base,id:'other-game',name:'四连棋',coverUrl:null},
+      {...base,id:'garden',name:'花园',coverUrl:'https://example.org/image.png'}
+    ]})
+  await tick()
+  const tiles=f.nodes('games').children
+  assert.deepEqual(tiles.map(t=>t.textContent),['五子棋','你画我猜','四连棋 · 暂不可开局','花园 · 暂不可开局'])
+  assert.ok(tiles.every(t=>t.className==='game-tile'))
+  assert.equal(tiles[2].disabled,true)
+  assert.equal(tiles[2].children[0].src,src)
+  assert.deepEqual(calls.map(x=>[x.id,x.version,x.expectedOwner]),[['other-game','1.0.0','x'],['garden','1.0.0','x']])
+  assert.equal(tiles[3].dataset.initial,'花')
+  assert.equal(tiles[3].dataset.cover,undefined)
+  const kit=path.join(__dirname,'../docs/game-plugin-kit/examples/four-in-a-row')
+  const {cover}=require(path.join(kit,'manifest.json'))
+  assert.equal(cover,'assets/cover.png')
+  assert.ok(fs.existsSync(path.join(kit,cover)))
+})
+
+test('compact lobby grid leaves scrolling to main',()=>{
+  const css=fs.readFileSync(path.join(__dirname,'../ui/games.css'),'utf8')
+  const grid=css.match(/#games\s*\{([^}]+)\}/)[1]
+  assert.match(grid,/repeat\(2,/)
+  assert.doesNotMatch(grid,/overflow|max-height/)
+  assert.match(css,/@media \(min-width:420px\)\s*\{\s*#games:has\([^{]+\{[^}]*repeat\(3,/)
+  assert.match(css,/\.game-tile\s*\{[^}]*min-height:104px/)
+  assert.match(css,/main\s*\{[^}]*overflow:\s*auto/)
 })

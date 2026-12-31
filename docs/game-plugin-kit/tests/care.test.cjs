@@ -1,0 +1,11 @@
+const {test}=require('node:test'),assert=require('node:assert/strict'),{createGame}=require('../simulator/care-rules.js')
+test('异步养树：双方各自冷却、阶段持久到重进、不出现回合/截止时间/胜负',()=>{
+ let clock=10000;const game=createGame({species:'tree',growthTarget:2,cooldownSeconds:5},()=>clock)
+ const act=(seat,id,rev)=>game.submit(seat,{type:'water',payload:{},actionId:id,expectedRevision:rev})
+ assert.equal(act(0,'a',1).gameState.growth,1);assert.equal(act(0,'a',1).revision,2)
+ assert.throws(()=>act(0,'b',2),/照顾时间/);const r=act(1,'b',2)
+ assert.deepEqual(r.gameState.membersCareCounts,[1,1]);assert.equal(r.gameState.stage,'mature')
+ clock+=3600000;const later=game.snapshot(0)
+ assert.equal(later.gameState.growth,2);assert.equal(later.status,'active')
+ assert.equal(later.turnSeat,null);assert.equal(later.deadlineAt,null);assert.equal(later.result,null)
+})

@@ -13,7 +13,7 @@ function setup(has=true) {
   const log=[],notes={hidden:true},timers=new Map()
   let serial=0
   const ctx=vm.createContext({
-    lowPower:false,document:{},MUSIC_RETURN_IDLE_MS:520, musicResumeTimer:undefined, musicNeedsIdle:false,
+    canvas:{classList:{remove(){},add(){}}},performance:{now:()=>0},lowPower:false,document:{},MUSIC_RETURN_IDLE_MS:520, musicResumeTimer:undefined, musicNeedsIdle:false,
     clearTimeout:id=>timers.delete(id), setTimeout:(fn,ms)=>{timers.set(++serial,{fn,ms});return serial},
     MUSIC:'enjoyMusic', musicChoice:has?{builtIn:true,action:{id:'enjoyMusic'}}:undefined, musicChoiceRequest:0, musicRevision:0,isVisible:true,isMusicActive:false,pressedPointer:undefined,
     dragMotion:undefined,isTyping:false,isReminderMotion:false,currentMotion:'idle',
@@ -209,7 +209,7 @@ function systemFixture() {
   const {ctx,log,timers}=setup()
   Object.assign(ctx,{
     windowVisible:true,systemAsleep:false,lowPower:false,
-    canvas:{},stopHeartRain:()=>{},localActionGeneration:0,frameTimer:undefined,randomMotionPending:undefined,pendingHeartSheet:undefined,lastReceivedHeartId:undefined,
+    canvas:{classList:{remove(){}}},stopHeartRain:()=>{},localActionGeneration:0,frameTimer:undefined,randomMotionPending:undefined,pendingHeartSheet:undefined,lastReceivedHeartId:undefined,
     clearIncomingHeart:()=>{},clearIncomingText:()=>{},stopKnockEffect:()=>{},showMessageNotice:()=>{},
     localTypingTimer:undefined,desktopTyping:false,clearFootball:()=>{},typingBricks:{clear:()=>{ctx.clearedBricks=(ctx.clearedBricks??0)+1}},
     idleTimer:undefined,lastIdleMotion:undefined,

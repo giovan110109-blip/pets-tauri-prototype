@@ -1,0 +1,16 @@
+{
+  "mode": "cooperative",
+  "rules": {
+    "template": "resources@1",
+    "config": {
+      "resources": {
+        "grain": {"scope": "shared", "initial": 1, "max": 4},
+        "bread": {"scope": "personal", "initial": 0, "max": 1}
+      },
+      "actions": {
+        "harvest": {"changes": {"grain": 2}, "cooldownSeconds": 5},
+        "bake": {"changes": {"grain": -2, "bread": 1}, "cooldownSeconds": 0}
+      }
+    }
+  }
+}

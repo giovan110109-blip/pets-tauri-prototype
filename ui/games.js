@@ -23,10 +23,12 @@
     for (const {target, isIntersecting} of entries) {
       if (!isIntersecting || !target.isConnected) continue
       observer.unobserve(target)
-      const id = target.dataset.peer
+      const { groupId, slot, peer } = target.dataset
+      const id = groupId ? groupId + '/' + slot : peer
+      const request = groupId ? { groupId, slot: Number(slot) } : peer
       if (!avatars.has(id)) {
         if (avatars.size >= 64) avatars.delete(avatars.keys().next().value)
-        avatars.set(id, room.control('avatar', id).catch(() => null))
+        avatars.set(id, room.control('avatar', request).catch(() => null))
       }
       avatars.get(id).then(src => {
         if (!src || !target.isConnected) return
@@ -39,7 +41,9 @@
       })
     }
   })
-  function showPage(id) {
+  let pickedPlugin = null
+  function showPage(id, selection = null) {
+    pickedPlugin = selection
     $('more').open = false
     tab = id
     selectedPlayer = null
@@ -48,7 +52,7 @@
     if (id === 'records') void loadRecords()
     else paintLobby()
     if (id === 'ongoing' || id === 'scores') void loadOverview()
-    if (catalog[id]) $('search').focus()
+    if (pickedPlugin || catalog[id]) $('search').focus()
     else if (id !== 'ongoing') $('home').focus()
   }
   function showGames() {
@@ -183,13 +187,18 @@
   }
   function paintLobby(){
     if(!context)return
-    const game = catalog[tab]
+    const game = pickedPlugin || catalog[tab]
+    const extensions=$('catalogStatus')
+    if(extensions)extensions.hidden=tab!=='ongoing'||!extensions.childElementCount||Boolean(selectedPlayer?.groupId)
+    if(room.plugin)for(const tile of $('games').children){
+      if(tile.dataset.kind==='plugin')tile.hidden=Boolean(selectedPlayer?.groupId)
+    }
     const home = tab === 'ongoing' && !selectedPlayer
     $('more').hidden = !home
     $('home').hidden = home
     $('home').title = '返回游戏大厅'
     $('home').setAttribute('aria-label', $('home').title)
-    $('pageTitle').textContent = selectedPlayer?.label || game?.name || ({records:'战绩', scores:'群排行'})[tab] || '小游戏'
+    $('pageTitle').textContent = selectedPlayer?.label || game?.pluginName || game?.name || ({records:'战绩', scores:'群排行'})[tab] || '小游戏'
     $('games').hidden = tab !== 'ongoing'
     if (tab === 'ongoing' && !$('games').childElementCount) showGames()
     $('pending').hidden = !home
@@ -255,7 +264,19 @@
     avatar.setAttribute('aria-hidden', 'true')
     const title = target.label || label(target)
     avatar.textContent = Array.from(title)[0]
-    if (target.peerId) {
+    const initials = target.groupId && context.groupInitials?.[target.groupId]
+    if (initials?.length >= 2) {
+      avatar.className = 'game-avatar game-group-avatar'
+      avatar.textContent = ''
+      initials.forEach((initial, slot) => {
+        const cell = document.createElement('span')
+        cell.textContent = initial
+        cell.dataset.groupId = target.groupId
+        cell.dataset.slot = String(slot)
+        avatar.append(cell)
+        observer?.observe(cell)
+      })
+    } else if (target.peerId) {
       avatar.dataset.peer = target.peerId
       observer?.observe(avatar)
     }
@@ -316,16 +337,24 @@
     list.replaceChildren()
     const query = $('search').value.trim().toLowerCase()
     const kind = tab
+    const selection = pickedPlugin
+    const group = (selection || catalog[kind]).group
     for (const player of context.players) {
-      if (player.groupId && !catalog[kind].group) continue
+      if (player.groupId && !group || selection && !player.peerId) continue
       if (!player.label?.toLowerCase().includes(query)) continue
-      list.append(row(player, '', player.groupId ? '群聊' : '', () => play({ ...player, kind })))
+      list.append(row(player, '', player.groupId ? '群聊' : '', () => play({ ...player, kind, ...selection }, Boolean(selection))))
     }
-    if (!list.childElementCount) empty(list, query ? '没有匹配的结果' : catalog[kind].group ? '暂无可玩的好友或群聊' : '暂无可玩的好友')
+    if (!list.childElementCount) empty(list, query ? '没有匹配的结果' : group ? '暂无可玩的好友或群聊' : '暂无可玩的好友')
   }
-  function play(target) {
-    const game = catalog[target?.kind]
+  function play(target, directInvite = false) {
+    const plugin = target?.kind==='plugin' && context?.plugins && !target.groupId
+    const game = plugin ? {name:target.pluginName || '扩展小游戏',group:false} : catalog[target?.kind]
     if (target && (!game || (!game.group && target.groupId))) return
+    if (plugin && target.pluginId && !target.peerId && !target.roomId) {
+      if (current) play(null)
+      showPage('plugin', {pluginId:target.pluginId, pluginName:game.name})
+      return
+    }
     const viewId=++detailSerial
     stop?.()
     stop = notify = undefined
@@ -356,6 +385,13 @@
       }).catch(()=>{if(revision===version)shown=undefined})
     }
     if (!target) { paintLobby();void loadOverview();return }
+    if (plugin) {
+      const owner=context.owner
+      stop=window.PetGamePlugins.mount({root:$('round'),plugin:(op,args)=>room.plugin(op,{...args,expectedOwner:owner}),target:{...target,
+        selectPeer:(peerId,roomId)=>play({...target,peerId,roomId})},players:context.players,
+        owner,directInvite,setTitle:name=>{$('pageTitle').textContent=name},initialGameId:target.pluginId,close:()=>play(null)})
+      return
+    }
     let initial = true
     async function api(path, body) {
       const data = await room.request(path,body)
@@ -392,6 +428,76 @@
     }
     avatars.clear()
     context = next
+    const extensions=$('catalogStatus')
+    if(room.plugin)showGames()
+    if(extensions){extensions.replaceChildren();extensions.hidden=true}
+    if(next.target?.kind==='plugin'){
+      try { next.plugins=(await room.plugin?.('enabled'))===true } catch {}
+      if(disposed||request!==serial)return
+      if(!next.plugins){next.target=null;fail(Error('此版本暂不支持扩展游戏'))}
+    }
+    if(room.plugin && extensions){
+      // A browse request deliberately does not register play capability.
+      const host=window.PetGamePlugins
+      empty(extensions,'正在加载游戏…')
+      const currentRoute=()=>!disposed&&request===serial&&context===next
+      async function loadExtensions(){
+        const status=await room.plugin('availability')
+        const data=await room.plugin('browse',{expectedOwner:next.owner})
+        if(!Array.isArray(data?.games))throw Error('扩展目录返回的数据不完整')
+        const local=status.reason==='local-mac'&&status.playable&&data.assetTransport==='bundle'
+        const origin=status.playable && !local ? await room.plugin('origin') : null
+        if(!currentRoute())return
+        const playable=local||status.playable&&data.assetTransport!=='bundle'&&typeof origin==='string'
+        next.plugins=playable
+        extensions.replaceChildren()
+        const covers=[]
+        for(const g of data.games.filter(host.listMetadata)){
+          const enabled=local ? (g.assetTransport??data.assetTransport)==='bundle' : playable&&host.packageEntry(g,origin)
+          const tile=button(g.name,()=>play({...(selectedPlayer||{}),kind:'plugin',pluginId:g.id,pluginName:g.name},true))
+          tile.className='game-tile'
+          tile.dataset.kind='plugin'
+          tile.dataset.initial=Array.from(g.name.trim())[0]||'游'
+          covers.push({tile,id:g.id,version:g.version})
+          if(!enabled){
+            tile.disabled=true
+            tile.textContent+=' · 暂不可开局'
+            tile.title=playable?'游戏资源不可用':host.availabilityLabel(status.reason,data.assetTransport)
+          }
+          tile.hidden=Boolean(selectedPlayer?.groupId)
+          $('games').append(tile)
+        }
+        // Only this catalogue owns these requests. Lobby repaints reuse its tiles.
+        const queue=covers.values()
+        async function loadCovers(){
+          for(const {tile,id,version} of queue){
+            if(!currentRoute())return
+            try {
+              const src=await room.plugin('cover',{id,version,expectedOwner:next.owner})
+              if(!currentRoute()||typeof src!=='string'||src.length>349551||
+                !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(src))continue
+              const img=document.createElement('img')
+              img.alt=''
+              img.src=src
+              await img.decode()
+              if(!currentRoute())return
+              tile.append(img)
+              tile.dataset.cover='ready'
+            } catch {} // Keep the initial on older servers or invalid images.
+          }
+        }
+        for(let i=0;i<Math.min(4,covers.length);i++)void loadCovers()
+        if(!current)paintLobby()
+      }
+      void loadExtensions().catch(error=>{
+        if(!currentRoute())return
+        extensions.replaceChildren()
+        empty(extensions,error?.status===401?'登录后可查看扩展小游戏。':error?.status===404?'当前服务还未开放玩家扩展目录。':'扩展目录读取失败。')
+        if(error?.status!==401&&error?.status!==404)extensions.append(button('重试',()=>{void route()}))
+        if(!current)paintLobby()
+      })
+    }
+    pickedPlugin = null
     tab = 'ongoing'
     selectedPlayer = next.target?.peerId && !next.target.kind ? next.target : null
     $('search').value = ''

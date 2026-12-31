@@ -77,6 +77,7 @@ let dragMotion
 let lastIdleMotion
 let randomMotionPending
 const randomActionRetryAfter = new Map()
+let cachedActionImage
 let frameTimer
 let idleTimer
 let nextIdleBlink
@@ -347,7 +348,10 @@ function play(name, restart = false, reminderMotion = false, once = false, pose,
   if (name === currentMotion && !restart && isReminderMotion === reminderMotion) return true
   if (name !== 'idle' && name !== MUSIC) holdMusicResume()
   const generation=++localActionGeneration
+  const previous = currentMotion
   currentMotion = name
+  if (name === 'idle' && !once && rank === RANK.idle && !lowPower && isVisible) canvas.classList.add('breathing')
+  else canvas.classList.remove('breathing')
   if (musicNotes) musicNotes.hidden = !(name === MUSIC && isMusicActive && isVisible && hasMusicMotion() && !lowPower)
   isReminderMotion = rank>=RANK.friend
   clearTimeout(frameTimer)
@@ -381,12 +385,22 @@ function play(name, restart = false, reminderMotion = false, once = false, pose,
     const pose = Math.floor(frames.length / 2)
     delay = delay.map((ms, index) => index === pose ? ms + extra : ms)
   }
+  const gentle = ['think', 'lookAround']
+  let fade = !lowPower && pressedPointer === undefined && !dragMotion && rank === RANK.idle &&
+    ((previous === 'idle' && gentle.includes(name)) || (name === 'idle' && gentle.includes(previous))) &&
+    !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  let blending = false
+  const remaining = frameClock()
   let index = 0
   function drawNext() {
     if(generation!==localActionGeneration||!isVisible)return
     if (name === MUSIC && index === 0 && !isMusicActive && !once && !reminderMotion) return finishMotion()
+    const before = fade && snapshotSprite()
+    fade = false
     if (customMusic) drawLocalFrame(source, customMusic.action, frames[index], row)
     else draw(source, row, frames[index], motion.effectFrames?.[index])
+    blending = Boolean(before)
+    if (before) blendSprite(before, generation, () => blending)
     let frameDelay = Array.isArray(delay) ? delay[index] : delay
     if (name === 'idle' && !once && frames.length > 1 && index === 0) {
       const now = performance.now()
@@ -400,12 +414,50 @@ function play(name, restart = false, reminderMotion = false, once = false, pose,
     index++
     if ((name === MUSIC ? isMusicActive && pressedPointer === undefined : loop) &&
         !reminderMotion && !once && index === frames.length) index = 0
-    frameTimer = setTimeout(index === frames.length ? () => {if(generation===localActionGeneration)finishMotion(name===MUSIC)} : drawNext, frameDelay)
+    frameTimer = setTimeout(index === frames.length ? () => {if(generation===localActionGeneration)finishMotion(name===MUSIC)} : drawNext, remaining(frameDelay, name === 'idle'))
   }
   drawNext()
 
   if (name === 'idle' && !once && rank===RANK.idle) scheduleIdleMotion()
   return true
+}
+
+// 保留每个姿势，长时间卡顿后最多缩短下一帧的四分之一。
+function frameClock() {
+  let due = performance.now()
+  return (delay, reset = false) => {
+    const now = performance.now()
+    due = (reset ? now : Math.max(now - delay / 4, Math.min(due, now))) + delay
+    return due - now
+  }
+}
+
+function snapshotSprite() {
+  const copy = document.createElement('canvas')
+  copy.width = canvas.width
+  copy.height = canvas.height
+  copy.getContext('2d').drawImage(canvas, 0, 0)
+  return copy
+}
+
+function blendSprite(before, generation, firstFrame) {
+  const after = snapshotSprite()
+  const start = performance.now()
+  function paint() {
+    if (generation !== localActionGeneration || !firstFrame() || !isVisible) return
+    const t = lowPower ? 1 : Math.min(1, (performance.now() - start) / 60)
+    context.save()
+    context.filter = 'none'
+    context.clearRect(0, 0, canvas.width, canvas.height)
+    context.globalCompositeOperation = 'lighter'
+    context.globalAlpha = 1 - t
+    context.drawImage(before, 0, 0)
+    context.globalAlpha = t
+    context.drawImage(after, 0, 0)
+    context.restore()
+    if (t < 1) requestAnimationFrame(paint)
+  }
+  paint()
 }
 
 sheet.onload = () => {
@@ -511,8 +563,9 @@ async function playLocalAction(action,ambient=false,decoded,rank=ambient?RANK.id
   if(rank>=RANK.friend)motionRank=rank
   clearTimeout(frameTimer)
   const generation=++localActionGeneration
-  const image = decoded || new Image()
-  if (!decoded) {
+  const cached = cachedActionImage?.src === action.imageUrl ? cachedActionImage : undefined
+  const image = decoded || cached || new Image()
+  if (!decoded && !cached) {
     image.src = action.imageUrl
     try { await image.decode() } catch {
       if(generation===localActionGeneration)finishMotion()
@@ -523,6 +576,9 @@ async function playLocalAction(action,ambient=false,decoded,rank=ambient?RANK.id
   clearTimeout(frameTimer)
   clearTimeout(idleTimer)
   holdMusicResume()
+  canvas.classList.remove('breathing')
+  cachedActionImage = image.naturalWidth * image.naturalHeight <= 1024 * 1024 ? image : undefined
+  const remaining = frameClock()
   currentMotion = 'local-action'
   if (musicNotes) musicNotes.hidden = true
   isReminderMotion = rank>=RANK.friend
@@ -534,7 +590,7 @@ async function playLocalAction(action,ambient=false,decoded,rank=ambient?RANK.id
     drawLocalFrame(image, action, action.frames?.[frame] ?? frame, action.row ?? 0)
     const delay = action.delays?.[frame] ?? action.frameMs
     frame++
-    frameTimer = setTimeout(next, delay)
+    frameTimer = setTimeout(next, remaining(delay))
   }
   next()
   return true
@@ -1181,6 +1237,8 @@ window.pet.onMusicAudio?.((event) => {
   else if (currentMotion === MUSIC && musicNotes) musicNotes.hidden = lowPower
 })
 function resetSurface(){
+  cachedActionImage = undefined
+  canvas.classList.remove('breathing')
   ++motionEpoch; ++localActionGeneration; ++musicChoiceRequest
   randomMotionPending=undefined
   motionRank=RANK.idle;activeScheduled=undefined;queuedScheduled=[];isReminderMotion=false

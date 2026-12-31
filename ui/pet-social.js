@@ -842,6 +842,7 @@
     visit: 'M12 21v-8m0 5c2-3 5-3 6-3m-6 3c-2-3-5-3-6-3M12 5c-2-4-6-1-4 2-4 1-2 5 1 4 0 4 5 4 6 0 4 1 5-3 1-4 2-4-3-5-4-2Z',
     invite: 'M4 7h4l2-3h4l2 3h4a1 1 0 0 1 1 1v11H3V8a1 1 0 0 1 1-1ZM15 12.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
     football: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 8l4 3-1.5 4.5h-5L8 11zM12 8V3m4 8 4.5-1.5M14.5 15.5l3 3.5m-8-3.5L6.5 19M8 11l-4.5-1.5',
+    plugin: 'M4 7h16v11H4zM7 12h5m-2.5-2.5v5M15 11h.1M17 14h.1',
     gomoku: 'M4 4h16v16H4zM9 4v16m6-16v16M4 9h16M4 15h16m6-6h.1M9 15h.1',
     draw: 'm4 16 1 4 4-1L20 8l-4-4zM14 6l4 4M4 16l4 3',
   }
@@ -905,6 +906,9 @@
       add(kind, gameLabels[kind], () => openGameFromReminder(kind, games, state))
       if (pending) grid.lastElementChild.append(el('span', 'chat-social-tile-dot'))
     }
+    if (!group && games?.peerId && state.plugins) add('plugin','扩展小游戏',()=>{
+      pet.openGames({...games,kind:'plugin'}).catch(()=>window.petFeedback?.toast('游戏窗口未能打开，请重试。'))
+    })
     drawer.replaceChildren(row, grid)
     drawer.hidden = false
     drawerTrigger.setAttribute('aria-expanded', 'true')

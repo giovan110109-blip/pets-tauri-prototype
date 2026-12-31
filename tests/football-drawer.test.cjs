@@ -218,7 +218,7 @@ test('a contact pose draws one stride frame and returns to idle without playing 
   const drawn = []
   let next, resting = 0
   const ctx = {
-    lowPower:false,pressedPointer:undefined,role:{},motions:{runRight:{row:1,frames:[0,1,2,3,4,5,6,7],delay:75,loop:true}},
+    canvas:{classList:{remove(){}}},lowPower:false,pressedPointer:undefined,role:{},motions:{runRight:{row:1,frames:[0,1,2,3,4,5,6,7],delay:75,loop:true}},
     isVisible:true,currentMotion:'idle',isReminderMotion:false,isTyping:false,isMusicActive:false,localActionGeneration:0,
     nextIdleBlink:undefined,dragMotion:undefined,frameTimer:0,idleTimer:0,MUSIC:'enjoyMusic',musicNotes:null,
     reminderMotions:{},reactionMotions:{},context:{},sheetFilters:new Map(),legacyMotionSheet:()=>({naturalWidth:1}),

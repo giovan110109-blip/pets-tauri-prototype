@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "four-in-a-row",
+  "version": "1.0.0",
+  "name": "四连棋",
+  "description": "轮流投下一颗棋，谁先连成四颗谁赢。",
+  "entry": "index.html",
+  "cover": "assets/cover.png",
+  "players": {
+    "min": 2,
+    "max": 2
+  },
+  "mode": "turn-based",
+  "hostApi": 1,
+  "rules": {
+    "template": "connect-n@1",
+    "config": {
+      "columns": 7,
+      "rows": 6,
+      "connect": 4,
+      "turnSeconds": 60
+    }
+  }
+}

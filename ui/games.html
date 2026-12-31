@@ -14,6 +14,7 @@
   <script src="../build/chat-controls.js" defer></script>
   <script src="game-gomoku.js" defer></script>
   <script src="game-draw.js" defer></script>
+  <script src="game-plugins.js" defer></script>
   <script src="games.js" defer></script>
 </head>
 <body class="pet-ui">
@@ -33,6 +34,7 @@
   <main>
     <section id="lobby">
       <div id="games" aria-label="选择游戏"></div>
+      <div id="catalogStatus" aria-live="polite" hidden></div>
       <div id="pending"></div><div id="records" hidden></div><div id="scores" hidden></div>
       <section id="available" hidden>
       <input type="search" class="pet-field" id="search" placeholder="搜索好友或群聊" aria-label="搜索好友或群聊">

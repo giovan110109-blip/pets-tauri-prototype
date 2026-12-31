@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "醒酒器双人游戏插件 v1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48,
+      "pattern": "^[a-z][a-z0-9-]*$",
+      "not": {
+        "enum": [
+          "gomoku",
+          "draw",
+          "you-draw",
+          "draw-guess",
+          "guess",
+          "draw-game",
+          "constructor",
+          "prototype",
+          "to-string"
+        ]
+      }
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})\\.(0|[1-9][0-9]{0,4})$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "description": {
+      "type": "string",
+      "minLength": 0,
+      "maxLength": 300
+    },
+    "entry": {
+      "type": "string",
+      "maxLength": 220,
+      "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,79}/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.html$"
+    },
+    "cover": {
+      "type": "string",
+      "maxLength": 220,
+      "pattern": "^(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{0,79}/)*[A-Za-z0-9_-][A-Za-z0-9_.-]*\\.(?:png|webp|jpe?g)$"
+    },
+    "players": {
+      "type": "object",
+      "properties": {
+        "min": {
+          "const": 2
+        },
+        "max": {
+          "const": 2
+        }
+      },
+      "required": [
+        "min",
+        "max"
+      ],
+      "additionalProperties": false
+    },
+    "mode": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*$"
+    },
+    "hostApi": {
+      "const": 1
+    },
+    "rules": {
+      "type": "object",
+      "properties": {
+        "template": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]*@[1-9][0-9]*$"
+        },
+        "config": {
+          "type": "object",
+          "$comment": "仅模板校验其 schema。限制 JSON 大小和深度，不运行脚本。"
+        }
+      },
+      "required": [
+        "template",
+        "config"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "id",
+    "version",
+    "name",
+    "description",
+    "entry",
+    "cover",
+    "players",
+    "mode",
+    "hostApi",
+    "rules"
+  ],
+  "additionalProperties": false,
+  "$comment": "基础清单不包含棋盘/落子。实际可上架模板及参数以服务端注册表为准；connect-n@1 只是本套件内置示例。"
+}

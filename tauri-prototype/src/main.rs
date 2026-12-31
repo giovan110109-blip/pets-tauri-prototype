@@ -21,6 +21,9 @@ mod timers;
 mod context_reminders;
 mod social;
 mod games;
+mod game_plugins;
+#[cfg(all(target_os="macos",debug_assertions))]
+mod local_plugin_window;
 mod game_room;
 mod visitor;
 mod mcp_codec;
@@ -102,7 +105,7 @@ fn main() {
             action_preferences::save_friend_settings,action_preferences::reminder_action_names,
             desktop_appearance::desktop_resize,desktop_appearance::desktop_window_chrome,desktop_appearance::desktop_drag_popup,desktop_appearance::desktop_controls_visible,desktop_appearance::desktop_popup_resize_info,
             chat::open_pet_chat,chat::chat_window,chat::chat_request,chat::initial_chat_mode,chat::send_desktop_heart,chat::chat_avatar,
-            settings_hub::settings_hub,notifications::desk_panel,bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,games::pet_game_request,games::pet_game_notices,game_room::game_room,visitor::visitor_control,
+            settings_hub::settings_hub,notifications::desk_panel,bubble::bubble_control,bubble::bubble_confirm,timers::timers_control,social::social_request,game_plugins::game_plugin_request,games::pet_game_request,games::pet_game_notices,game_room::game_room,visitor::visitor_control,
             quick_settings::quick_reminders,quick_settings::save_quick_reminders,mcp_local::mcp_control,mcp_import::mcp_confirm,mcp_import::desktop_toast,updates::update_reply,music_audio::music_role_ready])
         .setup(move |app| {
             let accounts = accounts::Accounts::new(std::env::var("PETS_TAURI_API_ORIGIN").ok())

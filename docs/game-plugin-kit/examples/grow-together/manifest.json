@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "grow-together",
+  "version": "1.0.0",
+  "name": "一起种树",
+  "description": "和好友一起养一棵树，可随时回来浇水。",
+  "entry": "index.html",
+  "cover": "assets/cover.png",
+  "players": {
+    "min": 2,
+    "max": 2
+  },
+  "mode": "shared-care",
+  "hostApi": 1,
+  "rules": {
+    "template": "shared-care@1",
+    "config": {
+      "species": "tree",
+      "growthTarget": 20,
+      "cooldownSeconds": 5
+    }
+  }
+}

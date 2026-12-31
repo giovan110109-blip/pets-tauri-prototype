@@ -34,6 +34,37 @@ fn player_avatar(directory: &Value, id: &str) -> Option<String> {
     row["peer"]["avatar"].as_str().map(str::to_owned)
 }
 
+fn group_portraits(directory: &Value) -> impl Iterator<Item = (&str, &[Value])> {
+    directory["groups"].as_array().into_iter().flatten().filter_map(|group| {
+        let id = group["conversationId"].as_str()?;
+        crate::chat::group_id(id)?;
+        let members = group["members"].as_array()?;
+        (members.len() >= 2).then(|| (id, &members[..members.len().min(4)]))
+    })
+}
+
+fn group_initials(directory: &Value) -> Value {
+    Value::Object(group_portraits(directory).map(|(id, members)| {
+        let initials = members.iter().map(|member| {
+            let initial = ["nickname", "username"].iter()
+                .find_map(|key| member[*key].as_str()?.trim().chars().next())
+                .unwrap_or('联');
+            json!(initial)
+        }).collect();
+        (id.to_owned(), Value::Array(initials))
+    }).collect())
+}
+
+fn lobby_avatar(directory: &Value, request: &Value) -> Option<String> {
+    if let Some(id) = request.as_str().filter(|id| asset_id(id)) {
+        return player_avatar(directory, id);
+    }
+    let group = request["groupId"].as_str()?;
+    let slot = usize::try_from(request["slot"].as_u64()?).ok()?;
+    let (_, members) = group_portraits(directory).find(|(id, _)| *id == group)?;
+    members.get(slot)?["avatar"].as_str().map(str::to_owned)
+}
+
 pub fn targets(directory: &Value) -> Vec<Value> {
     let mut list = Vec::new();
     for row in directory["friendships"].as_array().into_iter().flatten() {
@@ -135,11 +166,9 @@ pub async fn game_room(
     }
     match action.as_str() {
         "avatar" => {
-            let Some(id) = target.as_ref().and_then(Value::as_str).filter(|id| asset_id(id)) else {
-                return Ok(Value::Null);
-            };
+            let Some(request) = target.as_ref() else { return Ok(Value::Null) };
             let url = app.state::<Snapshot>().cached_directory(&token)
-                .and_then(|data| player_avatar(&data, id))
+                .and_then(|data| lobby_avatar(&data, request))
                 .and_then(|url| accounts.avatar_url(&url));
             let Some(url) = url else { return Ok(Value::Null) };
             let cache = app.state::<crate::chat::cache::Cache>();
@@ -161,6 +190,7 @@ pub async fn game_room(
                 .unwrap_or_default();
             return Ok(
                 json!({"target":room.state.lock().unwrap().target.clone(),"players":targets(&data),
+                "groupInitials":group_initials(&data),
                 "canInvite":data["gameInviteVersion"]==1,"owner":owner,
                 "muted":crate::notifications::game_setting(app,&owner)}),
             );
@@ -190,6 +220,20 @@ pub async fn game_room(
 #[cfg(test)]
 mod view_tests {
     use super::*;
+    #[test]
+    fn group_avatar_only_uses_directory_preview() {
+        let id = "pet-group:aaaaaaaaaaaaaaaaaaaaaaaa";
+        let data = json!({"groups":[{"conversationId":id,"members":[
+            {"nickname":" 小明","avatar":"cached"}, {"username":"Anna"}, {}, {}, {"avatar":"hidden"}
+        ]}]});
+        assert_eq!(group_initials(&data), json!({"pet-group:aaaaaaaaaaaaaaaaaaaaaaaa":["小","A","联","联"]}));
+        let request = json!({"groupId":id,"slot":0,"url":"caller"});
+        assert_eq!(lobby_avatar(&data, &request).as_deref(), Some("cached"));
+        assert_eq!(lobby_avatar(&json!({}), &request), None);
+        assert_eq!(lobby_avatar(&data, &json!({"groupId":id,"slot":4})), None);
+        assert_eq!(lobby_avatar(&data, &json!({"groupId":"pet-group:bbbbbbbbbbbbbbbbbbbbbbbb","slot":0})), None);
+    }
+
     #[test]
     fn player_avatars_are_limited_to_playable_friends() {
         let directory = json!({"friendships":[

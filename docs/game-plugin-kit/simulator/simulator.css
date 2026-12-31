@@ -1,0 +1,1 @@
+:root{font:16px/1.45 system-ui,sans-serif;color-scheme:light dark}body{margin:0}main{max-width:64rem;margin:1.5rem auto;padding:0 1rem}h1{font-size:1.5rem}#players{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}iframe{border:1px solid #9998;border-radius:12px;width:100%;height:470px}button{padding:.4rem .8rem}h2{font-size:1rem}
