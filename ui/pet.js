@@ -169,18 +169,18 @@ function softenHaleyFrame(source, x, y, width, height) {
 
 // Preserve the normal height. Extra-wide custom frames fit without cutting off
 // props or feet; keep their baseline aligned with the ordinary role.
-function fittedFrame(frameWidth, frameHeight) {
+function fittedFrame(frameWidth, frameHeight, [dx, dy] = [0, 0]) {
   const scale = Math.min(canvas.width / frameWidth, canvas.height / frameHeight)
   const width = frameWidth * scale, height = frameHeight * scale
-  return [(canvas.width - width) / 2, canvas.height - height, width, height]
+  return [(canvas.width - width) / 2 + dx * scale, canvas.height - height + dy * scale, width, height]
 }
 
-function draw(source, row, column, effect) {
+function draw(source, row, column, effect, offset) {
   const { width, height } = canvas
   context.clearRect(0, 0, width, height)
   if (role?.motions) {
     const { cellWidth, cellHeight } = role
-    const destination = fittedFrame(cellWidth, cellHeight)
+    const destination = fittedFrame(cellWidth, cellHeight, offset)
     let x = column * cellWidth, y = row * cellHeight
     // 打字、吃饭和喝水使用另一批已经清理过边缘的素材。
     if (role.id === 'public-21c37850bd872a367430a3fb30aeda33' && cellWidth === 192 && cellHeight === 208 &&
@@ -196,7 +196,7 @@ function draw(source, row, column, effect) {
     }
     return
   }
-  context.drawImage(source, column * 192, row * 208, 192, 208, ...fittedFrame(192, 208))
+  context.drawImage(source, column * 192, row * 208, 192, 208, ...fittedFrame(192, 208, offset))
 }
 
 function hasMusicMotion() {
@@ -374,7 +374,7 @@ function play(name, restart = false, reminderMotion = false, once = false, pose,
   const { row, frames, loop } = motion
   if (pose && frames.length) {
     const index = Math.min(frames.length - 1, Math.floor(frames.length / 4))
-    draw(source, row, frames[index])
+    draw(source, row, frames[index], undefined, motion.offsets?.[frames[index]])
     frameTimer = setTimeout(()=>{if(generation===localActionGeneration)finishMotion()},pose.holdMs)
     return
   }
@@ -398,7 +398,7 @@ function play(name, restart = false, reminderMotion = false, once = false, pose,
     const before = fade && snapshotSprite()
     fade = false
     if (customMusic) drawLocalFrame(source, customMusic.action, frames[index], row)
-    else draw(source, row, frames[index], motion.effectFrames?.[index])
+    else draw(source, row, frames[index], motion.effectFrames?.[index], motion.offsets?.[frames[index]])
     blending = Boolean(before)
     if (before) blendSprite(before, generation, () => blending)
     let frameDelay = Array.isArray(delay) ? delay[index] : delay

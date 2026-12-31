@@ -582,3 +582,29 @@ test('repeat playback reuses one small image and clears it on hide', async () =>
   f.callbacks.visibility(false)
   assert.equal(f.read('cachedActionImage'), undefined)
 })
+
+test('built-in gestures preserve duration and anchor repeated columns on the desktop', async () => {
+  for (const id of ['chibi-glasses','jingjing','xingjiuqi']) {
+    const f = fixture({ids:[]})
+    const file = id === 'chibi-glasses' ? 'pet.json' : 'roles/' + id + '/pet.json'
+    const role = JSON.parse(fs.readFileSync(path.join(__dirname,'../assets',file),'utf8'))
+    f.callbacks.role(role)
+    const data = role.motions ?? f.read('petMotionData.motions')
+    for (const [name,total] of Object.entries({wave:1305,jump:575,think:1600,lookAround:1020})) {
+      const m = data[name]
+      const times = m.delayMs ?? m.delay
+      assert.equal(times.length,m.frames.length)
+      assert.equal(times.reduce((sum,t)=>sum+t,0),total)
+      assert.ok(m.frames.every(col=>m.offsets[col].length === 2))
+    }
+    const wave = data.wave
+    assert.equal(wave.frames.at(-1),0)
+    f.read("play('wave',true,false,true)")
+    const start = f.boxes.length - 1
+    await f.advance(1304)
+    assert.deepEqual(f.boxes.slice(start).map(box=>box.slice(4,6)),
+      Array.from(wave.frames,col=>[8+wave.offsets[col][0],wave.offsets[col][1]]))
+    await f.advance(1305)
+    assert.equal(f.read('currentMotion'),'idle')
+  }
+})

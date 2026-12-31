@@ -19,7 +19,14 @@
         4,
         5
       ],
-      "delayMs": 240,
+      "delayMs": [
+        600,
+        85,
+        65,
+        95,
+        70,
+        120
+      ],
       "loop": true
     },
     "runRight": {
@@ -68,8 +75,32 @@
         1,
         0
       ],
-      "delayMs": 145,
-      "loop": false
+      "delayMs": [
+        95,
+        115,
+        165,
+        125,
+        170,
+        125,
+        165,
+        135,
+        210
+      ],
+      "loop": false,
+      "offsets": [
+        [
+          2,
+          0
+        ],
+        [
+          1,
+          -1
+        ],
+        [
+          0,
+          -1
+        ]
+      ]
     },
     "jump": {
       "sheet": "spritesheet.webp",
@@ -81,8 +112,36 @@
         3,
         4
       ],
-      "delayMs": 115,
-      "loop": false
+      "delayMs": [
+        110,
+        80,
+        145,
+        85,
+        155
+      ],
+      "loop": false,
+      "offsets": [
+        [
+          0,
+          -2
+        ],
+        [
+          0,
+          -2
+        ],
+        [
+          -1,
+          -2
+        ],
+        [
+          -2,
+          -2
+        ],
+        [
+          0,
+          -2
+        ]
+      ]
     },
     "think": {
       "sheet": "spritesheet.webp",
@@ -97,8 +156,43 @@
         4,
         5
       ],
-      "delayMs": 200,
-      "loop": false
+      "delayMs": [
+        100,
+        135,
+        165,
+        200,
+        200,
+        465,
+        145,
+        190
+      ],
+      "loop": false,
+      "offsets": [
+        [
+          1,
+          0
+        ],
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          0
+        ],
+        [
+          2,
+          0
+        ]
+      ]
     },
     "lookAround": {
       "sheet": "spritesheet.webp",
@@ -111,8 +205,41 @@
         4,
         5
       ],
-      "delayMs": 170,
-      "loop": false
+      "delayMs": [
+        90,
+        135,
+        175,
+        320,
+        140,
+        160
+      ],
+      "loop": false,
+      "offsets": [
+        [
+          1,
+          0
+        ],
+        [
+          1,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          -2,
+          0
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          0,
+          0
+        ]
+      ]
     },
     "lunch": {
       "sheet": "reminder-sprites.webp",

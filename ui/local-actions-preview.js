@@ -19,7 +19,7 @@ function createActionPreview(ui, api) {
     const image = await decode(url)
     if ((m.row+1)*height > image.naturalHeight || m.frames.some((column) => (column+1)*width > image.naturalWidth)) throw new Error('动作帧超出图集')
     const effects = m.effectFrames && role.effects ? await decode('../assets/roles/' + role.id + '/effects.svg').catch(() => undefined) : undefined
-    return { name: item.name, width, height, image, row: m.row, frames: m.frames, delays: timing(m.delayMs,m.frames), effects, effectFrames: m.effectFrames }
+    return { name: item.name, width, height, image, row: m.row, frames: m.frames, delays: timing(m.delayMs,m.frames), effects, effectFrames: m.effectFrames, offsets: m.offsets }
   }
   async function straightPreview(sheet,name) {
     const image = await decode(sheet.imageUrl)
@@ -37,10 +37,11 @@ function createActionPreview(ui, api) {
     ui.preview.width = width
     ui.preview.height = height
     const draw = (i) => {
+      const [dx,dy] = preview.offsets?.[frames[i]] ?? [0,0]
       context.clearRect(0,0,width,height)
-      context.drawImage(image,frames[i]*width,row*height,width,height,0,0,width,height)
+      context.drawImage(image,frames[i]*width,row*height,width,height,dx,dy,width,height)
       if (effects && effectFrames[i] >= 0 && (effectFrames[i]+1)*width <= effects.naturalWidth)
-        context.drawImage(effects,effectFrames[i]*width,0,width,height,0,0,width,height)
+        context.drawImage(effects,effectFrames[i]*width,0,width,height,dx,dy,width,height)
     }
     draw(0)
     if (!autoplay || frames.length < 2) return
